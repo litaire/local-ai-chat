@@ -1,10 +1,12 @@
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, Menu } from "electron";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CATALOG, recommendModel } from "./catalog.js";
 import { decodeText } from "./decode.js";
 import { Engine } from "./engine.js";
+import { FileTools, rejectRoot } from "./files.js";
 import { Store } from "./store.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -16,7 +18,56 @@ if (!app.requestSingleInstanceLock()) app.quit();
 let window = null;
 const store = new Store(app.getPath("userData"));
 const engine = new Engine();
-engine.on("event", (event) => window?.webContents.send("engine-event", event));
+const notify = (event) => window?.webContents.send("engine-event", event);
+
+/* ---------- AIによるファイル操作 ---------- */
+let activeRun = null;  // { id, root, denied } 回答の生成中だけ存在し、その間だけ操作を受け付ける
+let confirming = null; // { requestId, resolve } 確認画面の回答待ち
+
+function askUser(request) {
+  return new Promise((resolve) => {
+    const requestId = randomUUID();
+    confirming = { requestId, resolve };
+    notify({ type: "confirm", requestId, request });
+  });
+}
+
+function answerConfirm({ requestId, allow }) {
+  if (confirming?.requestId !== requestId) return;
+  const { resolve } = confirming;
+  confirming = null;
+  resolve(allow === true);
+}
+
+function endRun() {
+  activeRun = null;
+  if (!confirming) return;
+  notify({ type: "confirm-closed", requestId: confirming.requestId });
+  answerConfirm({ requestId: confirming.requestId, allow: false });
+}
+
+async function handleToolCall({ id, toolId, name, params, readLimit }) {
+  const run = activeRun;
+  let result = { error: "停止されました" };
+  if (run?.id === id) {
+    const tools = new FileTools({
+      root: run.root, readLimit, trash: (target) => shell.trashItem(target),
+      confirm: async (request) => {
+        // 断られた後もモデルが頼み続けることがあるため、2回断られたらその回答では確認を出さない
+        if (activeRun !== run || run.denied >= 2) return false;
+        const allowed = await askUser(request);
+        if (!allowed) run.denied++;
+        return allowed && activeRun === run; // 停止した後に許可が届いても実行しない
+      },
+    });
+    result = await tools.run(name, params);
+    notify({ type: "tool", id, name, params, result });
+  }
+  await engine.call("toolResult", { toolId, result });
+}
+
+engine.on("event", (event) => (event.type === "tool-call" ? handleToolCall(event).catch(() => {}) : notify(event)));
+engine.on("stopped", endRun);
 
 function openExternal(url) {
   if (/^https?:\/\//i.test(url)) shell.openExternal(url);
@@ -50,7 +101,8 @@ const api = {
     const info = await engine.call("hardware", { gpu: (await store.getSettings()).gpu });
     return { ...info, recommended: recommendModel(info) };
   },
-  saveSettings: async (patch) => {
+  // 作業フォルダはフォルダ選択画面からだけ変更できる
+  saveSettings: async ({ workFolder: _ignored, ...patch }) => {
     const settings = await store.saveSettings(patch);
     nativeTheme.themeSource = settings.theme;
     return settings;
@@ -65,9 +117,36 @@ const api = {
     if (!settings.modelFile) throw new Error("モデルが選択されていません");
     const modelPath = store.modelPath(settings.modelFile);
     await fs.access(modelPath).catch(() => { throw new Error("モデルファイルが見つかりません。モデル画面で選び直してください。"); });
-    return engine.call("generate", { id, messages, settings, modelPath });
+    if (activeRun) throw new Error("別の回答を生成中です");
+    const root = settings.workFolder;
+    if (root) await fs.access(root).catch(() => { throw new Error("作業フォルダが見つかりません。選び直すか、解除してください。"); });
+    if (root) activeRun = { id, root, denied: 0 };
+    try {
+      const folder = root ? { name: path.basename(root), files: await new FileTools({ root }).overview() } : null;
+      return await engine.call("generate", { id, messages, settings, modelPath, folder });
+    } finally {
+      endRun();
+    }
   },
-  stop: (id) => engine.call("stop", { id }),
+  stop: (id) => {
+    endRun();
+    return engine.call("stop", { id });
+  },
+  answerConfirm,
+  pickFolder: async () => {
+    if (activeRun) throw new Error("回答の生成中は変更できません");
+    const { filePaths } = await dialog.showOpenDialog(window, { title: "AIに使わせるフォルダを選ぶ", properties: ["openDirectory"] });
+    if (!filePaths.length) return store.getSettings();
+    const root = await fs.realpath(filePaths[0]);
+    const { SystemRoot, ProgramFiles, ProgramData } = process.env;
+    const reason = rejectRoot(root, [SystemRoot, ProgramFiles, process.env["ProgramFiles(x86)"], ProgramData, app.getPath("userData"), path.dirname(app.getPath("exe"))]);
+    if (reason) throw new Error(reason);
+    return store.saveSettings({ workFolder: root });
+  },
+  clearFolder: () => {
+    if (activeRun) throw new Error("回答の生成中は変更できません");
+    return store.saveSettings({ workFolder: null });
+  },
   downloadModel: async (id) => {
     const item = CATALOG.find((m) => m.id === id);
     if (!item) throw new Error("不明なモデルです");

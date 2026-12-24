@@ -3,7 +3,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 const methods = [
   "getState", "getHardware", "saveSettings", "listChats", "getChat", "saveChat", "deleteChat", "listModels",
   "generate", "stop", "downloadModel", "cancelDownload", "deleteModel", "importModel", "openModelsFolder",
-  "pickAttachments", "decodeAttachment",
+  "pickAttachments", "decodeAttachment", "answerConfirm", "pickFolder", "clearFolder",
 ];
 
 const api = Object.fromEntries(methods.map((name) => [name, async (arg) => {

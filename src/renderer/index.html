@@ -20,6 +20,7 @@
   <header>
     <select id="model-select" aria-label="使用するモデル"></select>
     <label class="switch"><input type="checkbox" id="thinking"> じっくり考える</label>
+    <span id="folder"></span>
     <span id="engine-status" role="status"></span>
   </header>
   <section id="messages"></section>
@@ -52,6 +53,11 @@
   <label>テーマ<select id="set-theme"><option value="system">PCの設定に合わせる</option><option value="light">ライト</option><option value="dark">ダーク</option></select></label>
   <p id="version" class="note"></p>
   <div class="row end"><button id="save-settings" class="primary">保存</button></div>
+</dialog>
+<dialog id="confirm-dialog">
+  <h2 id="confirm-title"></h2>
+  <div id="confirm-body"></div>
+  <div class="row end"><button id="confirm-deny" autofocus>許可しない</button><button id="confirm-allow" class="primary">許可する</button></div>
 </dialog>
 <dialog id="prompt-dialog">
   <form method="dialog">

@@ -10,6 +10,7 @@ export const DEFAULT_SETTINGS = {
   contextSize: 8192,
   gpu: "auto",
   thinking: false,
+  workFolder: null,
   theme: "system",
 };
 

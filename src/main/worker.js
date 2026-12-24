@@ -2,6 +2,7 @@
 import os from "node:os";
 import { getLlama, createModelDownloader, resolveChatWrapper, LlamaChatSession, LlamaLogLevel } from "node-llama-cpp";
 import { toPrompt } from "./history.js";
+import { TOOL_DEFS, toolPrompt } from "./tool-defs.js";
 
 const port = process.parentPort;
 const send = (message) => port.postMessage(message);
@@ -10,6 +11,9 @@ let llama = null;
 let llamaGpu = null;
 let loaded = null; // { key, model, context, sequence }
 let generating = null; // { id, controller }
+const MAX_TOOL_CALLS = 25;
+const toolCalls = new Map(); // toolId -> 結果を受け取る関数
+let nextToolId = 1;
 const downloads = new Map(); // id -> AbortController
 
 async function ensureLlama(gpu) {
@@ -53,23 +57,47 @@ async function ensureModel({ modelPath, contextSize, gpu }, id, signal) {
   }
 }
 
-async function generate({ id, messages, settings, modelPath }) {
+/** ファイル操作は本体側に依頼し、結果だけを受け取る。このプロセスはファイルに触れない。 */
+function buildFunctions(id, signal, readLimit) {
+  let count = 0;
+  const request = (name, params) => new Promise((resolve) => {
+    if (++count > MAX_TOOL_CALLS) return resolve({ error: "1回の回答で使える操作の上限に達しました。ここまでの結果をまとめてください" });
+    const toolId = nextToolId++;
+    const finish = (result) => {
+      toolCalls.delete(toolId);
+      signal.removeEventListener("abort", onAbort);
+      resolve(result);
+    };
+    const onAbort = () => finish({ error: "停止されました" });
+    if (signal.aborted) return onAbort();
+    signal.addEventListener("abort", onAbort);
+    toolCalls.set(toolId, finish);
+    send({ type: "tool-call", id, toolId, name, params, readLimit });
+  });
+  return Object.fromEntries(Object.entries(TOOL_DEFS).map(([name, def]) => [name, { ...def, handler: (params) => request(name, params) }]));
+}
+
+async function generate({ id, messages, settings, modelPath, folder }) {
   if (generating) throw new Error("別の回答を生成中です");
   const controller = new AbortController();
   generating = { id, controller };
   let session;
+  // ファイルの中身を読み込む余裕を持たせる
+  const contextSize = folder ? Math.max(settings.contextSize, 16384) : settings.contextSize;
+  // 考える過程がないと、モデルがファイル操作を呼び出さずに済ませてしまうことが多い
+  const thinking = settings.thinking || Boolean(folder);
   try {
-    const { model, sequence, context } = await ensureModel({ modelPath, contextSize: settings.contextSize, gpu: settings.gpu }, id, controller.signal);
-    const { history, prompt } = toPrompt(messages, settings.systemPrompt);
+    const { model, sequence, context } = await ensureModel({ modelPath, contextSize, gpu: settings.gpu }, id, controller.signal);
+    const { history, prompt } = toPrompt(messages, [settings.systemPrompt, folder && toolPrompt(folder.name, folder.files)].filter(Boolean).join("\n\n"));
     if (model.tokenize(prompt).length > context.contextSize * 0.75) {
       throw new Error("入力が長すぎます。添付や文章を減らすか、設定でコンテキスト長を増やしてください。");
     }
     const chatWrapper = resolveChatWrapper(model, {
       warningLogs: false,
       customWrapperSettings: {
-        qwen: { thoughts: settings.thinking ? "auto" : "discourage" },
-        gemma4: { reasoning: settings.thinking },
-        harmony: { reasoningEffort: settings.thinking ? "high" : "low" },
+        qwen: { thoughts: thinking ? "auto" : "discourage" },
+        gemma4: { reasoning: thinking },
+        harmony: { reasoningEffort: thinking ? "high" : "low" },
       },
     });
     session = new LlamaChatSession({ contextSequence: sequence, chatWrapper });
@@ -81,10 +109,15 @@ async function generate({ id, messages, settings, modelPath }) {
       signal: controller.signal,
       stopOnAbortSignal: true,
       temperature: settings.temperature,
+      ...(folder && {
+        functions: buildFunctions(id, controller.signal, Math.floor(context.contextSize * 0.25)),
+        documentFunctionParams: true,
+        maxParallelFunctionCalls: 1,
+      }),
       topP: 0.95,
       topK: 64,
       // gpt-oss は思考を完全には切れないため、上限は設けず reasoningEffort で抑える
-      budgets: settings.thinking || chatWrapper.wrapperName === "Harmony" ? undefined : { thoughtTokens: 0 },
+      budgets: settings.thinking || chatWrapper.wrapperName === "Harmony" ? undefined : { thoughtTokens: folder ? 1024 : 0 },
       onResponseChunk: (chunk) => {
         firstTokenAt ||= performance.now();
         tokens += chunk.tokens.length;
@@ -143,6 +176,7 @@ const handlers = {
   hardware,
   generate,
   download,
+  toolResult: ({ toolId, result }) => { toolCalls.get(toolId)?.(result); },
   stop: ({ id }) => { if (generating?.id === id) generating.controller.abort(); },
   cancelDownload: ({ id }) => { downloads.get(id)?.abort(); },
   unload: async () => {

@@ -8,8 +8,16 @@ PCの中だけで動くChatGPT風アプリ（Electron + node-llama-cpp / llama.c
 2. `npm start` … 起動
 3. `npm test` … 単体テスト
 4. `xvfb-run -a npm run test:e2e -- モデル.gguf` … 画面テスト（モデル省略時は画面表示のみ）
-5. `xvfb-run -a node test/download.js` … ダウンロードのテスト（約2.6GB通信）
-6. `npm run dist` … Windowsインストーラーを `dist-win/dist/` に作成（Linux上。Wineの64/32bit版とxvfbが必要）
+5. `xvfb-run -a node test/e2e-files.js モデル.gguf` … ファイル操作の画面テスト
+6. `xvfb-run -a node test/download.js` … ダウンロードのテスト（約2.6GB通信）
+7. `npm run dist` … Windowsインストーラーを `dist-win/dist/` に作成（Linux上。Wineの64/32bit版とxvfbが必要）
+
+## ファイル操作
+
+- 処理は `src/main/files.js`、モデルへの説明は `src/main/tool-defs.js`。推論プロセスはファイルに触れず、本体側に依頼する
+- 対象は選んだ作業フォルダの中だけ。リンクは経由しない。読み取りはテキストのみ（2MBまで）
+- 作成・編集・移動・削除は毎回確認画面を出す。上書きはしない。削除はごみ箱へ移す
+- 作業フォルダの使用中は「考える」を有効にする（無効だとモデルが操作を呼び出さないことが多い）
 
 ## 注意
 
@@ -19,3 +27,4 @@ PCの中だけで動くChatGPT風アプリ（Electron + node-llama-cpp / llama.c
 - AMX対応CPU上のWineでは `ggml-cpu-sapphirerapids.dll` を外さないと推論が落ちる
 - Visual C++ランタイムは同梱せず、未導入時にMicrosoftの公式ダウンロードを案内する
 - おすすめモデルの一覧は `src/main/catalog.js`
+- Wineのインストール先の中に、外部ファイルへのリンクを置かない（上書きインストール時にリンク先が消える）

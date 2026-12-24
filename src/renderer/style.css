@@ -75,3 +75,9 @@ progress { width: 100%; accent-color: var(--accent); }
 .hljs-number, .hljs-literal, .hljs-type { color: light-dark(#a8560b, #e9b277); }
 .hljs-title, .hljs-section, .hljs-name { color: light-dark(#1f5fae, #8bbcf3); }
 .hljs-deletion { color: var(--danger); }
+#folder { display: flex; gap: 4px; min-width: 0; } #folder button:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
+.tools { list-style: none; margin: 0 0 10px; padding: 0; font-size: 13px; color: var(--muted); }
+.tools li { border-left: 3px solid var(--accent); padding: 1px 10px; margin-bottom: 4px; overflow-wrap: anywhere; } .tools li.failed { border-color: var(--danger); }
+#confirm-title { font-size: 18px; margin: 0; } #confirm-body .label { margin: 12px 0 4px; font-size: 13px; color: var(--muted); }
+#confirm-body pre { margin: 0; max-height: 34vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px 12px; font-family: inherit; }
+#confirm-body .removed { border-left: 4px solid var(--danger); } #confirm-body .added { border-left: 4px solid var(--accent); }

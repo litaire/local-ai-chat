@@ -106,6 +106,11 @@ function updateAssistant(node, message, index) {
     node.prepend(thought);
   }
   if (thought) thought.lastElementChild.textContent = message.thought;
+  if (message.tools?.length) {
+    let list = node.querySelector(".tools");
+    if (!list) node.insertBefore(list = el("ul", { className: "tools" }), node.querySelector(".body"));
+    list.replaceChildren(...message.tools.map((t) => el("li", { className: t.result?.error ? "failed" : "", textContent: describeTool(t) })));
+  }
   let body = node.querySelector(".body");
   if (!body) node.append(body = el("div", { className: "body" }));
   if (message.content) renderMarkdown(body, message.content, { highlight: !live });
@@ -172,7 +177,11 @@ async function generate() {
     const result = await api.generate({ id, messages: history });
     message.tokensPerSecond = result.tokensPerSecond;
     if (result.stopReason === "abort") message.stopped = true;
-    else if (!message.content.trim()) message.error = "回答が空でした。「再生成」を試すか、大きめのモデルに切り替えてください。";
+    else if (!message.content.trim()) {
+      message.error = message.tools?.length
+        ? "ファイル操作の後の説明がありませんでした。実際に行った操作は上の一覧で確認してください。"
+        : "回答が空でした。「再生成」を試すか、大きめのモデルに切り替えてください。";
+    }
   } catch (error) {
     message.error = error.message;
   }
@@ -229,15 +238,77 @@ api.onEngineEvent((event) => {
   if (event.type === "download") {
     downloading.set(event.id, event);
     updateProgress(event);
+  } else if (event.type === "confirm") {
+    showConfirm(event);
+  } else if (event.type === "confirm-closed") {
+    confirmId = null;
+    $("confirm-dialog").close();
   } else if (event.id !== running?.id) {
     return;
   } else if (event.type === "status") {
     setStatus(event.status === "loading" ? `モデルを読み込み中 ${Math.round(event.progress * 100)}%` : "回答を生成中");
+  } else if (event.type === "tool") {
+    (running.message.tools ??= []).push({ name: event.name, params: event.params, result: event.result });
+    if (running.message.content.trim()) running.message.content = `${running.message.content.trimEnd()}\n\n`;
+    queueRender();
   } else if (event.type === "chunk") {
     running.message[event.kind === "thought" ? "thought" : "content"] += event.text;
     queueRender();
   }
 });
+
+/* ---------- ファイル操作 ---------- */
+function describeTool({ name, params = {}, result }) {
+  const target = params.path || "作業フォルダ";
+  const label = {
+    list_files: `一覧を確認: ${target}`, search_files: `検索: ${params.query}`, read_file: `読み取り: ${target}`,
+    create_file: `作成: ${target}`, create_folder: `フォルダを作成: ${target}`, edit_file: `編集: ${target}`,
+    move_file: `移動: ${params.from} → ${params.to}`, delete_file: `ごみ箱へ移動: ${target}`,
+  }[name] ?? name;
+  return result?.error ? `${label}（未実行: ${result.error}）` : label;
+}
+
+let confirmId = null;
+function answer(allow) {
+  if (confirmId) api.answerConfirm({ requestId: confirmId, allow });
+  confirmId = null;
+  if ($("confirm-dialog").open) $("confirm-dialog").close();
+}
+
+function showConfirm({ requestId, request }) {
+  const { action, path, to, content, before, after, isFolder, count } = request;
+  confirmId = requestId;
+  $("confirm-title").textContent = {
+    create: "ファイルを作成しますか？", folder: "フォルダを作成しますか？", edit: "ファイルを書き換えますか？",
+    move: "移動または名前を変更しますか？", delete: isFolder ? "フォルダをごみ箱に移しますか？" : "ファイルをごみ箱に移しますか？",
+  }[action];
+  const row = (label, value, className = "") => [el("p", { className: "label", textContent: label }), el("pre", { className, textContent: value || "（空）" })];
+  $("confirm-body").replaceChildren(
+    ...row(action === "move" ? "今の場所" : "対象", path),
+    ...(action === "move" ? row("新しい場所", to) : []),
+    ...(action === "create" ? row("中身", content) : []),
+    ...(action === "edit" ? [...row("元の文章", before, "removed"), ...row("書き換え後", after, "added")] : []),
+    ...(isFolder ? [el("p", { textContent: `中のファイル ${count}件も一緒に移動します。` })] : []),
+  );
+  $("confirm-dialog").showModal();
+  $("confirm-deny").focus();
+}
+
+function renderFolder() {
+  const name = settings.workFolder?.split(/[\\/]/).filter(Boolean).at(-1);
+  const pick = el("button", { textContent: name ? `フォルダ: ${name}` : "フォルダを使う", title: settings.workFolder ?? "AIが読み書きできるフォルダを選びます", onclick: () => changeFolder(api.pickFolder) });
+  $("folder").replaceChildren(pick, name ? el("button", { textContent: "✕", ariaLabel: "フォルダの使用をやめる", title: "フォルダの使用をやめる", onclick: () => changeFolder(api.clearFolder) }) : "");
+}
+
+async function changeFolder(action) {
+  try {
+    settings = await action();
+    setStatus("");
+  } catch (error) {
+    setStatus(error.message);
+  }
+  renderFolder();
+}
 
 /* ---------- 添付 ---------- */
 function renderAttachments() {
@@ -391,6 +462,9 @@ function bindEvents() {
       $("hardware").textContent = `追加できませんでした: ${error.message}`;
     }
   };
+  $("confirm-allow").onclick = () => answer(true);
+  $("confirm-deny").onclick = () => answer(false);
+  $("confirm-dialog").onclose = () => answer(false); // Escで閉じたときは許可しない
   $("models-folder").onclick = () => api.openModelsFolder();
   document.querySelectorAll("[data-close]").forEach((b) => { b.onclick = () => b.closest("dialog").close(); });
   $("input").oninput = resizeInput;
@@ -418,6 +492,7 @@ async function start() {
   $("version").textContent = `バージョン ${state.version}`;
   $("thinking").checked = settings.thinking;
   bindEvents();
+  renderFolder();
   await refreshModels();
   newChat();
   if (!models.length) openModels();

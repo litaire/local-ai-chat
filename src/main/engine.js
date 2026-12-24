@@ -21,6 +21,7 @@ export class Engine extends EventEmitter {
     });
     child.on("exit", () => {
       if (this.#child === child) this.#child = null;
+      this.emit("stopped");
       const error = new Error("AIエンジンが停止しました。メモリ不足の可能性があります。小さいモデルを選ぶか、設定でコンテキスト長を減らしてください。");
       for (const call of this.#calls.values()) call.reject(error);
       this.#calls.clear();

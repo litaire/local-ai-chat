@@ -1,0 +1,106 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { FileTools, rejectRoot } from "../src/main/files.js";
+
+async function setup(t, allow = true) {
+  const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "files-")));
+  t.after(() => fs.rm(base, { recursive: true }));
+  const root = path.join(base, "作業");
+  await fs.mkdir(path.join(root, "メモ"), { recursive: true });
+  await fs.writeFile(path.join(base, "secret.txt"), "秘密");
+  await fs.mkdir(path.join(base, "作業2"));
+  await fs.writeFile(path.join(root, "メモ", "a.txt"), "一行目\r\n二行目\r\n三行目\r\n");
+  const asked = [];
+  const trashed = [];
+  const state = { allow, onAsk: null };
+  const tools = new FileTools({
+    root, readLimit: 100,
+    confirm: async (r) => { asked.push(r); await state.onAsk?.(); return state.allow; },
+    trash: async (p) => { trashed.push(p); await fs.rm(p, { recursive: true }); },
+  });
+  return { base, root, tools, asked, trashed, state };
+}
+const read = (...p) => fs.readFile(path.join(...p), "utf8");
+
+test("一覧・検索・読み取りは確認なしで動く", async (t) => {
+  const { tools, asked } = await setup(t);
+  assert.deepEqual((await tools.run("list_files", { path: "" })).items, ["メモ/"]);
+  assert.deepEqual((await tools.run("list_files", { path: "作業/" })).items, ["メモ/"]);
+  assert.deepEqual((await tools.run("search_files", { query: "二行" })).hits, [{ path: "メモ/a.txt", line: 2, text: "二行目" }]);
+  assert.match((await tools.run("read_file", { path: "メモ\\a.txt", start_line: 2 })).content, /^二行目\n三行目/);
+  assert.deepEqual((await tools.run("read_file", { path: "a.txt", start_line: 1 })).similar, ["メモ/a.txt"]);
+  assert.deepEqual((await tools.run("move_file", { from: "a.txt", to: "b.txt" })).similar, ["メモ/a.txt"]);
+  assert.deepEqual(await tools.overview(), ["メモ/", "メモ/a.txt"]);
+  assert.equal(asked.length, 0);
+});
+
+test("フォルダの外にはアクセスできない", async (t) => {
+  const { tools, base, root, asked } = await setup(t);
+  await fs.symlink(base, path.join(root, "link"));
+  await fs.symlink(path.join(base, "無い"), path.join(root, "broken"));
+  // Wineではリンクが実際には作られないため、作れた環境でだけ確かめる
+  const linked = await fs.lstat(path.join(root, "link")).then((s) => s.isSymbolicLink(), () => false);
+  if (!linked) t.diagnostic("リンクを作れない環境のため、リンクの確認を省略");
+  for (const p of ["../secret.txt", "..\\secret.txt", "メモ/../../secret.txt", path.join(base, "secret.txt"), "C:\\Windows\\win.ini", "C:x", "\\\\server\\share", ...(linked ? ["link/secret.txt"] : []), "../作業2/x", "a.txt:stream", "a\0b", ""]) {
+    for (const [name, params] of [["read_file", { path: p }], ["create_file", { path: p, content: "x" }], ["delete_file", { path: p }], ["move_file", { from: "メモ/a.txt", to: p }], ["move_file", { from: p, to: "b.txt" }], ["edit_file", { path: p, old_text: "秘", new_text: "x" }], ["create_folder", { path: p }]]) {
+      assert.ok((await tools.run(name, params)).error, `${name} ${p}`);
+    }
+  }
+  if (linked) {
+    assert.ok((await tools.run("list_files", { path: "link" })).error);
+    assert.ok((await tools.run("create_file", { path: "broken", content: "x" })).error);
+    assert.ok((await tools.run("create_file", { path: "link/new.txt", content: "x" })).error);
+  }
+  assert.deepEqual((await tools.run("search_files", { query: "秘密" })).hits, []);
+  assert.equal(await read(base, "secret.txt"), "秘密");
+  assert.equal(asked.length, 0);
+  assert.ok((await tools.run("constructor", {})).error);
+});
+
+test("許可しなければ何も変わらない", async (t) => {
+  const { tools, root, asked } = await setup(t, false);
+  const calls = [["create_file", { path: "b.txt", content: "x" }], ["create_folder", { path: "c" }], ["edit_file", { path: "メモ/a.txt", old_text: "二行目", new_text: "x" }], ["move_file", { from: "メモ/a.txt", to: "b.txt" }], ["delete_file", { path: "メモ" }]];
+  for (const [name, params] of calls) assert.match((await tools.run(name, params)).error, /許可しなかった/);
+  assert.equal(asked.length, calls.length);
+  assert.deepEqual(await fs.readdir(root), ["メモ"]);
+  assert.equal(await read(root, "メモ", "a.txt"), "一行目\r\n二行目\r\n三行目\r\n");
+});
+
+test("作成・編集・移動・削除", async (t) => {
+  const { tools, root, asked, trashed } = await setup(t);
+  assert.ok((await tools.run("create_file", { path: "新/b.txt", content: "$&内容" })).result);
+  assert.equal(await read(root, "新", "b.txt"), "$&内容");
+  assert.match((await tools.run("create_file", { path: "新/b.txt", content: "上書き" })).error, /すでに/);
+  assert.ok((await tools.run("edit_file", { path: "メモ/a.txt", old_text: "一行目\n二行目", new_text: "$1\n変更" })).result);
+  assert.equal(await read(root, "メモ", "a.txt"), "$1\r\n変更\r\n三行目\r\n");
+  assert.match((await tools.run("edit_file", { path: "メモ/a.txt", old_text: "行目", new_text: "x" })).result, /書き換え/);
+  assert.match((await tools.run("move_file", { from: "メモ/a.txt", to: "新/b.txt" })).error, /すでに/);
+  assert.match((await tools.run("move_file", { from: "メモ", to: "メモ/中" })).error, /自分自身/);
+  assert.ok((await tools.run("move_file", { from: "メモ/a.txt", to: "x/c.txt" })).result);
+  assert.ok((await tools.run("delete_file", { path: "新" })).result);
+  assert.equal(asked.at(-1).count, 1);
+  assert.deepEqual(trashed, [path.join(root, "新")]);
+});
+
+test("文字コードを壊さず、確認中の変更も上書きしない", async (t) => {
+  const { tools, root, state } = await setup(t);
+  await fs.writeFile(path.join(root, "sjis.txt"), Buffer.from([0x93, 0xfa, 0x96, 0x7b]));
+  assert.equal((await tools.run("read_file", { path: "sjis.txt" })).content, "日本");
+  assert.match((await tools.run("edit_file", { path: "sjis.txt", old_text: "日本", new_text: "x" })).error, /UTF-8以外/);
+  await fs.writeFile(path.join(root, "bom.txt"), "\ufeffabc");
+  assert.ok((await tools.run("edit_file", { path: "bom.txt", old_text: "abc", new_text: "def" })).result);
+  assert.equal(await read(root, "bom.txt"), "\ufeffdef");
+  state.onAsk = () => fs.writeFile(path.join(root, "bom.txt"), "別の変更");
+  assert.match((await tools.run("edit_file", { path: "bom.txt", old_text: "def", new_text: "x" })).error, /確認中/);
+  assert.equal(await read(root, "bom.txt"), "別の変更");
+});
+
+test("広すぎる場所は作業フォルダにできない", () => {
+  assert.ok(rejectRoot("/"));
+  assert.ok(rejectRoot("/home/u", ["/home/u/app-data"]));
+  assert.ok(rejectRoot("/win/system32", ["/win", undefined]));
+  assert.equal(rejectRoot("/home/u/docs", ["/home/u/app-data", "/win"]), null);
+});
