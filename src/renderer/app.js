@@ -116,6 +116,12 @@ function updateAssistant(node, message, index) {
   if (message.content) renderMarkdown(body, message.content, { highlight: !live });
   else body.textContent = live ? (message.thought ? "考えています…" : "…") : "";
   if (live) return;
+  const sources = webSources(message);
+  if (sources.length) {
+    node.querySelector(".sources")?.remove();
+    node.append(el("div", { className: "sources" }, el("span", { textContent: "調べたページ" }),
+      ...sources.map(({ url, title }) => el("a", { href: url, target: "_blank", title: url, textContent: title }))));
+  }
   node.querySelectorAll(".error, .actions").forEach((n) => n.remove());
   if (message.error) node.append(el("p", { className: "error", textContent: message.error }));
   const copy = el("button", { textContent: "コピー", onclick: () => copyText(message.content, copy) });
@@ -264,8 +270,28 @@ function describeTool({ name, params = {}, result }) {
     list_files: `一覧を確認: ${target}`, search_files: `検索: ${params.query}`, read_file: `読み取り: ${target}`,
     create_file: `作成: ${target}`, create_folder: `フォルダを作成: ${target}`, edit_file: `編集: ${target}`,
     move_file: `移動: ${params.from} → ${params.to}`, delete_file: `ごみ箱へ移動: ${target}`,
+    web_search: `Web検索: ${params.query}`, web_read: `ページを読む: ${params.url}`,
   }[name] ?? name;
   return result?.error ? `${label}（未実行: ${result.error}）` : label;
+}
+
+/** 本文を読んだページ。なければ検索結果のページを出す。 */
+function webSources({ tools = [] }) {
+  const hits = tools.filter((t) => t.name === "web_search").flatMap((t) => t.result?.results ?? []);
+  const titles = new Map(hits.map((h) => [h.url, h.title]));
+  const read = tools.filter((t) => t.name === "web_read" && t.result?.url).map((t) => t.result.url);
+  return [...new Set(read.length ? read : titles.keys())].filter((url) => /^https?:\/\//.test(url)).slice(0, 8)
+    .map((url) => ({ url, title: titles.get(url) || new URL(url).hostname }));
+}
+
+/** 検索で見つかったページ以外へのリンクは、行き先を見せてから開く（URLに情報を埋め込まれる場合があるため）。 */
+async function guardLink(event) {
+  const link = event.target.closest(".msg .body a");
+  if (!link) return;
+  const known = chat?.messages.some((m) => m.tools?.some((t) => t.result?.results?.some((r) => r.url === link.href)));
+  if (known) return;
+  event.preventDefault();
+  if (await ask(`このリンクを開きますか？\n${link.href}`)) window.open(link.href, "_blank");
 }
 
 let confirmId = null;
@@ -276,15 +302,17 @@ function answer(allow) {
 }
 
 function showConfirm({ requestId, request }) {
-  const { action, path, to, content, before, after, isFolder, count } = request;
+  const { action, path, to, content, before, after, isFolder, count, query } = request;
   confirmId = requestId;
   $("confirm-title").textContent = {
     create: "ファイルを作成しますか？", folder: "フォルダを作成しますか？", edit: "ファイルを書き換えますか？",
-    move: "移動または名前を変更しますか？", delete: isFolder ? "フォルダをごみ箱に移しますか？" : "ファイルをごみ箱に移しますか？",
+    move: "移動または名前を変更しますか？", web: "この言葉でWeb検索しますか？", delete: isFolder ? "フォルダをごみ箱に移しますか？" : "ファイルをごみ箱に移しますか？",
   }[action];
   const row = (label, value, className = "") => [el("p", { className: "label", textContent: label }), el("pre", { className, textContent: value || "（空）" })];
   $("confirm-body").replaceChildren(
-    ...row(action === "move" ? "今の場所" : "対象", path),
+    ...(action === "web"
+      ? [...row("検索サービスに送る言葉", query), el("p", { textContent: "PC内のファイルを扱う会話なので、外に出したくない内容が含まれていないか確認してください。" })]
+      : row(action === "move" ? "今の場所" : "対象", path)),
     ...(action === "move" ? row("新しい場所", to) : []),
     ...(action === "create" ? row("中身", content) : []),
     ...(action === "edit" ? [...row("元の文章", before, "removed"), ...row("書き換え後", after, "added")] : []),
@@ -423,6 +451,10 @@ function openSettings() {
   $("set-context").value = settings.contextSize;
   $("set-gpu").value = settings.gpu;
   $("set-theme").value = settings.theme;
+  $("set-key").value = "";
+  $("set-key").placeholder = settings.hasSearchKey ? "登録済み（変更する場合だけ入力）" : "tvly-…";
+  $("remove-key").checked = false;
+  $("remove-key-row").hidden = !settings.hasSearchKey;
   $("settings-dialog").showModal();
 }
 
@@ -431,7 +463,25 @@ async function saveSettings() {
     systemPrompt: $("set-system").value, temperature: Number($("set-temp").value),
     contextSize: Number($("set-context").value), gpu: $("set-gpu").value, theme: $("set-theme").value,
   });
-  $("settings-dialog").close();
+  try {
+    if ($("remove-key").checked) settings = await api.setSearchKey("");
+    else if ($("set-key").value.trim()) settings = await api.setSearchKey($("set-key").value);
+    $("settings-dialog").close();
+  } catch (error) {
+    $("version").textContent = error.message;
+  }
+}
+
+async function toggleWeb(event) {
+  const box = event.target;
+  if (box.checked && !settings.webExplained) {
+    const agreed = await ask("Web検索を使うと、AIが決めた検索語と、開くページのURLが、検索サービスのTavilyに送られます。Tavilyの規約では、送った内容がAIの学習に使われることがあります。会話の全文やファイルが自動で送られることはありませんが、秘密の内容を扱う会話ではオフにしてください。");
+    if (!agreed) {
+      box.checked = false;
+      return;
+    }
+  }
+  settings = await api.saveSettings({ webSearch: box.checked, webExplained: true });
 }
 
 /* ---------- 起動 ---------- */
@@ -450,6 +500,9 @@ function bindEvents() {
   $("set-temp").oninput = (e) => { $("temp-out").textContent = e.target.value; };
   $("model-select").onchange = async (e) => { settings = await api.saveSettings({ modelFile: e.target.value }); };
   $("thinking").onchange = async (e) => { settings = await api.saveSettings({ thinking: e.target.checked }); };
+  $("web").onchange = toggleWeb;
+  $("messages").addEventListener("click", guardLink);
+  $("messages").addEventListener("auxclick", guardLink);
   $("send").onclick = () => (running ? api.stop(running.id) : submit());
   $("attach").onclick = async () => addAttachments(await api.pickAttachments());
   $("import-model").onclick = async () => {
@@ -491,6 +544,7 @@ async function start() {
   ({ settings, chats, models, catalog } = state);
   $("version").textContent = `バージョン ${state.version}`;
   $("thinking").checked = settings.thinking;
+  $("web").checked = settings.webSearch;
   bindEvents();
   renderFolder();
   await refreshModels();

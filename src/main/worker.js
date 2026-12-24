@@ -1,8 +1,9 @@
 // 推論とダウンロードを担当する別プロセス。ここが落ちてもアプリ本体は落ちない。
 import os from "node:os";
 import { getLlama, createModelDownloader, resolveChatWrapper, LlamaChatSession, LlamaLogLevel } from "node-llama-cpp";
+import { Gemma4ToolChatWrapper } from "./gemma4.js";
 import { toPrompt } from "./history.js";
-import { TOOL_DEFS, toolPrompt } from "./tool-defs.js";
+import { FILE_TOOLS, WEB_TOOLS, filePrompt, webPrompt } from "./tool-defs.js";
 
 const port = process.parentPort;
 const send = (message) => port.postMessage(message);
@@ -57,8 +58,8 @@ async function ensureModel({ modelPath, contextSize, gpu }, id, signal) {
   }
 }
 
-/** ファイル操作は本体側に依頼し、結果だけを受け取る。このプロセスはファイルに触れない。 */
-function buildFunctions(id, signal, readLimit) {
+/** ファイル操作とWeb検索は本体側に依頼し、結果だけを受け取る。 */
+function buildFunctions(defs, id, signal, readLimit) {
   let count = 0;
   const request = (name, params) => new Promise((resolve) => {
     if (++count > MAX_TOOL_CALLS) return resolve({ error: "1回の回答で使える操作の上限に達しました。ここまでの結果をまとめてください" });
@@ -74,25 +75,26 @@ function buildFunctions(id, signal, readLimit) {
     toolCalls.set(toolId, finish);
     send({ type: "tool-call", id, toolId, name, params, readLimit });
   });
-  return Object.fromEntries(Object.entries(TOOL_DEFS).map(([name, def]) => [name, { ...def, handler: (params) => request(name, params) }]));
+  return Object.fromEntries(Object.entries(defs).map(([name, def]) => [name, { ...def, handler: (params) => request(name, params) }]));
 }
 
-async function generate({ id, messages, settings, modelPath, folder }) {
+async function generate({ id, messages, settings, modelPath, folder, web }) {
   if (generating) throw new Error("別の回答を生成中です");
   const controller = new AbortController();
   generating = { id, controller };
   let session;
-  // ファイルの中身を読み込む余裕を持たせる
-  const contextSize = folder ? Math.max(settings.contextSize, 16384) : settings.contextSize;
-  // 考える過程がないと、モデルがファイル操作を呼び出さずに済ませてしまうことが多い
-  const thinking = settings.thinking || Boolean(folder);
+  const useTools = Boolean(folder || web);
+  // ファイルやWebページの中身を読み込む余裕を持たせる
+  const contextSize = useTools ? Math.max(settings.contextSize, 16384) : settings.contextSize;
+  // 考える過程がないと、モデルがツールを呼び出さずに済ませてしまうことが多い
+  const thinking = settings.thinking || useTools;
   try {
     const { model, sequence, context } = await ensureModel({ modelPath, contextSize, gpu: settings.gpu }, id, controller.signal);
-    const { history, prompt } = toPrompt(messages, [settings.systemPrompt, folder && toolPrompt(folder.name, folder.files)].filter(Boolean).join("\n\n"));
+    const { history, prompt } = toPrompt(messages, [settings.systemPrompt, folder && filePrompt(folder.name, folder.files), web && webPrompt(web.today)].filter(Boolean).join("\n\n"));
     if (model.tokenize(prompt).length > context.contextSize * 0.75) {
       throw new Error("入力が長すぎます。添付や文章を減らすか、設定でコンテキスト長を増やしてください。");
     }
-    const chatWrapper = resolveChatWrapper(model, {
+    let chatWrapper = resolveChatWrapper(model, {
       warningLogs: false,
       customWrapperSettings: {
         qwen: { thoughts: thinking ? "auto" : "discourage" },
@@ -100,6 +102,7 @@ async function generate({ id, messages, settings, modelPath, folder }) {
         harmony: { reasoningEffort: thinking ? "high" : "low" },
       },
     });
+    if (useTools && chatWrapper.wrapperName === "Gemma 4") chatWrapper = new Gemma4ToolChatWrapper({ reasoning: thinking });
     session = new LlamaChatSession({ contextSequence: sequence, chatWrapper });
     session.setChatHistory(history);
     send({ type: "status", id, status: "generating" });
@@ -109,15 +112,15 @@ async function generate({ id, messages, settings, modelPath, folder }) {
       signal: controller.signal,
       stopOnAbortSignal: true,
       temperature: settings.temperature,
-      ...(folder && {
-        functions: buildFunctions(id, controller.signal, Math.floor(context.contextSize * 0.25)),
+      ...(useTools && {
+        functions: buildFunctions({ ...(folder && FILE_TOOLS), ...(web && WEB_TOOLS) }, id, controller.signal, Math.floor(context.contextSize * 0.25)),
         documentFunctionParams: true,
         maxParallelFunctionCalls: 1,
       }),
       topP: 0.95,
       topK: 64,
       // gpt-oss は思考を完全には切れないため、上限は設けず reasoningEffort で抑える
-      budgets: settings.thinking || chatWrapper.wrapperName === "Harmony" ? undefined : { thoughtTokens: folder ? 1024 : 0 },
+      budgets: settings.thinking || chatWrapper.wrapperName === "Harmony" ? undefined : { thoughtTokens: useTools ? 1024 : 0 },
       onResponseChunk: (chunk) => {
         firstTokenAt ||= performance.now();
         tokens += chunk.tokens.length;

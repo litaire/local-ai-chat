@@ -11,6 +11,9 @@ export const DEFAULT_SETTINGS = {
   gpu: "auto",
   thinking: false,
   workFolder: null,
+  webSearch: false,
+  webExplained: false,
+  searchKey: null, // 暗号化したAPIキー
   theme: "system",
 };
 

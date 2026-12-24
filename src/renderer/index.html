@@ -20,6 +20,7 @@
   <header>
     <select id="model-select" aria-label="使用するモデル"></select>
     <label class="switch"><input type="checkbox" id="thinking"> じっくり考える</label>
+    <label class="switch"><input type="checkbox" id="web"> Web検索</label>
     <span id="folder"></span>
     <span id="engine-status" role="status"></span>
   </header>
@@ -31,7 +32,7 @@
       <textarea id="input" rows="1" placeholder="メッセージを入力（Enterで送信、Shift+Enterで改行）"></textarea>
       <button id="send" class="primary">送信</button>
     </div>
-    <p class="note">AIの回答は間違うことがあります。会話はこのPCの中だけに保存されます。</p>
+    <p class="note">AIの回答は間違うことがあります。会話はこのPCに保存され、Web検索を使うと検索語が検索サービスに送られます。</p>
   </footer>
 </main>
 <dialog id="models-dialog">
@@ -50,6 +51,9 @@
   <label>コンテキスト長（長いほど会話を多く覚え、メモリを使います）
     <select id="set-context"><option>4096</option><option>8192</option><option>16384</option><option>32768</option><option>65536</option></select></label>
   <label>計算に使う装置<select id="set-gpu"><option value="auto">自動（GPU優先）</option><option value="cpu">CPUのみ</option></select></label>
+  <label>Web検索のAPIキー（Tavily、省略可）<input id="set-key" type="password" autocomplete="off"></label>
+  <p class="note">キーなしでも使えますが、回数に制限があります。<a href="https://app.tavily.com" target="_blank">app.tavily.com</a> で登録すると、無料で月1,000回分まで使えます。</p>
+  <label class="switch" id="remove-key-row"><input type="checkbox" id="remove-key"> 登録済みのキーを削除する</label>
   <label>テーマ<select id="set-theme"><option value="system">PCの設定に合わせる</option><option value="light">ライト</option><option value="dark">ダーク</option></select></label>
   <p id="version" class="note"></p>
   <div class="row end"><button id="save-settings" class="primary">保存</button></div>

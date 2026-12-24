@@ -81,3 +81,7 @@ progress { width: 100%; accent-color: var(--accent); }
 #confirm-title { font-size: 18px; margin: 0; } #confirm-body .label { margin: 12px 0 4px; font-size: 13px; color: var(--muted); }
 #confirm-body pre { margin: 0; max-height: 34vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px 12px; font-family: inherit; }
 #confirm-body .removed { border-left: 4px solid var(--danger); } #confirm-body .added { border-left: 4px solid var(--accent); }
+.sources { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 12px; font-size: 12px; color: var(--muted); }
+.sources a { border: 1px solid var(--line); border-radius: 8px; padding: 1px 10px; text-decoration: none; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[hidden] { display: none !important; }
+#prompt-text { white-space: pre-line; overflow-wrap: anywhere; }

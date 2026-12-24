@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, Menu } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, net, safeStorage, shell, Menu } from "electron";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -8,6 +8,7 @@ import { decodeText } from "./decode.js";
 import { Engine } from "./engine.js";
 import { FileTools, rejectRoot } from "./files.js";
 import { Store } from "./store.js";
+import { WebTools, hasLocalData, knownUrls } from "./web.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024;
@@ -20,8 +21,9 @@ const store = new Store(app.getPath("userData"));
 const engine = new Engine();
 const notify = (event) => window?.webContents.send("engine-event", event);
 
-/* ---------- AIによるファイル操作 ---------- */
-let activeRun = null;  // { id, root, denied } 回答の生成中だけ存在し、その間だけ操作を受け付ける
+/* ---------- AIによるファイル操作とWeb検索 ---------- */
+// { id, root, web, denied, controller }。root と web は、使わないとき null。回答の生成中だけ存在し、その間だけ操作を受け付ける
+let activeRun = null;
 let confirming = null; // { requestId, resolve } 確認画面の回答待ち
 
 function askUser(request) {
@@ -40,6 +42,7 @@ function answerConfirm({ requestId, allow }) {
 }
 
 function endRun() {
+  activeRun?.controller.abort();
   activeRun = null;
   if (!confirming) return;
   notify({ type: "confirm-closed", requestId: confirming.requestId });
@@ -50,21 +53,41 @@ async function handleToolCall({ id, toolId, name, params, readLimit }) {
   const run = activeRun;
   let result = { error: "停止されました" };
   if (run?.id === id) {
-    const tools = new FileTools({
-      root: run.root, readLimit, trash: (target) => shell.trashItem(target),
-      confirm: async (request) => {
-        // 断られた後もモデルが頼み続けることがあるため、2回断られたらその回答では確認を出さない
-        if (activeRun !== run || run.denied >= 2) return false;
-        const allowed = await askUser(request);
-        if (!allowed) run.denied++;
-        return allowed && activeRun === run; // 停止した後に許可が届いても実行しない
-      },
-    });
-    result = await tools.run(name, params);
+    const confirm = async (request) => {
+      // 断られた後もモデルが頼み続けることがあるため、2回断られたらその回答では確認を出さない
+      if (activeRun !== run || run.denied >= 2) return false;
+      const allowed = await askUser(request);
+      if (!allowed) run.denied++;
+      return allowed && activeRun === run; // 停止した後に許可が届いても実行しない
+    };
+    if (name.startsWith("web_")) {
+      result = run.web
+        ? await (run.web.tools ??= new WebTools({
+          fetch: (url, options) => net.fetch(url, options), signal: run.controller.signal,
+          urls: run.web.urls, apiKey: run.web.apiKey, confirm: run.web.askBeforeSearch ? confirm : null,
+        })).run(name, params, readLimit)
+        : { error: "Web検索は無効です" };
+    } else {
+      result = run.root
+        ? await new FileTools({ root: run.root, readLimit, trash: (target) => shell.trashItem(target), confirm }).run(name, params)
+        : { error: "作業フォルダが選ばれていません" };
+    }
     notify({ type: "tool", id, name, params, result });
   }
   await engine.call("toolResult", { toolId, result });
 }
+
+function decryptKey(settings) {
+  if (!settings.searchKey) return null;
+  try {
+    return safeStorage.decryptString(Buffer.from(settings.searchKey, "base64"));
+  } catch {
+    return null; // 別のPCやユーザーの設定ファイルなど、復号できない場合はキーなしで動かす
+  }
+}
+
+/** 画面に渡す設定。APIキーそのものは渡さない。 */
+const visible = ({ searchKey, ...settings }) => ({ ...settings, hasSearchKey: Boolean(searchKey) });
 
 engine.on("event", (event) => (event.type === "tool-call" ? handleToolCall(event).catch(() => {}) : notify(event)));
 engine.on("stopped", endRun);
@@ -94,18 +117,25 @@ async function readAttachment(name, buffer) {
 
 const api = {
   getState: async () => ({
-    settings: await store.getSettings(), chats: await store.listChats(),
+    settings: visible(await store.getSettings()), chats: await store.listChats(),
     models: await store.listModels(), catalog: CATALOG, version: app.getVersion(),
   }),
   getHardware: async () => {
     const info = await engine.call("hardware", { gpu: (await store.getSettings()).gpu });
     return { ...info, recommended: recommendModel(info) };
   },
-  // 作業フォルダはフォルダ選択画面からだけ変更できる
-  saveSettings: async ({ workFolder: _ignored, ...patch }) => {
+  // 作業フォルダとAPIキーは専用の操作からだけ変更できる
+  saveSettings: async ({ workFolder: _folder, searchKey: _key, ...patch }) => {
     const settings = await store.saveSettings(patch);
     nativeTheme.themeSource = settings.theme;
-    return settings;
+    return visible(settings);
+  },
+  setSearchKey: async (key) => {
+    const text = String(key ?? "").trim();
+    if (!text) return visible(await store.saveSettings({ searchKey: null }));
+    if (!/^[\x21-\x7e]{8,200}$/.test(text)) throw new Error("APIキーの形式が正しくありません");
+    if (!safeStorage.isEncryptionAvailable()) throw new Error("このPCではAPIキーを安全に保存できません");
+    return visible(await store.saveSettings({ searchKey: safeStorage.encryptString(text).toString("base64") }));
   },
   listChats: () => store.listChats(),
   getChat: (id) => store.getChat(id),
@@ -120,10 +150,16 @@ const api = {
     if (activeRun) throw new Error("別の回答を生成中です");
     const root = settings.workFolder;
     if (root) await fs.access(root).catch(() => { throw new Error("作業フォルダが見つかりません。選び直すか、解除してください。"); });
-    if (root) activeRun = { id, root, denied: 0 };
+    const web = settings.webSearch
+      ? { urls: knownUrls(messages), apiKey: decryptKey(settings), askBeforeSearch: hasLocalData(messages, root) }
+      : null;
+    if (root || web) activeRun = { id, root, web, denied: 0, controller: new AbortController() };
     try {
       const folder = root ? { name: path.basename(root), files: await new FileTools({ root }).overview() } : null;
-      return await engine.call("generate", { id, messages, settings, modelPath, folder });
+      return await engine.call("generate", {
+        id, messages, settings: visible(settings), modelPath, folder,
+        web: web && { today: new Date().toLocaleDateString("ja-JP", { year: "numeric", month: "long", day: "numeric", weekday: "long" }) },
+      });
     } finally {
       endRun();
     }
@@ -136,16 +172,16 @@ const api = {
   pickFolder: async () => {
     if (activeRun) throw new Error("回答の生成中は変更できません");
     const { filePaths } = await dialog.showOpenDialog(window, { title: "AIに使わせるフォルダを選ぶ", properties: ["openDirectory"] });
-    if (!filePaths.length) return store.getSettings();
+    if (!filePaths.length) return visible(await store.getSettings());
     const root = await fs.realpath(filePaths[0]);
     const { SystemRoot, ProgramFiles, ProgramData } = process.env;
     const reason = rejectRoot(root, [SystemRoot, ProgramFiles, process.env["ProgramFiles(x86)"], ProgramData, app.getPath("userData"), path.dirname(app.getPath("exe"))]);
     if (reason) throw new Error(reason);
-    return store.saveSettings({ workFolder: root });
+    return visible(await store.saveSettings({ workFolder: root }));
   },
-  clearFolder: () => {
+  clearFolder: async () => {
     if (activeRun) throw new Error("回答の生成中は変更できません");
-    return store.saveSettings({ workFolder: null });
+    return visible(await store.saveSettings({ workFolder: null }));
   },
   downloadModel: async (id) => {
     const item = CATALOG.find((m) => m.id === id);
