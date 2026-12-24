@@ -1,0 +1,33 @@
+// モデルのダウンロード（中断と再開を含む）を実際の配布元で確認する。約2.6GBの通信が発生する。
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { _electron as electron } from "playwright-core";
+
+const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "ローカルAI-"));
+const env = { ...process.env, LOCALCHAT_DATA_DIR: dataDir };
+delete env.NODE_OPTIONS;
+const app = await electron.launch({ args: [".", "--no-sandbox"], env });
+const page = await app.firstWindow();
+const row = page.locator("#catalog .model", { hasText: "Gemma 4 E2B" });
+await page.waitForFunction(() => document.getElementById("hardware").textContent.includes("メモリ"));
+await row.getByText("ダウンロード", { exact: true }).click();
+await page.waitForFunction(() => document.querySelector("#catalog progress")?.value > 0.1 && document.querySelector("#catalog progress").hasAttribute("value"), null, { timeout: 90000 });
+await row.getByText("中断").click();
+await row.getByText("ダウンロード", { exact: true }).waitFor();
+assert.equal(await page.locator("#installed button").count(), 0);
+console.log("中断後:", await fs.readdir(path.join(dataDir, "models")));
+await row.getByText("ダウンロード", { exact: true }).click();
+await page.waitForFunction(() => document.querySelector("#catalog progress")?.hasAttribute("value"), null, { timeout: 30000 });
+console.log("再開位置:", await page.locator("#catalog progress").evaluate((p) => p.value));
+await page.locator("#installed button").waitFor({ timeout: 240000 });
+console.log("完了:", await page.locator("#installed").innerText(), await fs.readdir(path.join(dataDir, "models")));
+assert.equal(await page.locator("#model-select option").count(), 1);
+await page.locator("#installed button").click();
+await page.locator("#prompt-dialog button.primary").click();
+await page.getByText("まだありません").waitFor();
+assert.deepEqual((await fs.readdir(path.join(dataDir, "models"))).filter((n) => n.endsWith(".gguf")), []);
+await app.close();
+await fs.rm(dataDir, { recursive: true });
+console.log("OK");

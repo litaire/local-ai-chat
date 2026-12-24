@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<title>ローカルAIチャット</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<aside id="sidebar">
+  <button id="new-chat" class="primary">＋ 新しいチャット</button>
+  <input id="search" type="search" placeholder="履歴を検索" aria-label="履歴を検索">
+  <nav id="chat-list" aria-label="チャット履歴"></nav>
+  <div class="side-foot">
+    <button id="open-models">モデル</button>
+    <button id="open-settings">設定</button>
+  </div>
+</aside>
+<main>
+  <header>
+    <select id="model-select" aria-label="使用するモデル"></select>
+    <label class="switch"><input type="checkbox" id="thinking"> じっくり考える</label>
+    <span id="engine-status" role="status"></span>
+  </header>
+  <section id="messages"></section>
+  <footer>
+    <div id="attachments"></div>
+    <div id="composer">
+      <button id="attach" title="テキストファイルを添付" aria-label="ファイルを添付">＋</button>
+      <textarea id="input" rows="1" placeholder="メッセージを入力（Enterで送信、Shift+Enterで改行）"></textarea>
+      <button id="send" class="primary">送信</button>
+    </div>
+    <p class="note">AIの回答は間違うことがあります。会話はこのPCの中だけに保存されます。</p>
+  </footer>
+</main>
+<dialog id="models-dialog">
+  <div class="dialog-head"><h2>モデル</h2><button data-close aria-label="閉じる">✕</button></div>
+  <p id="hardware">PCの性能を確認しています…</p>
+  <h3>おすすめモデル</h3>
+  <div id="catalog"></div>
+  <h3>ダウンロード済み</h3>
+  <div id="installed"></div>
+  <div class="row"><button id="import-model">GGUFファイルを追加</button><button id="models-folder">保存先フォルダを開く</button></div>
+</dialog>
+<dialog id="settings-dialog">
+  <div class="dialog-head"><h2>設定</h2><button data-close aria-label="閉じる">✕</button></div>
+  <label>AIへの共通指示（システムプロンプト）<textarea id="set-system" rows="5"></textarea></label>
+  <label>回答のランダムさ（temperature）: <output id="temp-out"></output><input id="set-temp" type="range" min="0" max="1.5" step="0.1"></label>
+  <label>コンテキスト長（長いほど会話を多く覚え、メモリを使います）
+    <select id="set-context"><option>4096</option><option>8192</option><option>16384</option><option>32768</option><option>65536</option></select></label>
+  <label>計算に使う装置<select id="set-gpu"><option value="auto">自動（GPU優先）</option><option value="cpu">CPUのみ</option></select></label>
+  <label>テーマ<select id="set-theme"><option value="system">PCの設定に合わせる</option><option value="light">ライト</option><option value="dark">ダーク</option></select></label>
+  <p id="version" class="note"></p>
+  <div class="row end"><button id="save-settings" class="primary">保存</button></div>
+</dialog>
+<dialog id="prompt-dialog">
+  <form method="dialog">
+    <p id="prompt-text"></p>
+    <input id="prompt-input">
+    <div class="row end"><button value="cancel" type="button" id="prompt-cancel">キャンセル</button><button value="ok" class="primary">OK</button></div>
+  </form>
+</dialog>
+<script src="bundle.js"></script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+const { contextBridge, ipcRenderer } = require("electron");
+
+const methods = [
+  "getState", "getHardware", "saveSettings", "listChats", "getChat", "saveChat", "deleteChat", "listModels",
+  "generate", "stop", "downloadModel", "cancelDownload", "deleteModel", "importModel", "openModelsFolder",
+  "pickAttachments", "decodeAttachment",
+];
+
+const api = Object.fromEntries(methods.map((name) => [name, async (arg) => {
+  const { value, error } = await ipcRenderer.invoke(`api:${name}`, arg);
+  if (error) throw new Error(error);
+  return value;
+}]));
+api.onEngineEvent = (callback) => { ipcRenderer.on("engine-event", (_event, data) => callback(data)); };
+
+contextBridge.exposeInMainWorld("api", api);

@@ -1,0 +1,5 @@
+node_modules/
+dist/
+dist-win/
+vcruntime/
+src/renderer/bundle.js
