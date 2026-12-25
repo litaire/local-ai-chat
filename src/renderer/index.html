@@ -16,6 +16,7 @@
     <div class="side-head"><span>チャット</span></div>
     <nav id="chat-list" aria-label="チャット履歴"></nav>
   </div>
+  <button id="update-notice" hidden></button>
   <div class="side-foot">
     <button id="open-models">モデル</button>
     <button id="open-settings">設定</button>
@@ -62,7 +63,15 @@
   <label class="switch" id="remove-key-row"><input type="checkbox" id="remove-key"> 登録済みのキーを削除する</label>
   <label>テーマ<select id="set-theme"><option value="system">PCの設定に合わせる</option><option value="light">ライト</option><option value="dark">ダーク</option></select></label>
   <p id="version" class="note"></p>
-  <div class="row end"><button id="save-settings" class="primary">保存</button></div>
+  <div class="row end"><button id="open-update">アプリの更新</button><button id="save-settings" class="primary">保存</button></div>
+</dialog>
+<dialog id="update-dialog">
+  <div class="dialog-head"><h2>アプリの更新</h2><button data-close aria-label="閉じる">✕</button></div>
+  <p id="update-status" role="status"></p>
+  <ul id="update-notes"></ul>
+  <progress id="update-progress" max="1" hidden></progress>
+  <p class="note">起動したときと、この画面を開いたときに、新しい版があるかをGitHubに確認します。更新は、ボタンを押したときだけ行います。</p>
+  <div class="row end"><button id="check-update">もう一度確認</button><button id="cancel-update">中止</button><button id="run-update" class="primary">更新して再起動</button></div>
 </dialog>
 <dialog id="confirm-dialog">
   <h2 id="confirm-title"></h2>

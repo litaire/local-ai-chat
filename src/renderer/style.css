@@ -66,6 +66,8 @@ dialog::backdrop { background: rgb(0 0 0 / .45); }
 .dialog-head { display: flex; justify-content: space-between; align-items: center; } .dialog-head h2 { margin: 0; font-size: 19px; } .dialog-head button { border: 0; }
 dialog h3 { font-size: 14px; margin: 18px 0 4px; }
 #settings-dialog label { display: block; margin-top: 14px; } #settings-dialog label > :is(textarea, select, input) { display: block; width: 100%; margin-top: 4px; }
+#update-dialog li { margin: 4px 0; }
+#update-notice { border-color: var(--accent); color: var(--accent); }
 #prompt-dialog { width: 400px; } #prompt-dialog :is(input, select) { width: 100%; }
 .model { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .model .info { flex: 1; min-width: 0; overflow-wrap: anywhere; } .model .info small { display: block; color: var(--muted); }

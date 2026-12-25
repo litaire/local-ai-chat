@@ -401,6 +401,8 @@ api.onEngineEvent((event) => {
   if (event.type === "download") {
     downloading.set(event.id, event);
     updateProgress(event);
+  } else if (event.type === "update") {
+    $("update-progress").value = event.progress;
   } else if (event.type === "confirm") {
     showConfirm(event);
   } else if (event.type === "confirm-closed") {
@@ -662,6 +664,65 @@ async function saveSettings() {
   }
 }
 
+/* ---------- アプリの更新 ---------- */
+// state: idle、checking、downloading、ready、applying
+const update = { state: "idle", latest: null, message: "" };
+
+function renderUpdate(patch) {
+  Object.assign(update, patch);
+  const { state, latest, message } = update;
+  const busy = ["checking", "downloading", "applying"].includes(state);
+  $("update-status").textContent = message;
+  $("update-notes").replaceChildren(...(latest?.notes ?? []).map((note) => el("li", { textContent: note })));
+  $("update-progress").hidden = state !== "downloading";
+  $("check-update").hidden = state !== "idle";
+  $("cancel-update").hidden = state !== "downloading";
+  $("run-update").hidden = !latest || busy;
+  $("run-update").textContent = state === "ready" ? "再起動して更新" : "更新して再起動";
+  $("update-notice").hidden = !latest;
+  $("update-notice").textContent = state === "downloading" ? "更新をダウンロード中" : state === "ready" ? "再起動して更新" : `${latest?.version}に更新できます`;
+}
+
+const foundMessage = (latest) => (latest ? `バージョン${latest.version}があります（約${Math.round(latest.size / 1e6)}MB）。会話やモデルはそのまま残ります。` : "最新版を使っています。");
+
+async function checkUpdate() {
+  renderUpdate({ state: "checking", latest: null, message: "新しい版があるか確認しています…" });
+  try {
+    const latest = await api.checkUpdate();
+    renderUpdate({ state: "idle", latest, message: foundMessage(latest) });
+  } catch (error) {
+    renderUpdate({ state: "idle", message: error.message });
+  }
+}
+
+function openUpdate() {
+  $("settings-dialog").close();
+  $("update-dialog").showModal();
+  if (update.state === "idle" && !update.latest) checkUpdate();
+}
+
+async function runUpdate() {
+  if (update.state !== "ready") {
+    $("update-progress").value = 0;
+    renderUpdate({ state: "downloading", message: "ダウンロードしています…" });
+    try {
+      const { cancelled } = await api.downloadUpdate();
+      if (cancelled) return renderUpdate({ state: "idle", message: "中止しました。" });
+    } catch (error) {
+      return renderUpdate({ state: "idle", message: error.message });
+    }
+    renderUpdate({ state: "ready", message: "準備ができました。再起動すると新しい版になります。" });
+    // 画面を閉じて別の作業をしているときや、書きかけの文章があるときは、勝手に再起動しない
+    if (!$("update-dialog").open || running || $("input").value.trim()) return;
+  }
+  renderUpdate({ state: "applying", message: "更新しています。アプリが閉じ、しばらくすると新しい版が開きます。" });
+  try {
+    await api.applyUpdate();
+  } catch (error) {
+    renderUpdate({ state: "ready", message: error.message });
+  }
+}
+
 async function toggleWeb(event) {
   const box = event.target;
   if (box.checked && !settings.webExplained) {
@@ -688,6 +749,11 @@ function bindEvents() {
   $("open-models").onclick = openModels;
   $("open-settings").onclick = openSettings;
   $("save-settings").onclick = saveSettings;
+  $("open-update").onclick = openUpdate;
+  $("update-notice").onclick = openUpdate;
+  $("check-update").onclick = checkUpdate;
+  $("cancel-update").onclick = () => api.cancelUpdate();
+  $("run-update").onclick = runUpdate;
   $("set-temp").oninput = (e) => { $("temp-out").textContent = e.target.value; };
   $("model-select").onchange = async (e) => { settings = await api.saveSettings({ modelFile: e.target.value }); };
   $("thinking").onchange = async (e) => { settings = await api.saveSettings({ thinking: e.target.checked }); };
@@ -743,6 +809,7 @@ async function start() {
   await refreshModels();
   newChat();
   if (!models.length) openModels();
+  checkUpdate();
 }
 
 start();

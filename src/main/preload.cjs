@@ -5,6 +5,7 @@ const methods = [
   "generate", "prepare", "stop", "downloadModel", "cancelDownload", "deleteModel", "importModel", "openModelsFolder",
   "pickAttachments", "decodeAttachment", "answerConfirm", "getFolder", "pickFolder", "clearFolder", "setSearchKey",
   "listProjects", "createProject", "updateProject", "deleteProject", "addProjectFiles", "removeProjectFile",
+  "checkUpdate", "downloadUpdate", "cancelUpdate", "applyUpdate",
 ];
 
 const api = Object.fromEntries(methods.map((name) => [name, async (arg) => {

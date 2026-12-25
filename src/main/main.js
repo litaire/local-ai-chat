@@ -1,5 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, net, safeStorage, shell, Menu } from "electron";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,6 +12,7 @@ import { FileTools, rejectRoot } from "./files.js";
 import { chooseGpu } from "./gpu.js";
 import { runProjectTool } from "./project.js";
 import { Store } from "./store.js";
+import { Updater, isNewer } from "./update.js";
 import { WebTools, hasLocalData, knownUrls } from "./web.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -24,6 +27,7 @@ let window = null;
 const store = new Store(app.getPath("userData"));
 const engine = new Engine();
 const downloader = new Engine(); // モデルの切り替えで engine を再起動しても、ダウンロードは続ける
+const updater = new Updater({ fetch: (url, options) => net.fetch(url, options), dir: path.join(app.getPath("userData"), "updates") });
 const notify = (event) => window?.webContents.send("engine-event", event);
 
 /* ---------- AIによるファイル操作、参考ファイルの参照、Web検索 ---------- */
@@ -31,6 +35,8 @@ const notify = (event) => window?.webContents.send("engine-event", event);
 let activeRun = null;
 let generating = false;
 let gpuReady = null; // 使うGPUを決める処理。起動時に1回だけ行う
+let updateDownload = null; // 更新のダウンロードを止めるための AbortController
+let readyUpdate = null; // ダウンロード済みのインストーラーの場所
 let confirming = null; // { requestId, resolve } 確認画面の回答待ち
 
 function askUser(request) {
@@ -120,6 +126,49 @@ function decryptKey(settings) {
 /** 画面に渡す設定。APIキーそのものは渡さない。 */
 const visible = ({ searchKey, ...settings }) => ({ ...settings, hasSearchKey: Boolean(searchKey) });
 
+/* ---------- アプリの更新 ---------- */
+async function findUpdate() {
+  const latest = await updater.latest();
+  return isNewer(latest.version, app.getVersion()) ? latest : null;
+}
+
+async function downloadUpdate() {
+  if (updateDownload) throw new Error("すでにダウンロード中です");
+  const controller = new AbortController();
+  updateDownload = controller;
+  readyUpdate = null;
+  let lastSent = 0;
+  try {
+    const latest = await findUpdate();
+    if (!latest) throw new Error("すでに最新版です");
+    readyUpdate = await updater.download(latest, {
+      signal: controller.signal,
+      onProgress: (progress) => {
+        if (Date.now() - lastSent < 250) return;
+        lastSent = Date.now();
+        notify({ type: "update", progress });
+      },
+    });
+    return { ready: true };
+  } catch (error) {
+    if (controller.signal.aborted) return { cancelled: true };
+    throw error;
+  } finally {
+    updateDownload = null;
+  }
+}
+
+/** インストーラーを画面なしで動かし、このアプリを終える。上書きが終わると、インストーラーが新しい版を起動する。 */
+async function applyUpdate() {
+  if (!readyUpdate) throw new Error("更新がまだダウンロードされていません");
+  if (generating) throw new Error("回答の生成が終わってから更新してください");
+  // 作業場所がインストール先のままだと、インストーラーがフォルダを置き換えられない
+  const child = spawn(readyUpdate, ["--updated", "/S", "--force-run"], { detached: true, stdio: "ignore", cwd: path.dirname(readyUpdate) });
+  await once(child, "spawn").catch(() => { throw new Error("インストーラーを起動できませんでした。セキュリティソフトに止められていないか確認してください。"); });
+  child.unref();
+  app.quit();
+}
+
 engine.on("event", (event) => (event.type === "tool-call" ? handleToolCall(event).catch(() => {}) : notify(event)));
 engine.on("stopped", endRun);
 downloader.on("event", notify);
@@ -204,6 +253,10 @@ const api = {
     if (!safeStorage.isEncryptionAvailable()) throw new Error("このPCではAPIキーを安全に保存できません");
     return visible(await store.saveSettings({ searchKey: safeStorage.encryptString(text).toString("base64") }));
   },
+  checkUpdate: findUpdate,
+  downloadUpdate,
+  cancelUpdate: () => { updateDownload?.abort(); },
+  applyUpdate,
   listChats: () => store.listChats(),
   getChat: (id) => store.getChat(id),
   saveChat: (chat) => store.saveChat(chat),
@@ -344,6 +397,7 @@ app.whenReady().then(async () => {
   await store.init();
   nativeTheme.themeSource = (await store.getSettings()).theme;
   createWindow();
+  updater.clean();
   await checkVcRuntime();
   gpuReady = chooseGpu(engine, () => new Engine()).catch(() => {});
 });

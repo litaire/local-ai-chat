@@ -13,6 +13,18 @@ PCの中だけで動くChatGPT風アプリ（Electron + node-llama-cpp / llama.c
 7. `xvfb-run -a node test/download.js` … ダウンロードのテスト（約2.6GB通信）
 8. `npm run dist` … Windowsインストーラーを `dist-win/dist/` に作成（Linux上。Wineの64/32bit版とxvfbが必要）
 
+## 配布とアプリの更新
+
+1. `npm run dist` でインストーラーを作る
+2. `bash scripts/publish.sh installerブランチのフォルダ "変更点"…` で、exe、`update.json`、READMEを置く
+3. `installer` ブランチにコミットしてプッシュする（exeはGit LFS）
+
+- 処理は `src/main/update.js`。`update.json` を見て新しい版を探し、LFSからexeを取得して、大きさとSHA-256が一致したときだけ使う。古い版には戻さない
+- リポジトリは公開なので、認証なしで取得する。個人情報や鍵をコミットしない
+- 確認は起動時とボタンを押したとき。インストールはボタンを押したときだけで、`--updated /S --force-run` で画面なしに上書きし、新しい版を起動する
+- LFSには無料枠（保存10GiB、通信 月10GiB）がある。1版が約170MBなので、古い版がたまったら整理する
+- `xvfb-run -a node test/e2e-update.js` … 画面テスト（GitHubとインストーラーは模擬）
+
 ## ファイル操作
 
 - 処理は `src/main/files.js`、モデルへの説明は `src/main/tool-defs.js`。推論プロセスはファイルに触れず、本体側に依頼する
