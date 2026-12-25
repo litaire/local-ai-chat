@@ -1,7 +1,7 @@
 # ローカルAIチャット インストーラー
 
-`LocalAIChat-Setup-0.5.0.exe` を開き、「Download raw file」（下向き矢印のボタン）でダウンロードして実行してください。
+`LocalAIChat-Setup-0.6.0.exe` を開き、「Download raw file」（下向き矢印のボタン）でダウンロードして実行してください。0.6.0以降は、アプリの「設定」→「アプリの更新」からも更新できます。
 
-SHA-256: `efb4579380d87e211ec6d4a2e96af5b01556fb815fab2096cd3a0d7305548e3c`
+SHA-256: `dfe67a1eb7b304fc1b71a02c505ca1f97aa97a1652515ca83c1c51472ba1f353`
 
-ソースコードは `main` ブランチにあります。
+`update.json` は、アプリが新しい版を探すときに読むファイルです。ソースコードは `main` ブランチにあります。
