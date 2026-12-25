@@ -307,8 +307,9 @@ async function translate(prompt, { tags, previous, settings, signal }) {
 /**
  * requests は、この画像に至るまでにユーザーが頼んだ文章。少しずつ頼まれても見落とさないよう、まとめて確かめる。
  * previous は、直す前の画像の { prompt, english }。seed を省くと、毎回違う絵になる。
+ * base（{ file, strength }）があれば、その画像を元に描き直す。
  */
-async function makeImage({ id, modelId, prompt, size, requests = [], previous, english = null, seed }) {
+async function makeImage({ id, modelId, prompt, size, requests = [], previous, english = null, seed, base }) {
   const controller = new AbortController();
   imageRun = { id, controller };
   try {
@@ -336,8 +337,10 @@ async function makeImage({ id, modelId, prompt, size, requests = [], previous, e
       await engine.restart();
     });
     controller.signal.throwIfAborted();
+    const source = base && store.imagePath(base.file);
+    const hasSource = source && await fs.access(source).then(() => true, () => false); // 会話を直して消えていれば、指示だけで作る
     const image = await imageMaker.make({
-      modelId, prompt: english ?? prompt, size, seed, gpu, device: engine.gpuDevice, signal: controller.signal,
+      modelId, prompt: english ?? prompt, size, seed, gpu, base: hasSource ? { file: source, strength: base.strength } : undefined, device: engine.gpuDevice, signal: controller.signal,
       onStep: (step) => notify({ type: "image-step", id, ...step }),
     });
     return { ...image, modelId, prompt, requests, ...(english && { english }) };

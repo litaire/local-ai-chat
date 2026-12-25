@@ -124,6 +124,11 @@ test("シードを指定でき、モデルごとの品質の言葉を後に付�
   assert.equal(args[args.indexOf("--prompt") + 1], "1girl, masterpiece");
   assert.equal(args[args.indexOf("--seed") + 1], "42");
   await assert.rejects(maker.make(request({ seed: "1" })), /シード/);
+  assert.ok(!args.includes("--init-img"));
+  await maker.make(request({ base: { file: "/前.png", strength: "small" } }));
+  const again = (await fs.readFile(path.join(dir, "args.txt"), "utf8")).split("\n");
+  assert.deepEqual(again.slice(again.indexOf("--init-img"), again.indexOf("--init-img") + 4), ["--init-img", "/前.png", "--strength", "0.55"]);
+  await assert.rejects(maker.make(request({ base: { file: "/前.png", strength: "x" } })), /直し方/);
 });
 
 test("受け付けない指示を見分ける", async () => {

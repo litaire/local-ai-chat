@@ -162,7 +162,7 @@ if (process.argv[3]) {
   assert.match(line, /--prompt [\x20-\x7e]+ --cfg-scale 7.0/);
   await shot("image-english");
 
-  // 「必ず画像にする」がオフでも、依頼なら画像になり、続けて頼むと、同じシードで描き直す
+  // 「必ず画像にする」がオフでも、依頼なら画像になり、続けて頼むと、前の画像を元に描き直す
   await page.uncheck("#image-mode");
   await page.evaluate(() => window.api.saveSettings({ imageModel: "z-image" }));
   await page.reload();
@@ -189,12 +189,23 @@ if (process.argv[3]) {
   await page.waitForFunction(() => document.querySelectorAll(".msg img.image").length === 3);
   await idle();
   assert.match((await calls()).at(-1), /--prompt 青い屋根の家、夜 /);
-  assert.equal(seedOf((await calls()).at(-1)), second);
+  assert.match((await calls()).at(-1), /--init-img \S+\.png --strength 0\.75/);
   await page.getByText("もう1枚作る").click();
   await page.waitForFunction(() => document.querySelectorAll(".msg img.image").length === 4);
   await idle();
   assert.match((await calls()).at(-1), /--prompt 青い屋根の家、夜 /);
   assert.notEqual(seedOf((await calls()).at(-1)), second);
+  assert.match((await calls()).at(-1), /--init-img/);
+  // 「構図から描き直す」では元の画像を使わず、同じシードにする
+  const third = seedOf((await calls()).at(-1));
+  await page.selectOption("#image-strength", "none");
+  await page.getByText("指示を直して作り直す").click();
+  await page.getByRole("button", { name: "作り直す", exact: true }).click();
+  await page.waitForFunction(() => document.querySelectorAll(".msg img.image").length === 5);
+  await idle();
+  assert.doesNotMatch((await calls()).at(-1), /--init-img/);
+  assert.equal(seedOf((await calls()).at(-1)), third);
+  await page.selectOption("#image-strength", "medium");
   console.log("シード:", first, second);
   // 質問には文章で答える
   await page.uncheck("#image-mode");

@@ -38,6 +38,7 @@
       <label class="switch" title="オフのときは、質問か画像の依頼かをAIが見分けます"><input type="checkbox" id="image-mode"> 必ず画像にする</label>
       <select id="image-model-select" aria-label="画像を作るモデル"></select>
       <select id="image-size" aria-label="画像の形"><option value="square">正方形</option><option value="wide">横長</option><option value="tall">縦長</option></select>
+      <label class="switch" title="「背景を夜にして」のように、前の画像の続きを頼んだときの描き変え方">直すとき <select id="image-strength"><option value="small">少しだけ変える</option><option value="medium" selected>ほどよく変える</option><option value="large">大きく変える</option><option value="none">構図から描き直す</option></select></label>
     </div>
     <div id="attachments"></div>
     <div id="composer">

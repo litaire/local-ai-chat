@@ -346,7 +346,7 @@ function updateImage(node, body, message, live, index) {
     el("span", { textContent: info })));
 }
 
-/** 画像の指示を直して、同じ構図になりやすいよう、同じシードで作り直す。 */
+/** 画像の指示を直して、今の画像を元に作り直す。 */
 function editImagePrompt(node, index) {
   if (running) return;
   const { image } = chat.messages[index];
@@ -508,18 +508,23 @@ async function generate(id, messages, message, folderOf) {
   }
 }
 
-async function makeImage(id, { plan, requests, english }, message, previous) {
+async function makeImage(id, { plan, requests, english, base }, message, previous) {
   prepared = null; // 画像を作る間に、会話用のモデルは降ろされる
   const modelId = currentImageModel().id;
   const adjust = plan.action === "adjust" && previous;
+  const strength = $("image-strength").value;
+  if (adjust) base = previous.file;
+  if (strength === "none") base = undefined;
   const { stopped, ...image } = await api.makeImage({
     id, modelId, prompt: plan.prompt, size: message.imageSize, english,
     requests: adjust ? [...previous.requests, ...requests] : requests,
-    // 前の画像と同じシードにし、英語の指示も変わるところだけを直して、絵が変わりすぎないようにする
-    ...(adjust && { seed: previous.seed, previous: previous.modelId === modelId && previous.english ? { prompt: previous.prompt, english: previous.english } : null }),
+    // 前の画像を元に描き直し、英語の指示も変わるところだけを直して、絵が変わりすぎないようにする
+    ...(base && { base: { file: base, strength } }),
+    ...(adjust && !base && { seed: previous.seed }),
+    ...(adjust && { previous: previous.modelId === modelId && previous.english ? { prompt: previous.prompt, english: previous.english } : null }),
   });
   if (stopped) message.stopped = true;
-  else message.image = image;
+  else message.image = { ...image, ...(base && { base }) };
 }
 
 async function regenerate(index) {
@@ -527,7 +532,7 @@ async function regenerate(index) {
   const { image } = chat.messages[index];
   if (image?.prompt && currentImageModel()) {
     // 同じ指示で、別の絵を作る。モデルを変えたら、英語の指示は作り直す
-    return respond({ plan: { action: "new", prompt: image.prompt }, requests: image.requests, english: image.modelId === currentImageModel().id ? image.english : undefined });
+    return respond({ plan: { action: "new", prompt: image.prompt }, requests: image.requests, base: image.base, english: image.modelId === currentImageModel().id ? image.english : undefined });
   }
   followImageMode(chat.messages.findLast((m) => m.role === "user"));
   if (!canRespond(chat.messages.findLast((m) => m.role === "user"))) return openModels();
@@ -846,7 +851,7 @@ async function selectImageModel(id) {
 
 function toggleImageControls() {
   const none = !currentImageModel();
-  $("image-size").hidden = $("image-model-select").hidden = none;
+  $("image-size").hidden = $("image-model-select").hidden = $("image-strength").parentElement.hidden = none;
   if (!$("image-mode").checked) $("input").placeholder = none ? TEXT_PLACEHOLDER : "メッセージを入力。「○○の絵を描いて」「背景を夜にして」のように、画像も頼めます";
 }
 
