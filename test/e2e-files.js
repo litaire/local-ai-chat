@@ -32,13 +32,12 @@ await choose(work);
 await page.getByText("フォルダを使う").click();
 await page.getByText("フォルダ: 仕事").waitFor();
 
-// 画面側から保存設定で作業フォルダを書き換えることはできない
-assert.equal((await page.evaluate(() => window.api.saveSettings({ workFolder: "/etc" }))).workFolder, await fs.realpath(work));
-
 await page.evaluate(() => window.api.saveSettings({ temperature: 0.1 }));
 const ask = async (allow) => {
   for (let i = 0; i < 6; i++) {
     await page.click("#new-chat");
+    await page.getByText("フォルダを使う").click(); // フォルダはチャットごとに選ぶ
+    await page.getByText("フォルダ: 仕事").waitFor();
     await page.fill("#input", "move_file で old.txt を new.txt に名前変更して");
     await page.press("#input", "Enter");
     await page.waitForFunction(() => document.getElementById("confirm-dialog").open || document.getElementById("send").textContent === "送信", null, { timeout: 45000 }).catch(() => page.click("#send"));

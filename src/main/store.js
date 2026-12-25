@@ -11,7 +11,6 @@ export const DEFAULT_SETTINGS = {
   contextSize: 16384,
   gpu: "auto",
   thinking: false,
-  workFolder: null,
   webSearch: false,
   webExplained: false,
   searchKey: null, // 暗号化したAPIキー
@@ -32,12 +31,24 @@ export class Store {
     this.projectsDir = path.join(root, "projects");
     this.modelsDir = path.join(root, "models");
     this.settingsFile = path.join(root, "settings.json");
+    this.foldersFile = path.join(root, "folders.json");
   }
 
   async init() {
     await fs.mkdir(this.chatsDir, { recursive: true });
     await fs.mkdir(this.projectsDir, { recursive: true });
     await fs.mkdir(this.modelsDir, { recursive: true });
+    await this.#migrateFolder();
+  }
+
+  /** 0.4以前は、全チャット共通の作業フォルダを設定に持っていた。それまでのチャットに引き継ぐ。 */
+  async #migrateFolder() {
+    const raw = await fs.readFile(this.settingsFile, "utf8").then(JSON.parse).catch(() => ({}));
+    if (!raw.workFolder) return;
+    const folders = await this.#chatFolders();
+    for (const { id } of await this.listChats()) folders[id] ??= raw.workFolder;
+    await writeAtomic(this.foldersFile, JSON.stringify(folders));
+    await this.saveSettings({}); // 使わなくなった項目は保存し直すと消える
   }
 
   // 同じファイルへの書き込みが重ならないよう直列化する
@@ -66,8 +77,8 @@ export class Store {
 
   saveSettings(patch) {
     return this.#enqueue(async () => {
-      const next = await this.getSettings();
-      for (const key of Object.keys(DEFAULT_SETTINGS)) if (key in patch) next[key] = patch[key];
+      const current = await this.getSettings();
+      const next = Object.fromEntries(Object.keys(DEFAULT_SETTINGS).map((key) => [key, key in patch ? patch[key] : current[key]]));
       await writeAtomic(this.settingsFile, JSON.stringify(next, null, 2));
       return next;
     });
@@ -100,7 +111,44 @@ export class Store {
 
   deleteChat(id) {
     const file = this.#chatPath(id);
-    return this.#enqueue(() => fs.rm(file, { force: true }));
+    return this.#enqueue(async () => {
+      await fs.rm(file, { force: true });
+      const folders = await this.#chatFolders();
+      if (!(id in folders)) return;
+      delete folders[id];
+      await writeAtomic(this.foldersFile, JSON.stringify(folders));
+    });
+  }
+
+  /**
+   * チャットごとの作業フォルダ。{ チャットID: パス、または使わないとき null }。項目がなければプロジェクトの設定に従う。
+   * チャットの本文は画面側が丸ごと保存するため、画面側から書き換えられないよう別のファイルに分ける。
+   */
+  async #chatFolders() {
+    return fs.readFile(this.foldersFile, "utf8").then(JSON.parse).catch(() => ({}));
+  }
+
+  /** folder が undefined なら、プロジェクトの設定に従う状態に戻す。 */
+  setChatFolder(id, folder) {
+    this.#chatPath(id); // IDの検証
+    return this.#enqueue(async () => {
+      const folders = await this.#chatFolders();
+      if (folder === undefined) delete folders[id];
+      else folders[id] = folder;
+      await writeAtomic(this.foldersFile, JSON.stringify(folders));
+    });
+  }
+
+  setProjectFolder(id, folder) {
+    return this.#changeProject(id, (project) => { project.folder = folder; });
+  }
+
+  /** 実際に使う作業フォルダと、それがどこで設定されたか。 */
+  async getFolder({ chatId, projectId }) {
+    const projectFolder = (projectId && (await this.getProject(projectId)).folder) || null;
+    const folders = await this.#chatFolders();
+    const own = chatId && Object.hasOwn(folders, chatId);
+    return { path: own ? folders[chatId] : projectFolder, own: Boolean(own), projectFolder };
   }
 
   /** 一覧には参考ファイルの本文を含めない。 */

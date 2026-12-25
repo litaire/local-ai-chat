@@ -8,6 +8,7 @@ let settings, chats, projects, models, catalog;
 let hardware = null;
 let chat = null;             // 表示中のチャット
 let projectId = null;        // 表示中のチャット、またはプロジェクト画面のプロジェクト
+let draftId = null;          // まだ送信していない新しいチャットのID。先にフォルダを設定できるよう決めておく
 let attachments = [];
 let running = null;          // { id, chat, message, node } 生成中の回答
 const downloading = new Map(); // モデルID -> { totalSize, downloadedSize }
@@ -87,6 +88,7 @@ async function openChat(id) {
 /** 新しい会話の画面を出す。プロジェクトを指定すると、その設定画面を兼ねる。 */
 function newChat(inProject = null) {
   chat = null;
+  draftId = crypto.randomUUID();
   projectId = inProject;
   renderProjectBar();
   renderChats();
@@ -167,6 +169,7 @@ async function changeProjectFiles(action) {
 }
 
 function renderProjectBar() {
+  renderFolder();
   const project = findProject(projectId);
   const used = [project?.instructions.trim() && "指示", project?.files.length && `参考ファイル${project.files.length}件`].filter(Boolean).join("と");
   $("project-bar").replaceChildren(project ? el("button", { title: "プロジェクトの設定を開く", textContent: `プロジェクト: ${project.name}${used ? `（${used}を使用）` : ""}`, onclick: () => newChat(project.id) }) : "");
@@ -193,7 +196,13 @@ function projectPage(project) {
     ...project.files.map((f) => el("div", { className: "model" },
       el("div", { className: "info" }, f.name, el("small", { textContent: `${f.length.toLocaleString("ja-JP")}文字` })),
       el("button", { textContent: "外す", ariaLabel: `${f.name}を外す`, onclick: () => changeProjectFiles(() => api.removeProjectFile({ id: project.id, name: f.name })) }))),
-    el("div", { className: "row" }, el("button", { id: "add-project-files", textContent: "ファイルを追加", onclick: () => changeProjectFiles(() => api.addProjectFiles(project.id)) })));
+    el("div", { className: "row" }, el("button", { id: "add-project-files", textContent: "ファイルを追加", onclick: () => changeProjectFiles(() => api.addProjectFiles(project.id)) })),
+    el("h2", { textContent: "作業フォルダ" }),
+    el("p", { className: "note", textContent: "AIが中のファイルを読み、作成・変更・移動・削除できるフォルダです。変更の前には毎回確認が出ます。中のチャットすべてで使われ、チャットごとに画面上部で変えることもできます。" }),
+    project.folder ? el("p", { id: "project-folder", textContent: project.folder }) : null,
+    el("div", { className: "row" },
+      el("button", { id: "pick-project-folder", textContent: project.folder ? "変更" : "フォルダを選ぶ", onclick: () => changeProjectFiles(() => api.pickFolder({ projectId: project.id })) }),
+      project.folder ? el("button", { id: "clear-project-folder", textContent: "使わない", onclick: () => changeProjectFiles(() => api.clearFolder({ projectId: project.id })) }) : null));
 }
 
 /* ---------- メッセージ ---------- */
@@ -291,7 +300,7 @@ async function submit() {
   const content = input.value.trim();
   if (running || !content) return;
   if (!settings.modelFile) return openModels();
-  chat ??= { id: crypto.randomUUID(), title: content.replace(/\s+/g, " ").slice(0, 30), createdAt: Date.now(), messages: [], ...(projectId && { projectId }) };
+  chat ??= { id: draftId, title: content.replace(/\s+/g, " ").slice(0, 30), createdAt: Date.now(), messages: [], ...(projectId && { projectId }) };
   chat.messages.push({ role: "user", content, createdAt: Date.now(), ...(attachments.length && { attachments }) });
   input.value = "";
   attachments = [];
@@ -303,7 +312,7 @@ async function submit() {
 async function generate() {
   const target = chat;
   const project = findProject(target.projectId);
-  const message = { role: "assistant", content: "", thought: "", model: modelLabel(settings.modelFile), ...((settings.workFolder || project?.files.length) && { usedFiles: true }) };
+  const message = { role: "assistant", content: "", thought: "", model: modelLabel(settings.modelFile), ...(project?.files.length && { usedFiles: true }) };
   const history = structuredClone(target.messages);
   target.messages.push(message);
   target.updatedAt = Date.now();
@@ -315,7 +324,9 @@ async function generate() {
     // 生成中に閉じても入力は残るよう、先に入力までを保存する
     await api.saveChat({ ...target, messages: history });
     await refreshChats();
-    const result = await api.generate({ id, messages: history, projectId: project?.id });
+    const folderOf = { chatId: target.id, projectId: project?.id };
+    if ((await api.getFolder(folderOf)).path) message.usedFiles = true;
+    const result = await api.generate({ id, messages: history, ...folderOf });
     message.tokensPerSecond = result.tokensPerSecond;
     if (result.stats) message.stats = result.stats;
     if (result.stopReason === "abort") message.stopped = true;
@@ -453,7 +464,7 @@ function answer(allow) {
 }
 
 function showConfirm({ requestId, request }) {
-  const { action, path, to, content, before, after, isFolder, count, query } = request;
+  const { action, path, to, content, before, after, isFolder, count, query, folder } = request;
   confirmId = requestId;
   $("confirm-title").textContent = {
     create: "ファイルを作成しますか？", folder: "フォルダを作成しますか？", edit: "ファイルを書き換えますか？",
@@ -463,7 +474,7 @@ function showConfirm({ requestId, request }) {
   $("confirm-body").replaceChildren(
     ...(action === "web"
       ? [...row("検索サービスに送る言葉", query), el("p", { textContent: "PC内のファイルを扱う会話なので、外に出したくない内容が含まれていないか確認してください。" })]
-      : row(action === "move" ? "今の場所" : "対象", path)),
+      : [...row("作業フォルダ", folder), ...row(action === "move" ? "今の場所" : "対象", path)]),
     ...(action === "move" ? row("新しい場所", to) : []),
     ...(action === "create" ? row("中身", content) : []),
     ...(action === "edit" ? [...row("元の文章", before, "removed"), ...row("書き換え後", after, "added")] : []),
@@ -473,20 +484,41 @@ function showConfirm({ requestId, request }) {
   $("confirm-deny").focus();
 }
 
-function renderFolder() {
-  const name = settings.workFolder?.split(/[\\/]/).filter(Boolean).at(-1);
-  const pick = el("button", { textContent: name ? `フォルダ: ${name}` : "フォルダを使う", title: settings.workFolder ?? "AIが読み書きできるフォルダを選びます", onclick: () => changeFolder(api.pickFolder) });
-  $("folder").replaceChildren(pick, name ? el("button", { textContent: "✕", ariaLabel: "フォルダの使用をやめる", title: "フォルダの使用をやめる", onclick: () => changeFolder(api.clearFolder) }) : "");
+const folderName = (folder) => folder.split(/[\\/]/).filter(Boolean).at(-1);
+const folderTarget = () => ({ chatId: chat?.id ?? draftId, projectId: findProject(projectId)?.id });
+
+/** 表示中のチャットで使う作業フォルダを、ヘッダーに出す。 */
+async function renderFolder() {
+  const target = folderTarget();
+  const folder = await api.getFolder(target).catch(() => ({ path: null, own: false, projectFolder: null }));
+  if (folderTarget().chatId !== target.chatId || folderTarget().projectId !== target.projectId) return; // 待つ間に別のチャットへ移った
+  const { path, own, projectFolder } = folder;
+  const pick = () => changeFolder(() => api.pickFolder(target));
+  const clear = () => changeFolder(() => api.clearFolder(target));
+  const choose = async () => {
+    const action = await ask("このチャットの作業フォルダ", !own ? "inherit" : path ? "pick" : "none", [
+      ["inherit", `プロジェクトのフォルダを使う（${folderName(projectFolder)}）`],
+      ["pick", "このチャットだけ別のフォルダを選ぶ"],
+      ["none", "このチャットでは使わない"],
+    ]);
+    if (action === "pick") pick();
+    else if (action === "none") clear();
+    else if (action) changeFolder(() => api.clearFolder({ ...target, inherit: true }));
+  };
+  const label = path ? `フォルダ: ${folderName(path)}${own ? "" : "（プロジェクト）"}` : projectFolder ? "フォルダ: 使わない" : "フォルダを使う";
+  $("folder").replaceChildren(
+    el("button", { textContent: label, title: path ?? "このチャットで、AIが読み書きできるフォルダを選びます", onclick: projectFolder ? choose : pick }),
+    path && !projectFolder ? el("button", { textContent: "✕", ariaLabel: "フォルダの使用をやめる", title: "フォルダの使用をやめる", onclick: clear }) : "");
 }
 
 async function changeFolder(action) {
   try {
-    settings = await action();
+    await action();
     setStatus("");
   } catch (error) {
     setStatus(error.message);
   }
-  renderFolder();
+  await renderFolder();
 }
 
 /* ---------- 添付 ---------- */
@@ -708,7 +740,6 @@ async function start() {
   $("thinking").checked = settings.thinking;
   $("web").checked = settings.webSearch;
   bindEvents();
-  renderFolder();
   await refreshModels();
   newChat();
   if (!models.length) openModels();

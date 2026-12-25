@@ -63,7 +63,7 @@ async function handleToolCall({ id, toolId, name, params, readLimit }) {
     const confirm = async (request) => {
       // 断られた後もモデルが頼み続けることがあるため、2回断られたらその回答では確認を出さない
       if (activeRun !== run || run.denied >= 2) return false;
-      const allowed = await askUser(request);
+      const allowed = await askUser({ ...request, ...(run.root && { folder: run.root }) });
       if (!allowed) run.denied++;
       return allowed && activeRun === run; // 停止した後に許可が届いても実行しない
     };
@@ -156,11 +156,11 @@ async function readAttachment(name, buffer) {
   return text == null ? { name, error: "テキスト形式のファイルだけ添付できます" } : { name, text };
 }
 
-async function generate({ id, messages, projectId }) {
+async function generate({ id, messages, chatId, projectId }) {
   const settings = await store.getSettings();
   const { modelPath, contextSize } = await whenSelected(() => selectModel(settings));
-  const root = settings.workFolder;
-  if (root) await fs.access(root).catch(() => { throw new Error("作業フォルダが見つかりません。選び直すか、解除してください。"); });
+  const { path: root } = await store.getFolder({ chatId, projectId });
+  if (root) await fs.access(root).catch(() => { throw new Error(`作業フォルダが見つかりません。選び直すか、使わない設定にしてください。（${root}）`); });
   const project = projectId ? await store.getProject(projectId) : null;
   const projectFiles = project?.files ?? [];
   const web = settings.webSearch
@@ -191,8 +191,8 @@ const api = {
     const info = await engine.call("hardware", { gpu: (await store.getSettings()).gpu });
     return { ...info, recommended: recommendModel(info) };
   },
-  // 作業フォルダとAPIキーは専用の操作からだけ変更できる
-  saveSettings: async ({ workFolder: _folder, searchKey: _key, ...patch }) => {
+  // APIキーは専用の操作からだけ変更できる
+  saveSettings: async ({ searchKey: _key, ...patch }) => {
     const settings = await store.saveSettings(patch);
     nativeTheme.themeSource = settings.theme;
     return visible(settings);
@@ -241,20 +241,25 @@ const api = {
     return engine.call("stop", { id });
   },
   answerConfirm,
-  pickFolder: async () => {
-    if (activeRun) throw new Error("回答の生成中は変更できません");
-    const { filePaths } = await dialog.showOpenDialog(window, { title: "AIに使わせるフォルダを選ぶ", properties: ["openDirectory"] });
-    if (!filePaths.length) return visible(await store.getSettings());
+  getFolder: (target) => store.getFolder(target),
+  /** chatId があればそのチャットに、なければプロジェクトに、選んだフォルダを設定する。 */
+  pickFolder: async ({ chatId, projectId }) => {
+    const { path: chat, projectFolder } = await store.getFolder({ chatId, projectId });
+    const { filePaths } = await dialog.showOpenDialog(window, {
+      title: chatId ? "このチャットでAIに使わせるフォルダを選ぶ" : "プロジェクトでAIに使わせるフォルダを選ぶ",
+      defaultPath: (chatId ? chat : projectFolder) ?? undefined, properties: ["openDirectory", "createDirectory"],
+    });
+    if (!filePaths.length) return;
     const root = await fs.realpath(filePaths[0]);
     const { SystemRoot, ProgramFiles, ProgramData } = process.env;
     const reason = rejectRoot(root, [SystemRoot, ProgramFiles, process.env["ProgramFiles(x86)"], ProgramData, app.getPath("userData"), path.dirname(app.getPath("exe"))]);
     if (reason) throw new Error(reason);
-    return visible(await store.saveSettings({ workFolder: root }));
+    await (chatId ? store.setChatFolder(chatId, root) : store.setProjectFolder(projectId, root));
   },
-  clearFolder: async () => {
-    if (activeRun) throw new Error("回答の生成中は変更できません");
-    return visible(await store.saveSettings({ workFolder: null }));
-  },
+  /** フォルダを使わない設定にする。inherit なら、チャットをプロジェクトの設定に従う状態に戻す。 */
+  clearFolder: ({ chatId, projectId, inherit }) => (chatId
+    ? store.setChatFolder(chatId, inherit ? undefined : null)
+    : store.setProjectFolder(projectId, null)),
   downloadModel: async (id) => {
     const item = CATALOG.find((m) => m.id === id);
     if (!item) throw new Error("不明なモデルです");

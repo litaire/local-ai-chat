@@ -78,7 +78,7 @@ progress { width: 100%; accent-color: var(--accent); }
 .hljs-number, .hljs-literal, .hljs-type { color: light-dark(#a8560b, #e9b277); }
 .hljs-title, .hljs-section, .hljs-name { color: light-dark(#1f5fae, #8bbcf3); }
 .hljs-deletion { color: var(--danger); }
-#folder { display: flex; gap: 4px; min-width: 0; } #folder button:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
+#folder { display: flex; gap: 4px; min-width: 0; } #folder button:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 340px; }
 .tools { list-style: none; margin: 0 0 10px; padding: 0; font-size: 13px; color: var(--muted); }
 .tools li { border-left: 3px solid var(--accent); padding: 1px 10px; margin-bottom: 4px; overflow-wrap: anywhere; } .tools li.failed { border-color: var(--danger); }
 #confirm-title { font-size: 18px; margin: 0; } #confirm-body .label { margin: 12px 0 4px; font-size: 13px; color: var(--muted); }
@@ -93,3 +93,4 @@ progress { width: 100%; accent-color: var(--accent); }
 .project .title { display: flex; gap: 8px; align-items: flex-start; } .project .title button { white-space: nowrap; }
 .project textarea { width: 100%; resize: vertical; } .project .note { margin: 4px 0 8px; } .project .model { padding: 6px 0; }
 #hardware { white-space: pre-line; }
+.project #project-folder { margin: 4px 0; overflow-wrap: anywhere; }
