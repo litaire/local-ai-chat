@@ -35,12 +35,13 @@ const idle = () => page.waitForFunction(() => document.getElementById("send").te
 // モデルがなければ、モデル画面を開く
 await page.locator("#models-dialog [data-close]").click();
 await page.check("#image-mode");
+await page.locator("#models-dialog[open]").waitFor();
 assert.equal(await page.locator("#panel-chat").isVisible(), false);
 await page.click("#tab-chat");
 assert.equal(await page.locator("#catalog").isVisible(), true);
 await shot("models-chat");
 await page.click("#tab-image");
-const card = (id) => page.locator(`#image-models [data-id="${id}"]`);
+const card = (id) => page.locator(`#panel-image [data-id="${id}"]`);
 await card("sdxl").scrollIntoViewIfNeeded();
 await shot("image-models");
 assert.equal(await page.locator("#image-models .model").count(), IMAGE_MODELS.length);
@@ -134,6 +135,17 @@ await card("krea-2").getByText("ダウンロード").waitFor();
 await page.locator("#models-dialog [data-close]").click();
 assert.equal(await page.inputValue("#image-model-select"), "z-image");
 
+// ダウンロード済みは下の一覧に分かれ、削除は赤、ダウンロードは送信と同じ色
+await page.click("#open-models");
+await page.locator('#installed-images [data-id="z-image"]').waitFor();
+assert.equal(await page.locator('#image-models [data-id="z-image"]').count(), 0);
+const color = (locator) => locator.evaluate((node) => getComputedStyle(node).backgroundColor);
+assert.equal(await color(card("krea-2").locator("button")), await color(page.locator("#send")));
+assert.notEqual(await color(card("z-image").locator("button")), await color(page.locator("#send")));
+await card("z-image").scrollIntoViewIfNeeded();
+await shot("image-installed");
+await page.locator("#models-dialog [data-close]").click();
+
 // 会話用のモデルがあれば、日本語の指示を英語に直してから描く
 if (process.argv[3]) {
   await fs.symlink(path.resolve(process.argv[3]), path.join(dataDir, "models", "model.gguf"));
@@ -142,12 +154,56 @@ if (process.argv[3]) {
   await page.check("#image-mode");
   await page.locator("#chat-list .open").first().click();
   await send("かわいい猫のロゴ、シンプル、白い背景");
-  await page.getByText("英語にした指示").waitFor({ timeout: 90000 });
+  await page.getByText("英語にした指示").waitFor({ state: "attached", timeout: 90000 }).catch(async (e) => { console.log(await page.locator(".msg").last().innerText()); throw e; });
   await idle();
   const line = (await calls()).at(-1);
+  await page.locator(".image-prompt summary").last().click();
   console.log(await page.getByText("英語にした指示").innerText());
   assert.match(line, /--prompt [\x20-\x7e]+ --cfg-scale 7.0/);
   await shot("image-english");
+
+  // 「必ず画像にする」がオフでも、依頼なら画像になり、続けて頼むと、同じシードで描き直す
+  await page.uncheck("#image-mode");
+  await page.evaluate(() => window.api.saveSettings({ imageModel: "z-image" }));
+  await page.reload();
+  await page.click("#new-chat");
+  await shot("image-auto-empty");
+  await send("赤い屋根の家のイラストを描いて");
+  await page.locator(".msg img.image").waitFor({ timeout: 90000 });
+  await idle();
+  const seedOf = (text) => text.match(/--seed (\d+)/)[1];
+  const first = seedOf((await calls()).at(-1));
+  await page.check("#image-mode"); // 小さいモデルは依頼と質問を取り違えることがあるため、画像に絞る
+  await send("前の画像を直して、屋根を青に変えて");
+  await page.waitForFunction(() => document.querySelectorAll(".msg img.image").length === 2, null, { timeout: 90000 }).catch(async (e) => { console.log(await page.locator("#messages").innerText()); throw e; });
+  await idle();
+  const chatNow = await page.evaluate(async () => window.api.getChat((await window.api.listChats())[0].id));
+  console.log(JSON.stringify(chatNow.messages.map((m) => m.image ?? m.content)));
+  await shot("image-adjusted");
+  // 指示を直すと同じシード、「もう1枚作る」では違うシードになる
+  const second = seedOf((await calls()).at(-1));
+  await page.getByText("指示を直して作り直す").click();
+  await page.locator("#messages textarea").fill("青い屋根の家、夜");
+  await shot("image-edit-prompt");
+  await page.getByRole("button", { name: "作り直す", exact: true }).click();
+  await page.waitForFunction(() => document.querySelectorAll(".msg img.image").length === 3);
+  await idle();
+  assert.match((await calls()).at(-1), /--prompt 青い屋根の家、夜 /);
+  assert.equal(seedOf((await calls()).at(-1)), second);
+  await page.getByText("もう1枚作る").click();
+  await page.waitForFunction(() => document.querySelectorAll(".msg img.image").length === 4);
+  await idle();
+  assert.match((await calls()).at(-1), /--prompt 青い屋根の家、夜 /);
+  assert.notEqual(seedOf((await calls()).at(-1)), second);
+  console.log("シード:", first, second);
+  // 質問には文章で答える
+  await page.uncheck("#image-mode");
+  await page.click("#new-chat");
+  await send("1+1は？");
+  await page.locator(".msg.assistant .actions", { hasText: "トークン/秒" }).waitFor({ timeout: 90000 });
+  await page.evaluate(async () => { for (const { id } of (await window.api.listChats()).slice(0, 2)) await window.api.deleteChat(id); });
+  await page.evaluate(() => window.api.saveSettings({ modelFile: null }));
+  await fs.rm(path.join(dataDir, "models", "model.gguf"));
 }
 
 // 文章での返事を、画像に作り直せる。オンの間の「再生成」も画像になる
@@ -167,7 +223,7 @@ await shot("image-suggest");
 await page.getByText("この内容で画像を作る").click();
 await page.locator(".msg img.image").waitFor();
 await idle();
-assert.equal(await page.isChecked("#image-mode"), true);
+assert.equal(await page.isChecked("#image-mode"), false);
 assert.equal(await page.locator(".msg.assistant").count(), 1);
 await page.evaluate((id) => window.api.deleteChat(id), textChat);
 await page.reload();

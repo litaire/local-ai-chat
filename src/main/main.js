@@ -14,8 +14,9 @@ import { FileTools, MAX_DOCUMENT_BYTES, rejectRoot } from "./files.js";
 import { chooseGpu } from "./gpu.js";
 import { attachedFiles } from "./history.js";
 import { ImageMaker } from "./image.js";
-import { TRANSLATE_PROMPT, cleanTranslation, needsEnglish, rejectPrompt } from "./image-prompt.js";
-import { asksForImage } from "./image-request.js";
+import { PLAN_PROMPT, planActions, planQuestion, planSchema, previousImage } from "./image-plan.js";
+import { TAG_PROMPT, TRANSLATE_PROMPT, cleanTranslation, needsEnglish, rejectPrompt, translateQuestion } from "./image-prompt.js";
+import { asksForImage, canMakeImage } from "./image-request.js";
 import { mentionsMemory, runMemoryTool } from "./memory.js";
 import { runProjectTool } from "./project.js";
 import { Store } from "./store.js";
@@ -231,7 +232,7 @@ async function readAttachment(name, buffer) {
   return text == null ? { name, error: "読めるのは、テキスト形式、PDF、Word（.docx）、Excel（.xlsx）だけです" } : { name, text };
 }
 
-async function generate({ id, messages, chatId, projectId }) {
+async function generate({ id, messages, chatId, projectId, canDraw }) {
   const settings = await store.getSettings();
   const { modelPath, contextSize } = await whenSelected(() => selectModel(settings));
   const { path: root } = await store.getFolder({ chatId, projectId });
@@ -252,7 +253,7 @@ async function generate({ id, messages, chatId, projectId }) {
     const folder = root ? { name: path.basename(root), files: await new FileTools({ root }).overview() } : null;
     return await engine.call("generate", {
       id, messages, settings: { ...visible(settings), contextSize }, modelPath, folder, project,
-      imageAsked: asksForImage(messages.at(-1)),
+      imageTopic: canDraw ? (canMakeImage(messages.at(-1)) || previousImage(messages)) && "answer" : asksForImage(messages.at(-1)) && "guide",
       memory: { texts: memories.map((m) => m.text), canEdit: canEditMemory, off: memoryAsked && !settings.memory },
       web: web && { today: new Date().toLocaleDateString("ja-JP", { year: "numeric", month: "long", day: "numeric", weekday: "long" }) },
     });
@@ -261,8 +262,23 @@ async function generate({ id, messages, chatId, projectId }) {
   }
 }
 
-/** 会話用のモデルで、画像の指示を英語に直す。 */
-async function translate(prompt, settings, signal) {
+/** 最後の発言に、文章で答えるか、新しい画像を作るか、前の画像を直すかを、会話用のモデルに決めさせる。 */
+async function planImage({ id, messages, forced }) {
+  const { content } = messages.at(-1);
+  const settings = await store.getSettings();
+  const actions = planActions(messages, forced);
+  if (!actions) return { action: "answer" };
+  if (actions.length === 1 || !settings.modelFile) return { action: "new", prompt: content };
+  const { modelPath, contextSize } = await whenSelected(() => selectModel(settings));
+  const plan = await engine.call("decide", {
+    id, modelPath, settings: { ...visible(settings), contextSize }, system: PLAN_PROMPT, question: planQuestion(messages), schema: planSchema(actions),
+  });
+  if (!plan) return { stopped: true };
+  return { action: plan.action, prompt: plan.prompt.trim() || content };
+}
+
+/** 会話用のモデルで、画像の指示を英語に直す。previous は、直す前の指示とその英語。直せなければ空になる。 */
+async function translate(prompt, { tags, previous, settings, signal }) {
   if (!settings.modelFile) throw new Error("このモデルは英語の指示だけに対応しています。日本語で頼むには、会話用のモデルもダウンロードしてください。英語で書けば、このまま使えます。");
   const id = randomUUID();
   let text = "";
@@ -274,20 +290,22 @@ async function translate(prompt, settings, signal) {
     const { modelPath, contextSize } = await whenSelected(() => selectModel(settings));
     signal.throwIfAborted();
     await engine.call("generate", {
-      id, messages: [{ role: "user", content: `Translate into an English image prompt: ${prompt}` }], modelPath,
-      settings: { ...visible(settings), contextSize, systemPrompt: TRANSLATE_PROMPT, temperature: 0.2, thinking: false, maxTokens: 300 },
+      id, messages: [{ role: "user", content: translateQuestion(prompt, previous) }], modelPath,
+      settings: { ...visible(settings), contextSize, systemPrompt: tags ? TAG_PROMPT : TRANSLATE_PROMPT, temperature: 0.2, thinking: false, maxTokens: 300 },
     });
   } finally {
     signal.removeEventListener("abort", stop);
     engine.off("event", collect);
   }
   signal.throwIfAborted();
-  const english = cleanTranslation(text);
-  if (!english || needsEnglish(english)) throw new Error("指示を英語に直せませんでした。もう一度試すか、英語で書いてください。");
-  return english;
+  return cleanTranslation(text);
 }
 
-async function makeImage({ id, modelId, prompt, size }) {
+/**
+ * requests は、この画像に至るまでにユーザーが頼んだ文章。少しずつ頼まれても見落とさないよう、まとめて確かめる。
+ * previous は、直す前の画像の { prompt, english }。seed を省くと、毎回違う絵になる。
+ */
+async function makeImage({ id, modelId, prompt, size, requests = [], previous, english = null, seed }) {
   const controller = new AbortController();
   imageRun = { id, controller };
   try {
@@ -295,12 +313,19 @@ async function makeImage({ id, modelId, prompt, size }) {
     const { gpu } = settings;
     const model = imageMaker.find(modelId);
     if (!await imageMaker.isInstalled(modelId)) throw new Error("画像を作るモデルがありません。「モデル」からダウンロードしてください。");
-    const refused = rejectPrompt(prompt, model.filter);
-    if (refused) throw new Error(refused);
-    let english = null;
-    if (model.english && needsEnglish(prompt)) {
+    const check = () => {
+      const refused = rejectPrompt([...requests, prompt, english ?? ""].join("\n"), model.filter);
+      if (refused) throw new Error(refused);
+    };
+    check();
+    if (!model.english || !needsEnglish(prompt)) english = null;
+    else if (!english) {
       notify({ type: "image-translate", id });
-      english = await translate(prompt, settings, controller.signal);
+      const options = { tags: model.tags, settings, signal: controller.signal };
+      // 小さいモデルは失敗することがあるため、前の指示なしで、または頼まれた文章のままで、もう一度試す
+      english = await translate(prompt, { ...options, previous }) || await translate(requests.length === 1 ? requests[0] : prompt, options);
+      if (!english) throw new Error("指示を英語に直せませんでした。もう一度試すか、英語で書いてください。");
+      check();
     }
     // 会話用のモデルを降ろして、VRAMを空ける。次に入力を始めたときに読み込み直す
     await whenSelected(async () => {
@@ -309,10 +334,10 @@ async function makeImage({ id, modelId, prompt, size }) {
     });
     controller.signal.throwIfAborted();
     const image = await imageMaker.make({
-      modelId, prompt: english ?? prompt, size, gpu, device: engine.gpuDevice, signal: controller.signal,
+      modelId, prompt: english ?? prompt, size, seed, gpu, device: engine.gpuDevice, signal: controller.signal,
       onStep: (step) => notify({ type: "image-step", id, ...step }),
     });
-    return { ...image, ...(english && { english }) };
+    return { ...image, modelId, prompt, requests, ...(english && { english }) };
   } catch (error) {
     if (controller.signal.aborted) return { stopped: true };
     throw error;
@@ -388,6 +413,7 @@ const api = {
     if (!generating) engine.call("prepare", options).catch(() => {}); // 失敗は、送信したときに改めて表示する
   }),
   generate: (request) => exclusively(() => generate(request)),
+  planImage: (request) => exclusively(() => planImage(request)),
   makeImage: (request) => exclusively(() => makeImage(request)),
   getImage: async (file) => `data:image/png;base64,${await fs.readFile(store.imagePath(file), "base64")}`,
   saveImage: async (file) => {

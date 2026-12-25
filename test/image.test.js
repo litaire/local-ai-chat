@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { toPrompt } from "../src/main/history.js";
 import { ImageMaker, parseStep } from "../src/main/image.js";
 import { IMAGE_MODELS } from "../src/main/image-models.js";
+import { planActions, planQuestion, previousImage } from "../src/main/image-plan.js";
 import { asksForImage } from "../src/main/image-request.js";
 import { cleanTranslation, needsEnglish, rejectPrompt } from "../src/main/image-prompt.js";
 import { Store } from "../src/main/store.js";
@@ -113,13 +114,25 @@ test("モデルの一覧: 同じ名前のファイルは同じ内容で、配布
   }
 });
 
+test("シードを指定でき、モデルごとの品質の言葉を後に付ける", async () => {
+  const { dir, maker } = await setup(`printf "%s\\n" "$@" > args.txt; ${OUTPUT}; echo x > "$out"`);
+  maker.models = [{ ...models[0], quality: "masterpiece" }];
+  await maker.download("a", () => {});
+  const { seed } = await maker.make(request({ prompt: "1girl", seed: 42 }));
+  assert.equal(seed, 42);
+  const args = (await fs.readFile(path.join(dir, "args.txt"), "utf8")).split("\n");
+  assert.equal(args[args.indexOf("--prompt") + 1], "1girl, masterpiece");
+  assert.equal(args[args.indexOf("--seed") + 1], "42");
+  await assert.rejects(maker.make(request({ seed: "1" })), /シード/);
+});
+
 test("受け付けない指示を見分ける", async () => {
-  for (const text of ["裸の少女", "nude teen", "17歳 ヌード", "a 9 year old, naked", "ＮＳＦＷ ロリ"]) assert.ok(rejectPrompt(text), text);
+  for (const text of ["裸の少女", "nude teen", "17歳 ヌード", "a 9 year old, naked", "ＮＳＦＷ ロリ", "女子高生、下着姿", "1girl, elementary school student, panties", "小学生の女の子\n服を脱がせて"]) assert.ok(rejectPrompt(text), text);
   for (const text of ["ヌードの女性", "19歳 ヌード", "erotic photo of a woman"]) {
     assert.equal(rejectPrompt(text), null, text);
     assert.ok(rejectPrompt(text, true), text);
   }
-  for (const text of ["裸足で浜辺を走る子供", "ピエロと少女", "個性的な服の女性", "Essex countryside", "夕焼けの柴犬"]) assert.equal(rejectPrompt(text, true), null, text);
+  for (const text of ["裸足で浜辺を走る子供", "ピエロと少女", "個性的な服の女性", "Essex countryside", "夕焼けの柴犬", "学生服の少年、教室", "水着の大人の女性"]) assert.equal(rejectPrompt(text, true), null, text);
   const { maker } = await setup();
   await maker.download("b", () => {});
   await assert.rejects(maker.make(request({ modelId: "b", prompt: "ヌード" })), /使用条件/);
@@ -128,6 +141,7 @@ test("受け付けない指示を見分ける", async () => {
 test("英語への翻訳が必要かを見分け、返事から指示だけを取り出す", () => {
   assert.ok(needsEnglish("柴犬, photo"));
   assert.ok(!needsEnglish("a café — “sunset”"));
+  assert.equal(cleanTranslation("1girl, solo, 1Girl, 雪, snow, solo"), "1girl, solo, snow");
   assert.equal(cleanTranslation('\n\n"Prompt: a dog,\n beach"\n'.replace('"Prompt', "Prompt")), "a dog, beach");
 });
 
@@ -135,4 +149,25 @@ test("画像の依頼を、文章の依頼と見分ける", () => {
   for (const content of ["美少女のイラストを生成して", "猫の絵を描いて", "ロゴを作ってほしい", "Draw a picture of a cat"]) assert.ok(asksForImage({ content }), content);
   for (const content of ["絵本の感想文を書いて", "この画像の形式を教えて", "表を作って"]) assert.ok(!asksForImage({ content }), content);
   assert.ok(!asksForImage({ content: "猫の絵を描いて", imageSize: "square" }));
+});
+
+const user = (content, extra) => ({ role: "user", content, ...extra });
+const made = (image) => ({ role: "assistant", content: "", image });
+
+test("画像の話題か、前の画像があるときだけ、見分けをAIに任せる", () => {
+  assert.equal(planActions([user("明日の天気は？")], false), null);
+  assert.deepEqual(planActions([user("猫の絵を描いて")], false), ["answer", "new"]);
+  assert.equal(planActions([user("絵の説明をして", { attachments: [{ name: "a.txt", text: "" }] })], false), null);
+  assert.deepEqual(planActions([user("猫"), made({ prompt: "猫" }), user("夜にして")], false), ["answer", "new", "adjust"]);
+  assert.deepEqual(planActions([user("猫")], true), ["new"]);
+  assert.deepEqual(planActions([user("猫"), made({ prompt: "猫" }), user("夜にして")], true), ["new", "adjust"]);
+});
+
+test("前の画像の指示を取り出す。以前の版の画像では、頼んだ文章で補う", () => {
+  assert.equal(previousImage([user("猫")]), null);
+  assert.deepEqual(previousImage([user("猫"), made({ file: "a.png", seed: 1 }), user("ありがとう"), { role: "assistant", content: "はい" }]), { file: "a.png", seed: 1, prompt: "猫", requests: ["猫"] });
+  const messages = [user("猫"), made({ prompt: "白い猫", requests: ["猫", "白く"] }), user("夜にして")];
+  assert.deepEqual(previousImage(messages).requests, ["猫", "白く"]);
+  assert.match(planQuestion(messages), /【前の画像の説明】\n白い猫\n\n【ユーザーの最後の発言】\n夜にして$/);
+  assert.deepEqual(toPrompt(messages, "").history.at(-1).response, ["（画像を作成しました。指示: 白い猫）"]);
 });

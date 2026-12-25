@@ -4,7 +4,7 @@ import { getLlama, createModelDownloader, resolveChatWrapper, InsufficientMemory
 import { Gemma4ToolChatWrapper, cleanQuery } from "./gemma4.js";
 import { attachedFiles, toPrompt } from "./history.js";
 import { projectFilesPrompt, projectInstructions } from "./project.js";
-import { IMAGE_GUIDE_PROMPT } from "./image-request.js";
+import { IMAGE_ANSWER_PROMPT, IMAGE_GUIDE_PROMPT } from "./image-request.js";
 import { MEMORY_EDIT_PROMPT, MEMORY_OFF_PROMPT, memoryPrompt } from "./memory.js";
 import { FILE_TOOLS, MEMORY_TOOLS, PROJECT_TOOLS, WEB_TOOLS, filePrompt, webPrompt } from "./tool-defs.js";
 
@@ -118,7 +118,7 @@ function buildFunctions(defs, id, signal, readLimit, onTool) {
   return Object.fromEntries(Object.entries(defs).map(([name, def]) => [name, { ...def, handler: (params) => request(name, cleanQuery(params)) }]));
 }
 
-async function generate({ id, messages, settings, modelPath, folder, project, web, memory, imageAsked }) {
+async function generate({ id, messages, settings, modelPath, folder, project, web, memory, imageTopic }) {
   if (generating) throw new Error("別の回答を生成中です");
   const controller = new AbortController();
   generating = { id, controller };
@@ -150,7 +150,7 @@ async function generate({ id, messages, settings, modelPath, folder, project, we
       web && webPrompt(web.today),
       memory?.canEdit && MEMORY_EDIT_PROMPT,
       memory?.off && MEMORY_OFF_PROMPT,
-      imageAsked && IMAGE_GUIDE_PROMPT,
+      { guide: IMAGE_GUIDE_PROMPT, answer: IMAGE_ANSWER_PROMPT }[imageTopic],
     ].filter(Boolean).join("\n\n");
     const { history } = toPrompt(messages, system, { namesOnly });
     if (promptTokens + countTokens(system) > context.contextSize * 0.75) {
@@ -219,6 +219,31 @@ async function generate({ id, messages, settings, modelPath, folder, project, we
   }
 }
 
+/** 決まった形のJSONだけを返させる。画像の依頼の振り分けに使う。止められたら null を返す。 */
+async function decide({ id, modelPath, settings, system, question, schema }) {
+  if (generating) throw new Error("別の回答を生成中です");
+  const controller = new AbortController();
+  generating = { id, controller };
+  let session;
+  try {
+    const { model, sequence } = await ensureModel({ modelPath, contextSize: settings.contextSize, gpu: settings.gpu }, controller.signal);
+    const chatWrapper = resolveChatWrapper(model, {
+      warningLogs: false,
+      customWrapperSettings: { qwen: { thoughts: "discourage" }, gemma4: { reasoning: false }, harmony: { reasoningEffort: "low" } },
+    });
+    const grammar = await llama.createGrammarForJsonSchema(schema);
+    session = new LlamaChatSession({ contextSequence: sequence, chatWrapper, systemPrompt: system });
+    const text = await session.prompt(question, { signal: controller.signal, grammar, temperature: 0, maxTokens: 800, budgets: { thoughtTokens: 0 } });
+    return grammar.parse(text);
+  } catch (error) {
+    if (controller.signal.aborted) return null;
+    throw error;
+  } finally {
+    session?.dispose({ disposeSequence: false });
+    generating = null;
+  }
+}
+
 async function download({ id, uri, dirPath }) {
   if (downloads.has(id)) throw new Error("すでにダウンロード中です");
   const controller = new AbortController();
@@ -256,6 +281,7 @@ async function hardware({ gpu }) {
 const handlers = {
   hardware,
   generate,
+  decide,
   prepare: async (options) => { await ensureModel(options); },
   download,
   toolResult: ({ toolId, result }) => { toolCalls.get(toolId)?.(result); },

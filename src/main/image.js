@@ -89,23 +89,23 @@ export class ImageMaker {
   }
 
   /** 画像を1枚作り、保存したファイル名などを返す。device は使うGPUの番号で、null なら sd-cli が専用GPUを優先して選ぶ。 */
-  async make({ modelId, prompt, size, gpu, device, signal, onStep }) {
+  async make({ modelId, prompt, size, seed = randomInt(2 ** 31), gpu, device, signal, onStep }) {
     const text = String(prompt ?? "").trim();
     if (!text) throw new Error("作りたい画像の説明を入力してください");
     if (text.length > MAX_PROMPT) throw new Error(`説明は${MAX_PROMPT}文字までです`);
+    if (!Number.isInteger(seed) || seed < 0) throw new Error("不正なシードです");
     if (!Object.hasOwn(IMAGE_SIZES, size)) throw new Error("不正な画像の大きさです");
-    const { files, options, steps, filter } = this.find(modelId);
+    const { files, options, steps, filter, quality } = this.find(modelId);
     const refused = rejectPrompt(text, filter);
     if (refused) throw new Error(refused);
     if (!await this.isInstalled(modelId)) throw new Error("画像を作るモデルがありません。「モデル」からダウンロードしてください。");
     const [width, height] = IMAGE_SIZES[size];
-    const seed = randomInt(2 ** 31);
     const file = `${randomUUID()}.png`;
     const output = path.join(this.imagesDir, file);
     await fs.mkdir(this.imagesDir, { recursive: true });
     const args = [
       ...files.flatMap((item) => [item.flag, this.#path(item)]),
-      "--prompt", text, ...options, "--steps", String(steps),
+      "--prompt", quality ? `${text}, ${quality}` : text, ...options, "--steps", String(steps),
       "-W", String(width), "-H", String(height), "--seed", String(seed),
       "--disable-image-metadata", "-o", output, ...(gpu === "cpu" ? ["--backend", "cpu"] : []),
     ];

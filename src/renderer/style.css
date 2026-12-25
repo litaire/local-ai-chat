@@ -11,7 +11,8 @@ button { background: transparent; border: 1px solid var(--line); border-radius: 
 button:hover { background: var(--soft); }
 button:disabled { opacity: .5; cursor: default; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-button.primary:hover { filter: brightness(1.1); }
+button.danger { background: light-dark(#b3261e, #c0392f); border-color: light-dark(#b3261e, #c0392f); color: #fff; }
+button.primary:hover, button.danger:hover { filter: brightness(1.1); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 input, select, textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 5px 10px; }
 #sidebar { background: var(--side); border-right: 1px solid var(--line); padding: 12px; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
@@ -50,6 +51,7 @@ header { display: flex; align-items: center; gap: 16px; padding: 10px 20px; bord
 .chip { border: 1px solid var(--line); border-radius: 8px; padding: 1px 10px; font-size: 13px; }
 .chip button { border: 0; padding: 0 0 0 6px; }
 .msg .image { display: block; border-radius: 12px; }
+.image-prompt { margin-top: 8px; color: var(--muted); font-size: 13px; } .image-prompt p { margin: 6px 0 0; }
 .image-tools { display: flex; gap: 8px; margin-top: 10px; }
 .error { color: var(--danger); }
 details.thought { color: var(--muted); font-size: 13px; margin-bottom: 10px; }
@@ -62,6 +64,7 @@ table { border-collapse: collapse; display: block; overflow-x: auto; } th, td { 
 a { color: var(--accent); }
 .empty { max-width: 480px; margin: 16vh auto 0; text-align: center; } .empty h1 { font-size: 24px; margin: 0 0 8px; }
 footer { padding: 0 20px 10px; } footer > * { max-width: 780px; margin-inline: auto; }
+#image-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; font-size: 13px; } #image-bar select { padding: 3px 8px; font-size: 13px; }
 #attachments { display: flex; flex-wrap: wrap; gap: 6px; } #attachments:not(:empty) { margin-bottom: 8px; }
 #composer { display: flex; gap: 8px; align-items: flex-end; border: 1px solid var(--line); border-radius: 14px; padding: 8px; }
 #composer:focus-within { border-color: var(--accent); }

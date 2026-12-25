@@ -6,7 +6,7 @@ function toFunctionCall({ name, params, result }) {
   return { type: "functionCall", name, params, result: json.length > MAX_PAST_RESULT ? `${json.slice(0, MAX_PAST_RESULT)}…（以下省略）` : result };
 }
 
-const IMAGE_MADE = "（画像を作成しました）";
+const imageMade = ({ prompt }) => (prompt ? `（画像を作成しました。指示: ${prompt}）` : "（画像を作成しました）");
 
 /** 保存形式のメッセージ配列を node-llama-cpp の会話履歴と、今回の入力に変換する。 */
 export function toPrompt(messages, systemPrompt, { namesOnly = false } = {}) {
@@ -17,7 +17,7 @@ export function toPrompt(messages, systemPrompt, { namesOnly = false } = {}) {
   for (const m of messages.slice(0, -1)) {
     if (m.role === "user") history.push({ type: "user", text: withAttachments(m, namesOnly) });
     else if (m.image) {
-      if (history.at(-1)?.type !== "model") history.push({ type: "model", response: [IMAGE_MADE] }); // 同じ指示で何枚も作ったときは1つにまとめる
+      if (history.at(-1)?.type !== "model") history.push({ type: "model", response: [imageMade(m.image)] }); // 同じ指示で何枚も作ったときは1つにまとめる
     } else if (m.content || m.tools?.length) history.push({ type: "model", response: [...(m.tools ?? []).map(toFunctionCall), ...(m.content ? [m.content] : [])] });
   }
   return { history, prompt: withAttachments(last, namesOnly) };

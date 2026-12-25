@@ -16,9 +16,16 @@ const MOSS_SHARED = [
   },
 ];
 
+const ILLUSTRATION_NOTE = "日本語の指示は、会話用のモデルで英語のタグに直してから描きます。画像の中の文字は苦手です。VRAM 8GB以上がおすすめです";
+
+const SDXL_VAE = {
+  flag: "--vae", name: "sdxl.vae.safetensors", size: 334641162, sha256: "235745af8d86bf4a4c1b5b4f529868b37019a10f7c0b2e79ad0abca3a22bc6e1",
+  url: hf("madebyollin/sdxl-vae-fp16-fix", "207b116dae70ace3637169f1ddd2434b91b3a8cd", "sdxl.vae.safetensors"),
+};
+
 /**
  * 画像を作るモデル。files の flag は、sd-cli に渡すときの引数。同じ name のファイルは、モデルの間で共用する。
- * english は英語の指示だけに対応するもの。terms は、ダウンロードの前に同意を求める使用条件。filter は、性的な画像の指示を受け付けないもの。
+ * english は英語の指示だけに対応するもの。tags は、そのうちDanbooruのタグの形が向くもの。quality は、指示の後に付ける言葉。terms は、ダウンロードの前に同意を求める使用条件。filter は、性的な画像の指示を受け付けないもの。
  */
 export const IMAGE_MODELS = [
   {
@@ -95,10 +102,47 @@ export const IMAGE_MODELS = [
         flag: "--model", name: "sd_xl_base_1.0.safetensors", size: 6938078334, sha256: "31e35c80fc4829d14f90153f4c74cd59c90b779f6afe05a74cd6120b893f7e5b",
         url: hf("stabilityai/stable-diffusion-xl-base-1.0", "462165984030d82259a11f4367a4eed129e94a7b", "sd_xl_base_1.0.safetensors"),
       },
+      SDXL_VAE,
+    ],
+  },
+  {
+    id: "animagine-xl", name: "Animagine XL 4.0", license: "CreativeML Open RAIL++-M", licenseUrl: "https://huggingface.co/cagliostrolab/animagine-xl-4.0", steps: 28,
+    description: `アニメ風のイラスト向け。イラスト用の3つの中では、使用条件がゆるく、迷ったらこれがおすすめです。${ILLUSTRATION_NOTE}`,
+    english: true, tags: true, quality: "safe, masterpiece, high score, great score, absurdres",
+    options: ["--cfg-scale", "5.0", "--sampling-method", "euler_a", "--negative-prompt", "nsfw, lowres, bad anatomy, bad hands, text, error, missing finger, extra digits, fewer digits, cropped, worst quality, low quality, low score, bad score, average score, signature, watermark, username, blurry"],
+    files: [
       {
-        flag: "--vae", name: "sdxl.vae.safetensors", size: 334641162, sha256: "235745af8d86bf4a4c1b5b4f529868b37019a10f7c0b2e79ad0abca3a22bc6e1",
-        url: hf("madebyollin/sdxl-vae-fp16-fix", "207b116dae70ace3637169f1ddd2434b91b3a8cd", "sdxl.vae.safetensors"),
+        flag: "--model", name: "animagine-xl-4.0-opt.safetensors", size: 6938350040, sha256: "6327eca98bfb6538dd7a4edce22484a1bbc57a8cff6b11d075d40da1afb847ac",
+        url: hf("cagliostrolab/animagine-xl-4.0", "2b7c1b397761bf5bd3cc42e5b39ec99314a75a96", "animagine-xl-4.0-opt.safetensors"),
       },
+      SDXL_VAE,
+    ],
+  },
+  {
+    id: "illustrious-xl", name: "Illustrious XL 2.0", license: "CreativeML Open RAIL-M", licenseUrl: "https://huggingface.co/OnomaAIResearch/Illustrious-XL-v2.0", steps: 28,
+    description: `多くのイラスト用モデルの元になっているモデル。素材に近い仕上がりで、画風は指示しだいです。${ILLUSTRATION_NOTE}`,
+    english: true, tags: true, quality: "masterpiece, best quality, absurdres, newest",
+    options: ["--cfg-scale", "6.0", "--sampling-method", "euler_a", "--negative-prompt", "nsfw, worst quality, low quality, lowres, bad anatomy, bad hands, extra digits, text, signature, watermark, username, blurry"],
+    files: [
+      {
+        flag: "--model", name: "Illustrious-XL-v2.0.safetensors", size: 6938040674, sha256: "c2a1a3eaa13d4c107dc7e00c3fe830cab427aa026362740ea094745b3422a331",
+        url: hf("OnomaAIResearch/Illustrious-XL-v2.0", "69459c1fe6f46db41ab31e6114f05acc0e06bcaa", "Illustrious-XL-v2.0.safetensors"),
+      },
+      SDXL_VAE,
+    ],
+  },
+  {
+    id: "noobai-xl", name: "NoobAI XL 1.1", license: "Fair AI Public License 1.0-SD（商用利用は不可）", licenseUrl: "https://huggingface.co/Laxhar/noobai-XL-1.1", steps: 28,
+    description: `Illustriousを元に、さらに多くのイラストで学習したモデル。作った画像も含めて、商用には使えません。${ILLUSTRATION_NOTE}`,
+    terms: "NoobAI XLは、配布元の使用条件に同意すると使えます。主な内容は次のとおりです。\n・モデルも、作った画像も、商用利用や収益化はできない\n・嫌がらせ、偽情報、違法な目的に使わない\n・倫理に反する内容や、人を不快にさせる内容を作らない\n・モデルを改造して配るときは、同じ条件で公開する\n\n全文は、モデル画面の「Fair AI Public License 1.0-SD」から読めます。同意してダウンロードしますか？",
+    english: true, tags: true, quality: "masterpiece, best quality, newest, absurdres, highres, safe",
+    options: ["--cfg-scale", "5.5", "--sampling-method", "euler_a", "--negative-prompt", "nsfw, worst quality, old, early, low quality, lowres, signature, username, logo, bad hands, mutated hands"],
+    files: [
+      {
+        flag: "--model", name: "NoobAI-XL-v1.1.safetensors", size: 7105349958, sha256: "6681e8e4b134c81f16533acedb0d406d7e5e366e1624b4105178c64d00b05d51",
+        url: hf("Laxhar/noobai-XL-1.1", "814a274af2b8097c0828819d561ec74c7d0c6cea", "NoobAI-XL-v1.1.safetensors"),
+      },
+      SDXL_VAE,
     ],
   },
 ];
