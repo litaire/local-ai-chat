@@ -1,6 +1,6 @@
 // 推論とダウンロードを担当する別プロセス。ここが落ちてもアプリ本体は落ちない。
 import os from "node:os";
-import { getLlama, createModelDownloader, resolveChatWrapper, LlamaChatSession, LlamaLogLevel } from "node-llama-cpp";
+import { getLlama, createModelDownloader, resolveChatWrapper, InsufficientMemoryError, LlamaChatSession, LlamaLogLevel } from "node-llama-cpp";
 import { Gemma4ToolChatWrapper, cleanQuery } from "./gemma4.js";
 import { toPrompt } from "./history.js";
 import { projectFilesPrompt, projectInstructions } from "./project.js";
@@ -11,9 +11,11 @@ const send = (message) => port.postMessage(message);
 
 let llama = null;
 let llamaGpu = null;
-let loaded = null; // { key, model, context, sequence }
+let loaded = null; // { key, model, context, sequence, info }
+let loading = null; // 読み込み中の Promise
 let generating = null; // { id, controller }
 const MAX_TOOL_CALLS = 25;
+const LARGE_MODEL_BYTES = 6e9;
 const toolCalls = new Map(); // toolId -> 結果を受け取る関数
 let nextToolId = 1;
 const downloads = new Map(); // id -> AbortController
@@ -26,6 +28,10 @@ async function ensureLlama(gpu) {
   const options = { build: "never", skipDownload: true, progressLogs: false, logLevel: LlamaLogLevel.error };
   llama = await getLlama({ ...options, gpu: gpu === "cpu" ? false : "auto" });
   llamaGpu = gpu;
+  const { total, free, unifiedSize } = await llama.getVramState();
+  // 専用GPUと内蔵GPUの両方が見えるとき、llama.cppは専用GPUだけを使うのに、VRAMは合計で返ってくる。
+  // そのまま使うと載りきらない量を割り当てて極端に遅くなるため、専用GPUの分だけに制限する
+  if (unifiedSize > 0 && total > unifiedSize) await llama.setVramCap(Math.max(0, total - unifiedSize - (total - free)));
   return llama;
 }
 
@@ -36,22 +42,51 @@ async function unload() {
   await current?.model.dispose();
 }
 
-async function ensureModel({ modelPath, contextSize, gpu }, id, signal) {
-  const key = JSON.stringify([modelPath, contextSize, gpu]);
-  if (loaded?.key === key) return loaded;
-  send({ type: "status", id, status: "loading", progress: 0 });
+/** 先読みと回答が重なっても、読み込みは1つずつ行う。 */
+async function ensureModel(options, signal) {
+  while (loading) await untilAborted(loading.catch(() => {}), signal);
+  if (loaded?.key === modelKey(options)) return loaded;
+  loading = loadModel(options, signal);
+  try {
+    return await loading;
+  } finally {
+    loading = null;
+  }
+}
+
+function untilAborted(promise, signal) {
+  if (!signal) return promise;
+  signal.throwIfAborted();
+  return Promise.race([promise, new Promise((_, reject) => { signal.addEventListener("abort", () => reject(signal.reason), { once: true }); })]);
+}
+
+const modelKey = ({ modelPath, contextSize, gpu }) => JSON.stringify([modelPath, contextSize, gpu]);
+
+async function loadModel({ modelPath, contextSize, gpu }, signal) {
+  const startedAt = performance.now();
+  send({ type: "status", status: "loading", progress: 0 });
   const engine = await ensureLlama(gpu);
   await unload();
-  const model = await engine.loadModel({
+  const load = (gpuLayers) => engine.loadModel({
     modelPath,
     loadSignal: signal,
-    gpuLayers: { fitContext: { contextSize } },
-    onLoadProgress: (progress) => send({ type: "status", id, status: "loading", progress }),
+    gpuLayers,
+    onLoadProgress: (progress) => send({ type: "status", status: "loading", progress }),
+  });
+  const model = await load({ fitContext: { contextSize } }).catch((error) => {
+    // ほかのアプリがVRAMを使い切っているときは、遅くてもCPUで動かす
+    if (error instanceof InsufficientMemoryError) return load(0);
+    throw error;
   });
   try {
     const max = Math.min(contextSize, model.trainContextSize);
     const context = await model.createContext({ contextSize: { min: Math.min(1024, max), max }, createSignal: signal });
-    loaded = { key, model, context, sequence: context.getSequence() };
+    const info = {
+      gpu: (await engine.getGpuDeviceNames()).length ? engine.gpu : null, gpuLayers: model.gpuLayers, totalLayers: model.fileInsights.totalLayers,
+      contextSize: context.contextSize, loadMs: performance.now() - startedAt,
+    };
+    loaded = { key: modelKey({ modelPath, contextSize, gpu }), model, context, sequence: context.getSequence(), info };
+    send({ type: "status", status: "ready" });
     return loaded;
   } catch (error) {
     await model.dispose();
@@ -60,12 +95,14 @@ async function ensureModel({ modelPath, contextSize, gpu }, id, signal) {
 }
 
 /** ファイル操作とWeb検索は本体側に依頼し、結果だけを受け取る。 */
-function buildFunctions(defs, id, signal, readLimit) {
+function buildFunctions(defs, id, signal, readLimit, onTool) {
   let count = 0;
   const request = (name, params) => new Promise((resolve) => {
     if (++count > MAX_TOOL_CALLS) return resolve({ error: "1回の回答で使える操作の上限に達しました。ここまでの結果をまとめてください" });
     const toolId = nextToolId++;
+    const startedAt = performance.now();
     const finish = (result) => {
+      onTool(performance.now() - startedAt);
       toolCalls.delete(toolId);
       signal.removeEventListener("abort", onAbort);
       resolve(result);
@@ -85,10 +122,10 @@ async function generate({ id, messages, settings, modelPath, folder, project, we
   generating = { id, controller };
   let session;
   const projectFiles = project?.files ?? [];
-  // ファイルやWebページの中身を読み込む余裕を持たせる
-  const contextSize = folder || web || projectFiles.length ? Math.max(settings.contextSize, 16384) : settings.contextSize;
+  const startedAt = performance.now();
   try {
-    const { model, sequence, context } = await ensureModel({ modelPath, contextSize, gpu: settings.gpu }, id, controller.signal);
+    const { model, sequence, context, info } = await ensureModel({ modelPath, contextSize: settings.contextSize, gpu: settings.gpu }, controller.signal);
+    const readyAt = performance.now();
     const countTokens = (text) => model.tokenize(text).length;
     const { prompt } = toPrompt(messages, "");
     const promptTokens = countTokens(prompt);
@@ -118,34 +155,49 @@ async function generate({ id, messages, settings, modelPath, folder, project, we
       },
     });
     if (useTools && chatWrapper.wrapperName === "Gemma 4") chatWrapper = new Gemma4ToolChatWrapper({ reasoning: thinking });
+    // Web検索だけなら、回答を早く始められるよう短くする。Gemma 4の12B以上は、考えなくても正しく検索できる
+    const webOnly = !folder && !(projectFiles.length && projectTools);
+    const toolThoughtTokens = !webOnly ? 1024 : chatWrapper.wrapperName === "Gemma 4" && model.size > LARGE_MODEL_BYTES ? 0 : 512;
     session = new LlamaChatSession({ contextSequence: sequence, chatWrapper });
     session.setChatHistory(history);
     send({ type: "status", id, status: "generating" });
     let tokens = 0;
     let firstTokenAt = 0;
+    let lastTokenAt = 0;
+    let writingMs = 0; // 検索や確認の待ち時間を除いた、文章を書いていた時間
+    let toolMs = 0;
+    const onTool = (ms) => {
+      lastTokenAt = 0;
+      toolMs += ms;
+    };
     const result = await session.promptWithMeta(prompt, {
       signal: controller.signal,
       stopOnAbortSignal: true,
       temperature: settings.temperature,
       ...(useTools && {
-        functions: buildFunctions({ ...(folder && FILE_TOOLS), ...(projectFiles.length && projectTools && PROJECT_TOOLS), ...(web && WEB_TOOLS) }, id, controller.signal, Math.floor(context.contextSize * 0.25)),
+        functions: buildFunctions({ ...(folder && FILE_TOOLS), ...(projectFiles.length && projectTools && PROJECT_TOOLS), ...(web && WEB_TOOLS) }, id, controller.signal, Math.floor(context.contextSize * 0.25), onTool),
         documentFunctionParams: true,
         maxParallelFunctionCalls: 1,
       }),
       topP: 0.95,
       topK: 64,
       // gpt-oss は思考を完全には切れないため、上限は設けず reasoningEffort で抑える
-      budgets: settings.thinking || chatWrapper.wrapperName === "Harmony" ? undefined : { thoughtTokens: useTools ? 1024 : 0 },
+      budgets: settings.thinking || chatWrapper.wrapperName === "Harmony" ? undefined : { thoughtTokens: useTools ? toolThoughtTokens : 0 },
       onResponseChunk: (chunk) => {
-        firstTokenAt ||= performance.now();
-        tokens += chunk.tokens.length;
+        const now = performance.now();
+        firstTokenAt ||= now;
+        if (lastTokenAt) {
+          writingMs += now - lastTokenAt;
+          tokens += chunk.tokens.length;
+        }
+        lastTokenAt = now;
         if (chunk.text) send({ type: "chunk", id, kind: chunk.type === "segment" ? "thought" : "text", text: chunk.text });
       },
     });
-    const seconds = (performance.now() - firstTokenAt) / 1000;
     return {
       stopReason: result.stopReason,
-      tokensPerSecond: tokens > 1 && seconds > 0 ? (tokens - 1) / seconds : null,
+      tokensPerSecond: tokens && writingMs ? tokens / (writingMs / 1000) : null,
+      stats: { ...info, waitMs: readyAt - startedAt, readMs: firstTokenAt ? firstTokenAt - readyAt : null, toolMs, tokens },
     };
   } catch (error) {
     if (controller.signal.aborted) return { stopReason: "abort", tokensPerSecond: null };
@@ -186,21 +238,18 @@ async function download({ id, uri, dirPath }) {
 async function hardware({ gpu }) {
   const engine = await ensureLlama(gpu);
   const names = engine.gpu ? await engine.getGpuDeviceNames() : [];
-  const vram = engine.gpu ? await engine.getVramState() : { total: 0 };
-  return { gpu: engine.gpu || null, gpuNames: names, vramBytes: vram.total, ramBytes: os.totalmem(), cpu: os.cpus()[0]?.model ?? "" };
+  const vram = engine.gpu ? await engine.getVramState() : { total: 0, free: 0, unifiedSize: 0 };
+  return { gpu: names.length ? engine.gpu : null, gpuNames: names, vramBytes: vram.total, vramFreeBytes: vram.free, sharedBytes: vram.unifiedSize, ramBytes: os.totalmem(), cpu: os.cpus()[0]?.model ?? "", loaded: loaded?.info ?? null };
 }
 
 const handlers = {
   hardware,
   generate,
+  prepare: async (options) => { await ensureModel(options); },
   download,
   toolResult: ({ toolId, result }) => { toolCalls.get(toolId)?.(result); },
   stop: ({ id }) => { if (generating?.id === id) generating.controller.abort(); },
   cancelDownload: ({ id }) => { downloads.get(id)?.abort(); },
-  unload: async () => {
-    if (generating) throw new Error("回答の生成中は操作できません");
-    await unload();
-  },
 };
 
 port.on("message", async ({ data: { callId, method, params } }) => {

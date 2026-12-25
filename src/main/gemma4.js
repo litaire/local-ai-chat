@@ -29,7 +29,7 @@ export class Gemma4ToolChatWrapper extends Gemma4ChatWrapper {
   generateAvailableFunctionsSystemText(functions) {
     return LlamaText(Object.entries(functions).flatMap(([name, { description, params }]) => {
       const properties = Object.fromEntries(Object.entries(params.properties)
-        .map(([key, p]) => [key, { description: p.description, type: p.type.toUpperCase() }]));
+        .map(([key, p]) => [key, { description: p.description, ...(p.enum && { enum: p.enum }), type: p.type.toUpperCase() }]));
       return [
         new SpecialTokensText("<|tool>"), `declaration:${name}`,
         ...format({ description, parameters: { properties, required: Object.keys(properties), type: "OBJECT" } }),

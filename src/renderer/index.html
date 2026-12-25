@@ -55,7 +55,7 @@
   <label>AIへの共通指示（システムプロンプト）<textarea id="set-system" rows="5"></textarea></label>
   <label>回答のランダムさ（temperature）: <output id="temp-out"></output><input id="set-temp" type="range" min="0" max="1.5" step="0.1"></label>
   <label>コンテキスト長（長いほど会話を多く覚え、メモリを使います）
-    <select id="set-context"><option>4096</option><option>8192</option><option>16384</option><option>32768</option><option>65536</option></select></label>
+    <select id="set-context"><option>16384</option><option>32768</option><option>65536</option></select></label>
   <label>計算に使う装置<select id="set-gpu"><option value="auto">自動（GPU優先）</option><option value="cpu">CPUのみ</option></select></label>
   <label>Web検索のAPIキー（Tavily、省略可）<input id="set-key" type="password" autocomplete="off"></label>
   <p class="note">キーなしでも使えますが、回数に制限があります。<a href="https://app.tavily.com" target="_blank">app.tavily.com</a> で登録すると、無料で月1,000回分まで使えます。</p>

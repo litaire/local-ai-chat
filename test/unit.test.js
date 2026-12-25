@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { CATALOG, recommendModel } from "../src/main/catalog.js";
 import { decodeText } from "../src/main/decode.js";
+import { chooseGpu, isMixed } from "../src/main/gpu.js";
 import { toPrompt } from "../src/main/history.js";
 import { Store } from "../src/main/store.js";
 
@@ -17,6 +18,38 @@ test("PCの性能に合うモデルを推奨する", () => {
   for (const vram of [0, 5, 7, 10, 16, 24]) {
     assert.ok(CATALOG.some((m) => m.id === recommendModel({ vramBytes: vram * GB, ramBytes: 16 * GB })));
   }
+});
+
+test("内蔵GPUの共有メモリをVRAMに数えない", () => {
+  const laptop = { vramBytes: 16 * GB, sharedBytes: 8 * GB, ramBytes: 16 * GB }; // Iris Xe + Arc A550M
+  assert.equal(recommendModel(laptop), "gemma4-e4b");
+  assert.equal(recommendModel({ vramBytes: 16 * GB, sharedBytes: 16 * GB, ramBytes: 32 * GB }), "gemma4-e4b");
+  assert.equal(isMixed(laptop), true);
+  assert.equal(isMixed({ vramBytes: 16 * GB, sharedBytes: 0 }), false);
+  assert.equal(isMixed({ vramBytes: 8 * GB, sharedBytes: 8 * GB }), false);
+});
+
+test("内蔵GPUと専用GPUがあれば、専用GPUだけを使う", async () => {
+  const device = (name, vram, shared = 0) => ({ gpuNames: [name], vramBytes: vram * GB, sharedBytes: shared * GB });
+  const none = { gpuNames: [], vramBytes: 0, sharedBytes: 0 };
+  const run = async (auto, devices) => {
+    const calls = [];
+    const main = { gpuDevice: null, call: async () => auto, restart: async () => { calls.push("restart"); } };
+    await chooseGpu(main, () => ({
+      dispose: () => { calls.push("dispose"); },
+      async call() {
+        const info = devices[this.gpuDevice];
+        if (!info) throw new Error("停止");
+        return info;
+      },
+    }));
+    return [main.gpuDevice, calls.at(-1)];
+  };
+  const mixed = { gpuNames: ["Iris Xe", "Arc A550M"], vramBytes: 16 * GB, sharedBytes: 8 * GB };
+  assert.deepEqual(await run(mixed, [device("Iris Xe", 8, 8), device("Arc A550M", 8), none]), [1, "restart"]);
+  assert.deepEqual(await run(mixed, [device("Basic Render", 16), device("Iris Xe", 8, 8), device("Arc A550M", 8)]), [2, "restart"]);
+  assert.deepEqual(await run(mixed, [none]), [null, "dispose"]);
+  assert.deepEqual(await run(device("RX 9070 XT", 16), []), [null, undefined]);
 });
 
 test("UTF-8とShift_JISを読み、バイナリは拒否する", () => {

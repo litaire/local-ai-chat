@@ -8,7 +8,7 @@ export const DEFAULT_SETTINGS = {
   modelFile: null,
   systemPrompt: "あなたは親切で優秀なAIアシスタントです。ユーザーの言語に合わせて、正確でわかりやすく回答してください。",
   temperature: 0.7,
-  contextSize: 8192,
+  contextSize: 16384,
   gpu: "auto",
   thinking: false,
   workFolder: null,

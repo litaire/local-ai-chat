@@ -92,3 +92,4 @@ progress { width: 100%; accent-color: var(--accent); }
 .project { max-width: 780px; margin: 0 auto; } .project h1 { font-size: 22px; margin: 0; flex: 1; min-width: 0; overflow-wrap: anywhere; } .project h2 { font-size: 15px; margin: 24px 0 4px; }
 .project .title { display: flex; gap: 8px; align-items: flex-start; } .project .title button { white-space: nowrap; }
 .project textarea { width: 100%; resize: vertical; } .project .note { margin: 4px 0 8px; } .project .model { padding: 6px 0; }
+#hardware { white-space: pre-line; }

@@ -39,9 +39,9 @@ export const CATALOG = [
 
 const GB = 1024 ** 3;
 
-/** PCの性能から、快適に動く見込みのモデルを1つ選ぶ。 */
-export function recommendModel({ vramBytes = 0, ramBytes = 0 }) {
-  const vram = vramBytes / GB;
+/** PCの性能から、快適に動く見込みのモデルを1つ選ぶ。内蔵GPUの共有メモリ（sharedBytes）はVRAMに数えない。 */
+export function recommendModel({ vramBytes = 0, sharedBytes = 0, ramBytes = 0 }) {
+  const vram = (vramBytes - sharedBytes) / GB;
   const ram = ramBytes / GB;
   if (vram >= 11) return "gemma4-12b";
   if (vram >= 9.5) return "qwen35-9b";

@@ -211,6 +211,21 @@ function messageNode(message, index) {
   return node;
 }
 
+const partlyOnCpu = (stats) => Boolean(stats?.gpu && stats.gpuLayers < stats.totalLayers);
+
+/** 回答にかかった時間の内訳。 */
+function describeStats(stats) {
+  if (!stats) return "";
+  const seconds = (ms) => `${(ms / 1000).toFixed(1)}秒`;
+  return [
+    stats.gpu ? `GPU: ${stats.gpuLayers}/${stats.totalLayers}層（${stats.gpu}）` : "GPU: 未使用",
+    `モデルの準備: ${seconds(stats.waitMs)}`,
+    stats.readMs !== null && `質問の読み取り: ${seconds(stats.readMs)}`,
+    stats.toolMs > 0 && `検索などの待ち: ${seconds(stats.toolMs)}`,
+    `コンテキスト長: ${stats.contextSize}`,
+  ].filter(Boolean).join("\n");
+}
+
 const timeLabel = ({ createdAt }) => (createdAt ? el("time", { dateTime: new Date(createdAt).toISOString(), textContent: formatTime(createdAt) }) : null);
 
 function updateAssistant(node, message, index) {
@@ -240,11 +255,11 @@ function updateAssistant(node, message, index) {
   node.querySelectorAll(".error, .actions").forEach((n) => n.remove());
   if (message.error) node.append(el("p", { className: "error", textContent: message.error }));
   const copy = el("button", { textContent: "コピー", onclick: () => copyText(message.content, copy) });
-  const info = [message.model, message.tokensPerSecond && `${message.tokensPerSecond.toFixed(1)} トークン/秒`, message.stopped && "停止しました"].filter(Boolean).join("・");
+  const info = [message.model, message.tokensPerSecond && `${message.tokensPerSecond.toFixed(1)} トークン/秒`, partlyOnCpu(message.stats) && `GPU ${message.stats.gpuLayers}/${message.stats.totalLayers}層（一部がCPUで動作）`, message.stopped && "停止しました"].filter(Boolean).join("・");
   node.append(el("div", { className: "actions" }, timeLabel(message),
     message.content ? copy : null,
     index === chat.messages.length - 1 ? el("button", { textContent: "再生成", onclick: () => regenerate(index) }) : null,
-    el("span", { textContent: info })));
+    el("span", { textContent: info, title: describeStats(message.stats) })));
 }
 
 function renderMessages() {
@@ -302,6 +317,7 @@ async function generate() {
     await refreshChats();
     const result = await api.generate({ id, messages: history, projectId: project?.id });
     message.tokensPerSecond = result.tokensPerSecond;
+    if (result.stats) message.stats = result.stats;
     if (result.stopReason === "abort") message.stopped = true;
     else if (!message.content.trim()) {
       message.error = message.tools?.length
@@ -348,6 +364,14 @@ function editMessage(index) {
   area.focus();
 }
 
+let prepared = null; // 先に読み込みを頼んだモデル
+/** 入力が始まったら、送信を待たずにモデルを読み込む。 */
+function prepareModel() {
+  if (running || !settings.modelFile || prepared === settings.modelFile) return;
+  prepared = settings.modelFile;
+  api.prepare().catch(() => { prepared = null; });
+}
+
 let renderQueued = false;
 function queueRender() {
   if (renderQueued) return;
@@ -371,10 +395,14 @@ api.onEngineEvent((event) => {
   } else if (event.type === "confirm-closed") {
     confirmId = null;
     $("confirm-dialog").close();
+  } else if (event.status === "loading") {
+    setStatus(`モデルを読み込み中 ${Math.round(event.progress * 100)}%`);
+  } else if (event.status === "ready") {
+    setStatus("");
   } else if (event.id !== running?.id) {
     return;
   } else if (event.type === "status") {
-    setStatus(event.status === "loading" ? `モデルを読み込み中 ${Math.round(event.progress * 100)}%` : "回答を生成中");
+    setStatus("回答を生成中");
   } else if (event.type === "tool") {
     (running.message.tools ??= []).push({ name: event.name, params: event.params, result: event.result });
     if (running.message.content.trim()) running.message.content = `${running.message.content.trimEnd()}\n\n`;
@@ -558,8 +586,15 @@ async function openModels() {
   if (!$("models-dialog").open) $("models-dialog").showModal();
   try {
     hardware = await api.getHardware();
-    const gpu = hardware.gpu ? `${hardware.gpuNames.join(", ")}（VRAM ${Math.round(hardware.vramBytes / 1024 ** 3)}GB）` : "なし（CPUで動作します）";
-    $("hardware").textContent = `GPU: ${gpu} ／ メモリ: ${Math.round(hardware.ramBytes / 1024 ** 3)}GB`;
+    const vram = hardware.vramBytes - hardware.sharedBytes; // 内蔵GPUの共有メモリは数えない
+    const gpu = hardware.gpu ? `${hardware.gpuNames.join(", ")}（${vram > 0 ? `VRAM ${Math.round(vram / 1024 ** 3)}GB` : "内蔵GPU"}）` : "なし（CPUで動作します）";
+    const { loaded } = hardware;
+    $("hardware").textContent = [
+      `GPU: ${gpu} ／ メモリ: ${Math.round(hardware.ramBytes / 1024 ** 3)}GB`,
+      hardware.gpu && `VRAMの空き: ${(hardware.vramFreeBytes / 1024 ** 3).toFixed(1)}GB`,
+      loaded && `読み込み中のモデル: ${modelLabel(settings.modelFile)}（GPU ${loaded.gpu ? loaded.gpuLayers : 0}/${loaded.totalLayers}層、読み込み${(loaded.loadMs / 1000).toFixed(1)}秒）`,
+      partlyOnCpu(loaded) && `VRAMが足りず、モデルの一部がCPUで動いているため遅くなっています。「${catalog.find((m) => m.id === hardware.recommended)?.name}」など、小さめのモデルを使うか、GPUを使うほかのアプリを閉じてから開き直してください。`,
+    ].filter(Boolean).join("\n");
     renderCatalog();
   } catch (error) {
     $("hardware").textContent = `PCの性能を確認できませんでした: ${error.message}`;
@@ -571,7 +606,7 @@ function openSettings() {
   $("set-system").value = settings.systemPrompt;
   $("set-temp").value = settings.temperature;
   $("temp-out").textContent = settings.temperature;
-  $("set-context").value = settings.contextSize;
+  $("set-context").value = Math.max(16384, settings.contextSize);
   $("set-gpu").value = settings.gpu;
   $("set-theme").value = settings.theme;
   $("set-key").value = "";
@@ -644,7 +679,10 @@ function bindEvents() {
   $("confirm-dialog").onclose = () => answer(false); // Escで閉じたときは許可しない
   $("models-folder").onclick = () => api.openModelsFolder();
   document.querySelectorAll("[data-close]").forEach((b) => { b.onclick = () => b.closest("dialog").close(); });
-  $("input").oninput = resizeInput;
+  $("input").oninput = () => {
+    resizeInput();
+    prepareModel();
+  };
   $("input").onkeydown = (e) => {
     // 日本語変換を確定するEnterでは送信しない
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {

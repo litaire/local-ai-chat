@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { WebTools, hasLocalData, knownUrls, normalizeUrl } from "../src/main/web.js";
+import { WebTools, cleanPage, hasLocalData, isStale, knownUrls, normalizeUrl } from "../src/main/web.js";
 
 function setup({ status = 200, body = {}, ...options } = {}) {
   const sent = [];
@@ -17,7 +17,7 @@ test("検索し、見つかったページだけを開ける", async () => {
   const { tools, sent, urls } = setup({ body: { results: [{ title: "題", url: "https://a.example/x#top", content: "あ".repeat(500) }, { title: "悪", url: "javascript:alert(1)", content: "" }] } });
   const { results } = await tools.run("web_search", { query: " 天気\n東京 " });
   assert.deepEqual(results.map((r) => r.url), ["https://a.example/x"]);
-  assert.equal(results[0].text.length, 20);
+  assert.equal(results[0].text.length, 40);
   assert.equal(sent[0].url, "https://api.tavily.com/search");
   assert.equal(sent[0].body.query, "天気 東京");
   assert.equal(sent[0].headers["X-Tavily-Access-Mode"], "keyless");
@@ -75,4 +75,46 @@ test("開いてよいURLと、ローカルの情報の有無を会話から判�
   assert.equal(hasLocalData([{ role: "assistant", content: "", tools: [{ name: "read_file" }] }], null), true);
   assert.equal(normalizeUrl("https://user:pw@a.example/"), null);
   assert.equal(normalizeUrl("http://[::1]/"), null);
+});
+
+const now = new Date(2026, 11, 25, 12);
+
+test("今の情報を探すときは、今日の日付を検索語から外し、古い写しを除く", async () => {
+  const page = (id, content, score = 0.8) => ({ title: id, url: `https://${id}.example/`, content, score });
+  const body = { results: [page("old", "今日 2026年05月25日(月) 晴れ"), page("today", "今日 12月25日(金) 曇り"), page("unrelated", "駅の案内", 0.3)] };
+  const { tools, sent } = setup({ body, now: () => now });
+  const { results } = await tools.run("web_search", { query: "名古屋 天気 2026年12月25日", kind: "now" });
+  assert.deepEqual(results.map((r) => r.title), ["today"]);
+  assert.deepEqual([sent[0].body.query, sent[0].body.country, sent[0].body.max_age_hours], ["名古屋 天気", "japan", 3]);
+  // すべて古いときは、注意を付けて渡す
+  const old = setup({ body: { results: [page("old", "5月25日 晴れ")] }, now: () => now });
+  assert.match((await old.tools.run("web_search", { query: "天気", kind: "now" })).note, /古い情報/);
+});
+
+test("新しさの条件で見つからなければ、条件なしで探し直す", async () => {
+  const sent = [];
+  const respond = (first) => async (_url, init) => {
+    sent.push(JSON.parse(init.body));
+    return sent.length === 1 ? first() : new Response(JSON.stringify({ results: [{ title: "a", url: "https://a.example/", content: "x" }] }));
+  };
+  for (const first of [() => new Response("{}", { status: 434 }), () => new Response('{"results":[]}')]) {
+    sent.length = 0;
+    const tools = new WebTools({ fetch: respond(first), urls: new Set(), signal: new AbortController().signal });
+    assert.equal((await tools.run("web_search", { query: "news", kind: "news" })).results.length, 1);
+    assert.deepEqual(sent.map((b) => b.time_range), ["week", undefined]);
+    assert.ok(!("country" in sent[0]));
+  }
+  sent.length = 0;
+  const limited = new WebTools({ fetch: respond(() => new Response("{}", { status: 429 })), urls: new Set(), signal: new AbortController().signal });
+  assert.match((await limited.run("web_search", { query: "a", kind: "news" })).error, /上限/);
+  assert.equal(sent.length, 1);
+});
+
+test("日付の古さを判断し、ページのメニューを除く", () => {
+  assert.equal(isStale("12月31日まで", now), false);
+  assert.equal(isStale("1月1日(金)", now), false); // 年をまたいでも近い日とみなす
+  assert.equal(isStale("2025年12月25日", now), true);
+  assert.equal(isStale("2026-05-25", now), true);
+  assert.equal(isStale("気温 25℃", now), false);
+  assert.equal(cleanPage("* [天気](/a)\n\n![絵](/i.png)\n本文は[こちら](https://x)です\n[長い見出しのニュース記事へのリンク](/n)"), "本文はこちらです\n長い見出しのニュース記事へのリンク");
 });

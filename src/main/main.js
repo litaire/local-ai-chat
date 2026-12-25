@@ -7,12 +7,14 @@ import { CATALOG, recommendModel } from "./catalog.js";
 import { decodeText } from "./decode.js";
 import { Engine } from "./engine.js";
 import { FileTools, rejectRoot } from "./files.js";
+import { chooseGpu } from "./gpu.js";
 import { runProjectTool } from "./project.js";
 import { Store } from "./store.js";
 import { WebTools, hasLocalData, knownUrls } from "./web.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024;
+const MIN_CONTEXT = 16384;
 const TOO_LARGE = "2MBを超えるファイルは添付できません";
 
 if (process.env.LOCALCHAT_DATA_DIR) app.setPath("userData", process.env.LOCALCHAT_DATA_DIR);
@@ -21,11 +23,14 @@ if (!app.requestSingleInstanceLock()) app.quit();
 let window = null;
 const store = new Store(app.getPath("userData"));
 const engine = new Engine();
+const downloader = new Engine(); // モデルの切り替えで engine を再起動しても、ダウンロードは続ける
 const notify = (event) => window?.webContents.send("engine-event", event);
 
 /* ---------- AIによるファイル操作、参考ファイルの参照、Web検索 ---------- */
 // { id, root, web, projectFiles, denied, controller }。root と web は、使わないとき null。回答の生成中だけ存在し、その間だけ操作を受け付ける
 let activeRun = null;
+let generating = false;
+let gpuReady = null; // 使うGPUを決める処理。起動時に1回だけ行う
 let confirming = null; // { requestId, resolve } 確認画面の回答待ち
 
 function askUser(request) {
@@ -81,6 +86,28 @@ async function handleToolCall({ id, toolId, name, params, readLimit }) {
   await engine.call("toolResult", { toolId, result });
 }
 
+let selecting = Promise.resolve();
+/** 先読みと回答が同時にエンジンを再起動しないよう、1つずつ行う。 */
+function whenSelected(task) {
+  const run = selecting.then(task);
+  selecting = run.catch(() => {});
+  return run;
+}
+
+/** 使うモデルと設定を決める。前と違うものを読み込むときは、先にエンジンを再起動する。whenSelected の中で呼ぶ。 */
+async function selectModel(settings) {
+  await gpuReady;
+  if (!settings.modelFile) throw new Error("モデルが選択されていません");
+  const modelPath = store.modelPath(settings.modelFile);
+  await fs.access(modelPath).catch(() => { throw new Error("モデルファイルが見つかりません。モデル画面で選び直してください。"); });
+  // 途中でWeb検索やファイルを使い始めても読み込み直さずに済むよう、常に余裕のある長さにする
+  const options = { modelPath, contextSize: Math.max(settings.contextSize, MIN_CONTEXT), gpu: settings.gpu };
+  const key = JSON.stringify(options);
+  if (engine.modelKey && engine.modelKey !== key) await engine.restart();
+  engine.modelKey = key;
+  return options;
+}
+
 function decryptKey(settings) {
   if (!settings.searchKey) return null;
   try {
@@ -95,6 +122,7 @@ const visible = ({ searchKey, ...settings }) => ({ ...settings, hasSearchKey: Bo
 
 engine.on("event", (event) => (event.type === "tool-call" ? handleToolCall(event).catch(() => {}) : notify(event)));
 engine.on("stopped", endRun);
+downloader.on("event", notify);
 
 function openExternal(url) {
   if (/^https?:\/\//i.test(url)) shell.openExternal(url);
@@ -128,12 +156,38 @@ async function readAttachment(name, buffer) {
   return text == null ? { name, error: "テキスト形式のファイルだけ添付できます" } : { name, text };
 }
 
+async function generate({ id, messages, projectId }) {
+  const settings = await store.getSettings();
+  const { modelPath, contextSize } = await whenSelected(() => selectModel(settings));
+  const root = settings.workFolder;
+  if (root) await fs.access(root).catch(() => { throw new Error("作業フォルダが見つかりません。選び直すか、解除してください。"); });
+  const project = projectId ? await store.getProject(projectId) : null;
+  const projectFiles = project?.files ?? [];
+  const web = settings.webSearch
+    ? {
+      urls: knownUrls([...messages, { role: "user", content: project?.instructions ?? "" }]),
+      apiKey: decryptKey(settings), askBeforeSearch: hasLocalData(messages, root || projectFiles.length),
+    }
+    : null;
+  if (root || web || projectFiles.length) activeRun = { id, root, web, projectFiles, denied: 0, controller: new AbortController() };
+  try {
+    const folder = root ? { name: path.basename(root), files: await new FileTools({ root }).overview() } : null;
+    return await engine.call("generate", {
+      id, messages, settings: { ...visible(settings), contextSize }, modelPath, folder, project,
+      web: web && { today: new Date().toLocaleDateString("ja-JP", { year: "numeric", month: "long", day: "numeric", weekday: "long" }) },
+    });
+  } finally {
+    endRun();
+  }
+}
+
 const api = {
   getState: async () => ({
     settings: visible(await store.getSettings()), chats: await store.listChats(), projects: await store.listProjects(),
     models: await store.listModels(), catalog: CATALOG, version: app.getVersion(),
   }),
   getHardware: async () => {
+    await gpuReady;
     const info = await engine.call("hardware", { gpu: (await store.getSettings()).gpu });
     return { ...info, recommended: recommendModel(info) };
   },
@@ -166,31 +220,20 @@ const api = {
   },
   removeProjectFile: ({ id, name }) => store.removeProjectFile(id, name),
   listModels: () => store.listModels(),
-  generate: async ({ id, messages, projectId }) => {
+  /** 入力が始まった時点でモデルを読み込んでおき、送信後の待ち時間を減らす。 */
+  prepare: () => whenSelected(async () => {
     const settings = await store.getSettings();
-    if (!settings.modelFile) throw new Error("モデルが選択されていません");
-    const modelPath = store.modelPath(settings.modelFile);
-    await fs.access(modelPath).catch(() => { throw new Error("モデルファイルが見つかりません。モデル画面で選び直してください。"); });
-    const root = settings.workFolder;
-    if (root) await fs.access(root).catch(() => { throw new Error("作業フォルダが見つかりません。選び直すか、解除してください。"); });
-    const project = projectId ? await store.getProject(projectId) : null;
-    const projectFiles = project?.files ?? [];
-    const web = settings.webSearch
-      ? {
-        urls: knownUrls([...messages, { role: "user", content: project?.instructions ?? "" }]),
-        apiKey: decryptKey(settings), askBeforeSearch: hasLocalData(messages, root || projectFiles.length),
-      }
-      : null;
-    if (activeRun) throw new Error("別の回答を生成中です");
-    if (root || web || projectFiles.length) activeRun = { id, root, web, projectFiles, denied: 0, controller: new AbortController() };
+    if (!settings.modelFile || generating) return;
+    const options = await selectModel(settings);
+    if (!generating) engine.call("prepare", options).catch(() => {}); // 失敗は、送信したときに改めて表示する
+  }),
+  generate: async (request) => {
+    if (generating) throw new Error("別の回答を生成中です");
+    generating = true;
     try {
-      const folder = root ? { name: path.basename(root), files: await new FileTools({ root }).overview() } : null;
-      return await engine.call("generate", {
-        id, messages, settings: visible(settings), modelPath, folder, project,
-        web: web && { today: new Date().toLocaleDateString("ja-JP", { year: "numeric", month: "long", day: "numeric", weekday: "long" }) },
-      });
+      return await generate(request);
     } finally {
-      endRun();
+      generating = false;
     }
   },
   stop: (id) => {
@@ -215,13 +258,14 @@ const api = {
   downloadModel: async (id) => {
     const item = CATALOG.find((m) => m.id === id);
     if (!item) throw new Error("不明なモデルです");
-    const result = await engine.call("download", { id, uri: item.uri, dirPath: store.modelsDir });
+    const result = await downloader.call("download", { id, uri: item.uri, dirPath: store.modelsDir });
     return result.cancelled ? result : { file: path.basename(result.file) };
   },
-  cancelDownload: (id) => engine.call("cancelDownload", { id }),
+  cancelDownload: (id) => downloader.call("cancelDownload", { id }),
   deleteModel: async (file) => {
     const target = store.modelPath(file);
-    await engine.call("unload");
+    if (generating) throw new Error("回答の生成中は操作できません");
+    await engine.restart();
     const split = file.match(/^(.*)-00001-(of-\d{5}\.gguf)$/i);
     const names = split
       ? (await fs.readdir(store.modelsDir)).filter((n) => n.startsWith(`${split[1]}-`) && n.endsWith(split[2]))
@@ -269,7 +313,10 @@ app.on("second-instance", () => {
   window?.focus();
 });
 app.on("window-all-closed", () => app.quit());
-app.on("before-quit", () => engine.dispose());
+app.on("before-quit", () => {
+  engine.dispose();
+  downloader.dispose();
+});
 
 // 推論エンジンはVisual C++ランタイムを使う。未導入なら公式の配布ページを案内する。
 async function checkVcRuntime() {
@@ -293,4 +340,5 @@ app.whenReady().then(async () => {
   nativeTheme.themeSource = (await store.getSettings()).theme;
   createWindow();
   await checkVcRuntime();
+  gpuReady = chooseGpu(engine, () => new Engine()).catch(() => {});
 });
