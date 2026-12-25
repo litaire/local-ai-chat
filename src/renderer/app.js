@@ -495,6 +495,7 @@ function describeTool({ name, params = {}, result }) {
     create_file: `作成: ${target}`, create_folder: `フォルダを作成: ${target}`, edit_file: `編集: ${target}`,
     move_file: `移動: ${params.from} → ${params.to}`, delete_file: `ごみ箱へ移動: ${target}`,
     project_search: `参考ファイルを検索: ${params.query}`, project_read: `参考ファイルを読む: ${params.name}`,
+    memory_save: `覚えた: ${result?.saved ?? params.text}`, memory_delete: `忘れた: ${result?.deleted ?? params.number}`,
     web_search: `Web検索: ${params.query}`, web_read: `ページを読む: ${params.url}`,
   }[name] ?? name;
   return result?.error ? `${label}（未実行: ${result.error}）` : label;
@@ -775,6 +776,53 @@ async function saveSettings() {
   }
 }
 
+/* ---------- 覚えたこと ---------- */
+async function openMemory() {
+  $("use-memory").checked = settings.memory;
+  $("memory-input").value = "";
+  await changeMemory();
+  $("memory-dialog").showModal();
+}
+
+/** 変更してから一覧を描き直す。失敗したら理由を出し、false を返す。 */
+async function changeMemory(change) {
+  $("memory-error").textContent = "";
+  try {
+    await change?.();
+    renderMemories(await api.listMemories());
+    return true;
+  } catch (error) {
+    $("memory-error").textContent = error.message;
+    return false;
+  }
+}
+
+function renderMemories(items) {
+  $("clear-memory").hidden = !items.length;
+  $("memory-list").replaceChildren(...(items.length ? items.map(memoryNode) : [el("p", { textContent: "まだ何も覚えていません。" })]));
+}
+
+function memoryNode({ id, text }) {
+  const node = el("div", { className: "model" });
+  const edit = () => {
+    const input = el("input", { value: text, maxLength: 300, ariaLabel: "覚えた内容" });
+    const save = () => changeMemory(() => api.updateMemory({ id, text: input.value }));
+    input.onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) save(); };
+    node.replaceChildren(input, el("button", { textContent: "保存", onclick: save }), el("button", { textContent: "取消", onclick: () => changeMemory() }));
+    input.focus();
+  };
+  node.append(el("div", { className: "info", textContent: text }),
+    el("button", { textContent: "直す", onclick: edit }),
+    el("button", { textContent: "消す", onclick: () => changeMemory(() => api.deleteMemory(id)) }));
+  return node;
+}
+
+async function addMemory(event) {
+  event.preventDefault();
+  const text = $("memory-input").value.trim();
+  if (text && await changeMemory(() => api.addMemory(text))) $("memory-input").value = "";
+}
+
 /* ---------- アプリの更新 ---------- */
 // state: idle、checking、downloading、ready、applying
 const update = { state: "idle", latest: null, message: "" };
@@ -859,6 +907,10 @@ function bindEvents() {
   $("search").oninput = renderChats;
   $("open-models").onclick = openModels;
   $("open-settings").onclick = openSettings;
+  $("open-memory").onclick = openMemory;
+  $("memory-form").onsubmit = addMemory;
+  $("use-memory").onchange = async (e) => { settings = await api.saveSettings({ memory: e.target.checked }); };
+  $("clear-memory").onclick = async () => { if (await ask("覚えたことをすべて消しますか？元に戻せません。")) changeMemory(() => api.clearMemories()); };
   $("save-settings").onclick = saveSettings;
   $("open-update").onclick = openUpdate;
   $("update-notice").onclick = openUpdate;

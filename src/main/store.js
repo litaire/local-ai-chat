@@ -1,5 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { checkMemorySize, cleanMemory } from "./memory.js";
 
 const MAX_PROJECT_FILES = 50;
 const ID_PATTERN = /^[a-zA-Z0-9-]{1,64}$/;
@@ -13,6 +15,7 @@ export const DEFAULT_SETTINGS = {
   contextSize: 16384,
   gpu: "auto",
   thinking: false,
+  memory: true,
   webSearch: false,
   webExplained: false,
   searchKey: null, // 暗号化したAPIキー
@@ -35,6 +38,7 @@ export class Store {
     this.imagesDir = path.join(root, "images");
     this.settingsFile = path.join(root, "settings.json");
     this.foldersFile = path.join(root, "folders.json");
+    this.memoryFile = path.join(root, "memory.json");
   }
 
   async init() {
@@ -234,6 +238,48 @@ export class Store {
   deleteProject(id) {
     const file = this.#projectPath(id);
     return this.#enqueue(() => fs.rm(file, { force: true }));
+  }
+
+  /** すべての会話で使う、好みや決まりごと。[{ id, text }] */
+  async listMemories() {
+    return fs.readFile(this.memoryFile, "utf8").then(JSON.parse).catch(() => []);
+  }
+
+  /** change は今の一覧を受け取り、新しい一覧を返す。 */
+  #changeMemories(change) {
+    return this.#enqueue(async () => {
+      const items = change(await this.listMemories());
+      await writeAtomic(this.memoryFile, JSON.stringify(items, null, 2));
+    });
+  }
+
+  /** 同じ内容がすでにあれば、増やさない。 */
+  async addMemory(value) {
+    const item = { id: randomUUID(), text: cleanMemory(value) };
+    await this.#changeMemories((items) => {
+      if (items.some(({ text }) => text === item.text)) return items;
+      const next = [...items, item];
+      checkMemorySize(next);
+      return next;
+    });
+    return item;
+  }
+
+  async updateMemory({ id, text: value }) {
+    const text = cleanMemory(value);
+    await this.#changeMemories((items) => {
+      const next = items.map((item) => (item.id === id ? { ...item, text } : item));
+      checkMemorySize(next);
+      return next;
+    });
+  }
+
+  deleteMemory(id) {
+    return this.#changeMemories((items) => items.filter((item) => item.id !== id));
+  }
+
+  clearMemories() {
+    return this.#changeMemories(() => []);
   }
 
   modelPath(file) {

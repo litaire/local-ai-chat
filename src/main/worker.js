@@ -4,7 +4,8 @@ import { getLlama, createModelDownloader, resolveChatWrapper, InsufficientMemory
 import { Gemma4ToolChatWrapper, cleanQuery } from "./gemma4.js";
 import { attachedFiles, toPrompt } from "./history.js";
 import { projectFilesPrompt, projectInstructions } from "./project.js";
-import { FILE_TOOLS, PROJECT_TOOLS, WEB_TOOLS, filePrompt, webPrompt } from "./tool-defs.js";
+import { MEMORY_EDIT_PROMPT, MEMORY_OFF_PROMPT, memoryPrompt } from "./memory.js";
+import { FILE_TOOLS, MEMORY_TOOLS, PROJECT_TOOLS, WEB_TOOLS, filePrompt, webPrompt } from "./tool-defs.js";
 
 const port = process.parentPort;
 const send = (message) => port.postMessage(message);
@@ -116,7 +117,7 @@ function buildFunctions(defs, id, signal, readLimit, onTool) {
   return Object.fromEntries(Object.entries(defs).map(([name, def]) => [name, { ...def, handler: (params) => request(name, cleanQuery(params)) }]));
 }
 
-async function generate({ id, messages, settings, modelPath, folder, project, web }) {
+async function generate({ id, messages, settings, modelPath, folder, project, web, memory }) {
   if (generating) throw new Error("別の回答を生成中です");
   const controller = new AbortController();
   generating = { id, controller };
@@ -136,15 +137,18 @@ async function generate({ id, messages, settings, modelPath, folder, project, we
     // 参考ファイルは、収まるなら全文を渡し、長ければツールで必要な部分だけを読ませる
     const fullFiles = projectFiles.length ? projectFilesPrompt(projectFiles, { full: true }) : "";
     const projectTools = namesOnly || fullFiles.length > context.contextSize * 8 || countTokens(fullFiles) + promptTokens > context.contextSize * 0.5;
-    const useTools = Boolean(folder || web || (projectFiles.length && projectTools));
+    const useTools = Boolean(folder || web || memory?.canEdit || (projectFiles.length && projectTools));
     // 考える過程がないと、モデルがツールを呼び出さずに済ませてしまうことが多い
     const thinking = settings.thinking || useTools;
     const system = [
       settings.systemPrompt,
+      memory?.texts.length && memoryPrompt(memory.texts),
       project && projectInstructions(project),
       projectFiles.length && (projectTools ? projectFilesPrompt(projectFiles, { full: false }) : fullFiles),
       folder && filePrompt(folder.name, folder.files),
       web && webPrompt(web.today),
+      memory?.canEdit && MEMORY_EDIT_PROMPT,
+      memory?.off && MEMORY_OFF_PROMPT,
     ].filter(Boolean).join("\n\n");
     const { history } = toPrompt(messages, system, { namesOnly });
     if (promptTokens + countTokens(system) > context.contextSize * 0.75) {
@@ -179,7 +183,7 @@ async function generate({ id, messages, settings, modelPath, folder, project, we
       stopOnAbortSignal: true,
       temperature: settings.temperature,
       ...(useTools && {
-        functions: buildFunctions({ ...(folder && FILE_TOOLS), ...(projectFiles.length && projectTools && PROJECT_TOOLS), ...(web && WEB_TOOLS) }, id, controller.signal, Math.floor(context.contextSize * 0.25), onTool),
+        functions: buildFunctions({ ...(folder && FILE_TOOLS), ...(projectFiles.length && projectTools && PROJECT_TOOLS), ...(web && WEB_TOOLS), ...(memory?.canEdit && MEMORY_TOOLS) }, id, controller.signal, Math.floor(context.contextSize * 0.25), onTool),
         documentFunctionParams: true,
         maxParallelFunctionCalls: 1,
       }),

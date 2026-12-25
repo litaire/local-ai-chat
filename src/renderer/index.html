@@ -19,6 +19,7 @@
   <button id="update-notice" hidden></button>
   <div class="side-foot">
     <button id="open-models">モデル</button>
+    <button id="open-memory">覚えたこと</button>
     <button id="open-settings">設定</button>
   </div>
 </aside>
@@ -68,6 +69,15 @@
   <label>テーマ<select id="set-theme"><option value="system">PCの設定に合わせる</option><option value="light">ライト</option><option value="dark">ダーク</option></select></label>
   <p id="version" class="note"></p>
   <div class="row end"><button id="open-update">アプリの更新</button><button id="save-settings" class="primary">保存</button></div>
+</dialog>
+<dialog id="memory-dialog">
+  <div class="dialog-head"><h2>覚えたこと</h2><button data-close aria-label="閉じる">✕</button></div>
+  <p class="note">好みや決まりごとを、すべてのチャットで使います。チャットで「〜と覚えておいて」「〜は忘れて」と頼むこともできます。内容はこのPCに保存されます。Web検索を使うと、検索語に含まれることがあります。</p>
+  <label class="switch"><input type="checkbox" id="use-memory"> 覚えたことを使う</label>
+  <div id="memory-list"></div>
+  <form id="memory-form" class="row"><input id="memory-input" maxlength="300" placeholder="例: 回答は箇条書きで、短くまとめる" aria-label="覚えてほしいこと"><button class="primary">追加</button></form>
+  <p id="memory-error" class="error" role="alert"></p>
+  <div class="row end"><button id="clear-memory">すべて消す</button></div>
 </dialog>
 <dialog id="update-dialog">
   <div class="dialog-head"><h2>アプリの更新</h2><button data-close aria-label="閉じる">✕</button></div>

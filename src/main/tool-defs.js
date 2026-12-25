@@ -1,4 +1,6 @@
 const text = (description) => ({ type: "string", description });
+/** Gemma 4は、文字列を閉じずに書き続けることがあるため、短い言葉には長さの上限を付ける。 */
+const shortText = (description, maxLength) => ({ ...text(description), maxLength });
 const params = (properties) => ({ type: "object", properties });
 
 /** モデルに渡すファイル操作の説明。実際の処理は files.js が行う。 */
@@ -16,7 +18,7 @@ export const FILE_TOOLS = {
 /** モデルに渡すWeb検索の説明。実際の処理は web.js が行う。 */
 export const WEB_TOOLS = {
   web_search: { description: "インターネットで検索する", params: params({
-    query: text("検索する言葉。2〜4個の短い単語。例: 名古屋市 天気 1時間ごと"),
+    query: shortText("検索する言葉。2〜4個の短い単語。例: 名古屋市 天気 1時間ごと", 100),
     kind: { type: "string", enum: ["general", "news", "now"], description: "news=最近の出来事やニュース、now=天気・株価・運行状況など刻々と変わる情報、general=それ以外" },
   }) },
   web_read: { description: "検索結果のページを開いて本文を読む", params: params({ url: text("検索結果にあるURL、またはユーザーが書いたURL"), part: { type: "integer", description: "長いページの何番目の部分か。最初は1" } }) },
@@ -24,8 +26,14 @@ export const WEB_TOOLS = {
 
 /** 全文を渡せない長さの参考ファイルを調べるための説明。実際の処理は project.js が行う。 */
 export const PROJECT_TOOLS = {
-  project_search: { description: "参考ファイルと添付ファイルの中から言葉を検索する", params: params({ query: text("検索する言葉。短い単語。複数なら空白で区切る") }) },
+  project_search: { description: "参考ファイルと添付ファイルの中から言葉を検索する", params: params({ query: shortText("検索する言葉。短い単語。複数なら空白で区切る", 100) }) },
   project_read: { description: "参考ファイルや添付ファイルを読む", params: params({ name: text("ファイルの名前"), part: { type: "integer", description: "長いファイルの何番目の部分か。最初は1" } }) },
+};
+
+/** 好みや決まりごとを覚える操作の説明。実際の処理は memory.js が行う。 */
+export const MEMORY_TOOLS = {
+  memory_save: { description: "ユーザーの好みや決まりごとを、すべての会話で使えるように覚える", params: params({ text: shortText("覚える内容。短い1文。例: 回答は箇条書きを好む", 150) }) },
+  memory_delete: { description: "覚えた内容を1件忘れる", params: params({ number: { type: "integer", description: "覚えた内容の一覧の番号" } }) },
 };
 
 export const webPrompt = (today) => `あなたはインターネットを検索できます。今日は${today}です。

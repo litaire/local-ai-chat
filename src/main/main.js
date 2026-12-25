@@ -14,6 +14,7 @@ import { FileTools, MAX_DOCUMENT_BYTES, rejectRoot } from "./files.js";
 import { chooseGpu } from "./gpu.js";
 import { attachedFiles } from "./history.js";
 import { ImageMaker } from "./image.js";
+import { mentionsMemory, runMemoryTool } from "./memory.js";
 import { runProjectTool } from "./project.js";
 import { Store } from "./store.js";
 import { Updater, isNewer } from "./update.js";
@@ -91,6 +92,8 @@ async function handleToolCall({ id, toolId, name, params, readLimit }) {
           urls: run.web.urls, apiKey: run.web.apiKey, confirm: run.web.askBeforeSearch ? confirm : null,
         })).run(name, params, readLimit)
         : { error: "Web検索は無効です" };
+    } else if (name.startsWith("memory_")) {
+      result = run.canEditMemory ? await runMemoryTool(store, run.memories, name, params) : { error: "覚える機能は使えません" };
     } else if (name.startsWith("project_")) {
       result = runProjectTool(run.projectFiles, name, params, readLimit);
     } else {
@@ -239,11 +242,15 @@ async function generate({ id, messages, chatId, projectId }) {
       apiKey: decryptKey(settings), askBeforeSearch: hasLocalData(messages, root || projectFiles.length),
     }
     : null;
-  if (root || web || projectFiles.length) activeRun = { id, root, web, projectFiles, denied: 0, controller: new AbortController() };
+  const memories = settings.memory ? await store.listMemories() : [];
+  const memoryAsked = mentionsMemory(messages);
+  const canEditMemory = settings.memory && memoryAsked;
+  if (root || web || projectFiles.length || canEditMemory) activeRun = { id, root, web, projectFiles, memories, canEditMemory, denied: 0, controller: new AbortController() };
   try {
     const folder = root ? { name: path.basename(root), files: await new FileTools({ root }).overview() } : null;
     return await engine.call("generate", {
       id, messages, settings: { ...visible(settings), contextSize }, modelPath, folder, project,
+      memory: { texts: memories.map((m) => m.text), canEdit: canEditMemory, off: memoryAsked && !settings.memory },
       web: web && { today: new Date().toLocaleDateString("ja-JP", { year: "numeric", month: "long", day: "numeric", weekday: "long" }) },
     });
   } finally {
@@ -327,6 +334,11 @@ const api = {
     return { failed: picked.filter((f) => f.error) };
   },
   removeProjectFile: ({ id, name }) => store.removeProjectFile(id, name),
+  listMemories: () => store.listMemories(),
+  addMemory: async (text) => { await store.addMemory(text); },
+  updateMemory: (item) => store.updateMemory(item),
+  deleteMemory: (id) => store.deleteMemory(id),
+  clearMemories: () => store.clearMemories(),
   listModels: () => store.listModels(),
   /** 入力が始まった時点でモデルを読み込んでおき、送信後の待ち時間を減らす。 */
   prepare: () => whenSelected(async () => {
