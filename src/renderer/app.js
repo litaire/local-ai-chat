@@ -7,7 +7,7 @@ const TEXT_PLACEHOLDER = $("input").placeholder;
 
 let settings, chats, projects, models, catalog;
 let hardware = null;
-let imageModel = null;       // { name, license, size, installed } 画像を作るモデル
+let imageModels = [];         // 画像を作るモデル。{ id, name, size, remaining, installed, … }
 let chat = null;             // 表示中のチャット
 let projectId = null;        // 表示中のチャット、またはプロジェクト画面のプロジェクト
 let draftId = null;          // まだ送信していない新しいチャットのID。先にフォルダを設定できるよう決めておく
@@ -34,7 +34,10 @@ function ask(text, initial = null, options = null) {
     input.value = initial ?? "";
     $("prompt-cancel").onclick = () => dialog.close("cancel");
     dialog.returnValue = "cancel";
-    dialog.onclose = () => resolve(dialog.returnValue === "ok" ? (initial === null ? true : input.value.trim()) : null);
+    dialog.onclose = () => {
+      if (dialog.open) return; // 前の問いを閉じた知らせが、次の問いを開いた後に届いた
+      resolve(dialog.returnValue === "ok" ? (initial === null ? true : input.value.trim()) : null);
+    };
     dialog.showModal();
   });
 }
@@ -277,7 +280,7 @@ function updateAssistant(node, message, index) {
 /** 作った画像を出す。作成中は進み具合を出す。 */
 function updateImage(node, body, message, live, index) {
   if (live) {
-    body.textContent = message.step ? `画像を作っています… ${message.step}/${message.steps}` : "画像を作る準備をしています…";
+    body.textContent = message.step ? `画像を作っています… ${message.step}/${message.steps}` : message.translating ? "指示を英語に直して、画像を作る準備をしています…" : "画像を作る準備をしています…";
     return;
   }
   const { image } = message;
@@ -289,6 +292,7 @@ function updateImage(node, body, message, live, index) {
     picture.style.width = `min(100%, ${70 * image.width / image.height}vh)`;
     api.getImage(image.file).then((src) => { picture.src = src; }, () => picture.replaceWith(el("p", { className: "error", textContent: "画像のファイルが見つかりません" })));
     body.append(picture);
+    if (image.english) body.append(el("p", { className: "note", textContent: `英語にした指示: ${image.english}` }));
   }
   node.querySelectorAll(".error, .actions").forEach((n) => n.remove());
   if (message.error) node.append(el("p", { className: "error", textContent: message.error }));
@@ -346,7 +350,7 @@ async function submit() {
   await respond();
 }
 
-const canRespond = ({ imageSize }) => (imageSize ? imageModel.installed : Boolean(settings.modelFile));
+const canRespond = ({ imageSize }) => (imageSize ? Boolean(currentImageModel()) : Boolean(settings.modelFile));
 
 /** 最後のユーザーのメッセージに、文章または画像で答える。 */
 async function respond() {
@@ -354,7 +358,7 @@ async function respond() {
   const request = target.messages.findLast((m) => m.role === "user");
   const project = findProject(target.projectId);
   const message = request.imageSize
-    ? { role: "assistant", content: "", imageSize: request.imageSize, model: imageModel.name }
+    ? { role: "assistant", content: "", imageSize: request.imageSize, model: currentImageModel().name }
     : { role: "assistant", content: "", thought: "", model: modelLabel(settings.modelFile), ...(project?.files.length && { usedFiles: true }) };
   const history = structuredClone(target.messages);
   target.messages.push(message);
@@ -374,6 +378,7 @@ async function respond() {
   }
   message.createdAt = Date.now(); // 返信の時刻は、答え終わった時刻とする
   if (!message.thought) delete message.thought;
+  delete message.translating;
   delete message.step;
   delete message.steps;
   running = null;
@@ -399,7 +404,7 @@ async function generate(id, messages, message, folderOf) {
 
 async function makeImage(id, { content, imageSize }, message) {
   prepared = null; // 画像を作る間に、会話用のモデルは降ろされる
-  const { stopped, ...image } = await api.makeImage({ id, prompt: content, size: imageSize });
+  const { stopped, ...image } = await api.makeImage({ id, modelId: currentImageModel().id, prompt: content, size: imageSize });
   if (stopped) message.stopped = true;
   else message.image = image;
 }
@@ -472,6 +477,9 @@ api.onEngineEvent((event) => {
     setStatus("");
   } else if (event.id !== running?.id) {
     return;
+  } else if (event.type === "image-translate") {
+    running.message.translating = true;
+    queueRender();
   } else if (event.type === "image-step") {
     Object.assign(running.message, { step: event.step, steps: event.steps });
     queueRender();
@@ -638,53 +646,88 @@ function renderCatalog() {
   for (const event of downloading.values()) updateProgress(event);
 }
 
-function renderImageModel(error = "") {
-  const { name, license, size, installed } = imageModel;
-  const active = downloading.has("image");
+/** 画像を作るときに使うモデル。選んだものがなければ、ダウンロード済みの先頭を使う。 */
+function currentImageModel() {
+  const installed = imageModels.filter((m) => m.installed);
+  return installed.find((m) => m.id === settings.imageModel) ?? installed[0] ?? null;
+}
+
+function renderImageModels() {
+  $("image-models").replaceChildren(...imageModels.map(imageModelNode));
+  for (const event of downloading.values()) updateProgress(event);
+  $("image-model-select").replaceChildren(...imageModels.filter((m) => m.installed).map((m) => el("option", { value: m.id, textContent: m.name })));
+  $("image-model-select").value = currentImageModel()?.id ?? "";
+  toggleImageControls();
+}
+
+function imageModelNode(model) {
+  const { id, name, description, license, licenseUrl, size, remaining, installed, error } = model;
+  const active = downloading.has(id);
+  const partial = !installed && remaining < size;
   const info = el("div", { className: "info" }, el("b", { textContent: name }),
-    el("small", { textContent: `約${formatGB(size)}・${license}` }),
-    el("small", { textContent: "文章から画像を作ります。日本語の指示がそのまま使え、画像の中に日本語の文字も書けます。VRAM 8GB以上がおすすめです" }));
-  if (active) info.append(el("progress", { id: "progress-image", max: 1 }), el("small", { id: "progress-text-image", textContent: "準備中…" }));
+    el("small", {}, `約${formatGB(size)}${partial ? `（あと約${formatGB(remaining)}）` : ""}・`, el("a", { href: licenseUrl, target: "_blank", textContent: license })),
+    el("small", { textContent: description }));
+  if (active) info.append(el("progress", { id: `progress-${id}`, max: 1 }), el("small", { id: `progress-text-${id}`, textContent: "準備中…" }));
   if (error) info.append(el("small", { className: "error", textContent: error }));
-  $("image-model").replaceChildren(el("div", { className: "model" }, info, active
+  const node = el("div", { className: "model" }, info, active
     ? el("button", { textContent: "中断", onclick: () => api.cancelImageDownload() })
-    : installed ? el("button", { textContent: "削除", onclick: removeImageModel })
-      : el("button", { id: "download-image-model", textContent: "ダウンロード", onclick: downloadImageModel })));
-  if (active) updateProgress(downloading.get("image"));
+    : installed ? el("button", { textContent: "削除", onclick: () => removeImageModel(model) })
+      : el("button", { textContent: "ダウンロード", onclick: () => downloadImageModel(model) }));
+  node.dataset.id = id;
+  return node;
 }
 
-async function downloadImageModel() {
-  downloading.set("image", { id: "image" });
-  renderImageModel();
+/** change を行ってから一覧を取り直す。失敗したら、そのモデルの欄に理由を出す。 */
+async function changeImageModel(id, change) {
   let failure = "";
   try {
-    await api.downloadImageModel();
-  } catch (error) {
-    failure = `ダウンロードできませんでした: ${error.message}`;
-  }
-  downloading.delete("image");
-  imageModel = await api.getImageModel();
-  renderImageModel(failure);
-}
-
-async function removeImageModel() {
-  if (!await ask(`「${imageModel.name}」を削除しますか？ 作った画像は残ります。`)) return;
-  let failure = "";
-  try {
-    await api.deleteImageModel();
+    await change();
   } catch (error) {
     failure = error.message;
   }
-  imageModel = await api.getImageModel();
-  renderImageModel(failure);
+  downloading.delete(id);
+  imageModels = await api.listImageModels();
+  if (failure) findImageModel(id).error = failure;
+  renderImageModels();
+}
+
+const findImageModel = (id) => imageModels.find((m) => m.id === id);
+
+async function downloadImageModel({ id, terms }) {
+  if (terms && !await ask(terms)) return;
+  if (imageModels.some((m) => downloading.has(m.id))) {
+    findImageModel(id).error = "ほかの画像モデルをダウンロード中です。終わってから試してください";
+    return renderImageModels();
+  }
+  downloading.set(id, { id });
+  renderImageModels();
+  await changeImageModel(id, async () => {
+    const { cancelled } = await api.downloadImageModel(id);
+    if (!cancelled) await selectImageModel(id); // 受け取ったばかりのモデルを、すぐ使えるようにする
+  });
+}
+
+async function removeImageModel({ id, name }) {
+  if (await ask(`「${name}」を削除しますか？ 作った画像は残ります。`)) await changeImageModel(id, () => api.deleteImageModel(id));
+}
+
+async function selectImageModel(id) {
+  settings = await api.saveSettings({ imageModel: id });
+}
+
+function toggleImageControls() {
+  const on = $("image-mode").checked;
+  $("image-size").hidden = !on;
+  $("image-model-select").hidden = !on || !currentImageModel();
+  $("model-select").hidden = on && Boolean(currentImageModel());
 }
 
 function toggleImageMode() {
   const on = $("image-mode").checked;
-  $("image-size").hidden = !on;
+  toggleImageControls();
   $("attach").disabled = on;
   $("input").placeholder = on ? "作りたい画像を説明（例: 夕焼けの海辺を歩く柴犬、写真風）" : TEXT_PLACEHOLDER;
-  if (on && !imageModel.installed) openModels();
+  if (on && !currentImageModel()) openModels();
 }
 
 function updateProgress({ id, totalSize, downloadedSize }) {
@@ -727,7 +770,7 @@ async function removeModel(model) {
 
 async function openModels() {
   renderCatalog();
-  renderImageModel();
+  renderImageModels();
   renderInstalled();
   if (!$("models-dialog").open) $("models-dialog").showModal();
   try {
@@ -934,6 +977,7 @@ function bindEvents() {
   $("thinking").onchange = async (e) => { settings = await api.saveSettings({ thinking: e.target.checked }); };
   $("web").onchange = toggleWeb;
   $("image-mode").onchange = toggleImageMode;
+  $("image-model-select").onchange = (e) => selectImageModel(e.target.value);
   $("messages").addEventListener("click", guardLink);
   $("messages").addEventListener("auxclick", guardLink);
   $("send").onclick = () => (running ? api.stop(running.id) : submit());
@@ -977,13 +1021,14 @@ function bindEvents() {
 
 async function start() {
   const state = await api.getState();
-  imageModel = await api.getImageModel();
+  imageModels = await api.listImageModels();
   ({ settings, chats, projects, models, catalog } = state);
   $("version").textContent = `バージョン ${state.version}`;
   $("thinking").checked = settings.thinking;
   $("web").checked = settings.webSearch;
   bindEvents();
   await refreshModels();
+  renderImageModels();
   newChat();
   if (!models.length) openModels();
   checkUpdate();

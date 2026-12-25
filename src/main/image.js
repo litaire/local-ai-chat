@@ -4,26 +4,9 @@ import { randomInt, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fetchFile } from "./fetch-file.js";
+import { IMAGE_MODELS } from "./image-models.js";
+import { rejectPrompt } from "./image-prompt.js";
 
-const hf = (repo, revision, file) => `https://huggingface.co/${repo}/resolve/${revision}/${file}`;
-
-export const IMAGE_MODEL = {
-  name: "Z-Image Turbo", license: "Apache 2.0", steps: 8,
-  files: {
-    diffusion: {
-      name: "z_image_turbo-Q4_K.gguf", size: 3864250304, sha256: "14b375ab4f226bc5378f68f37e899ef3c2242b8541e61e2bc1aff40976086fbd",
-      url: hf("leejet/Z-Image-Turbo-GGUF", "c61c0e422dc8b541b7548cf33a4ef8302b0f8085", "z_image_turbo-Q4_K.gguf"),
-    },
-    text: {
-      name: "Qwen3-4B-Q4_K_M.gguf", size: 2497281312, sha256: "f6f851777709861056efcdad3af01da38b31223a3ba26e61a4f8bf3a2195813a",
-      url: hf("unsloth/Qwen3-4B-GGUF", "22c9fc8a8c7700b76a1789366280a6a5a1ad1120", "Qwen3-4B-Q4_K_M.gguf"),
-    },
-    vae: {
-      name: "ae.safetensors", size: 335304388, sha256: "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38",
-      url: hf("Comfy-Org/z_image_turbo", "6fc90a3b1b653e935a0d175e260736de25b84df5", "split_files/vae/ae.safetensors"),
-    },
-  },
-};
 export const IMAGE_SIZES = { square: [1024, 1024], wide: [1344, 768], tall: [768, 1344] };
 const MAX_PROMPT = 4000;
 
@@ -36,32 +19,49 @@ export function parseStep(text) {
 export class ImageMaker {
   #downloading = null;
 
-  constructor({ fetch, exe, modelsDir, imagesDir, model = IMAGE_MODEL }) {
-    Object.assign(this, { fetch, exe, modelsDir, imagesDir, model });
+  constructor({ fetch, exe, modelsDir, imagesDir, models = IMAGE_MODELS }) {
+    Object.assign(this, { fetch, exe, modelsDir, imagesDir, models });
   }
 
   #path(file) { return path.join(this.modelsDir, file.name); }
 
-  get totalSize() { return Object.values(this.model.files).reduce((sum, file) => sum + file.size, 0); }
+  find(id) {
+    const model = this.models.find((m) => m.id === id);
+    if (!model) throw new Error("不明なモデルです");
+    return model;
+  }
+
+  /** 画面に出す一覧。remaining は、共用のファイルなど、すでにある分を除いてこれから受け取る大きさ。 */
+  async list() {
+    return Promise.all(this.models.map(async ({ id, name, description, license, licenseUrl, terms, files }) => {
+      const has = await Promise.all(files.map((file) => this.#has(file)));
+      return {
+        id, name, description, license, licenseUrl, terms, installed: has.every(Boolean),
+        size: files.reduce((sum, file) => sum + file.size, 0), remaining: files.reduce((sum, file, i) => sum + (has[i] ? 0 : file.size), 0),
+      };
+    }));
+  }
 
   #has(file) {
     return fs.stat(this.#path(file)).then((stat) => stat.size === file.size, () => false);
   }
 
-  async isInstalled() {
-    return (await Promise.all(Object.values(this.model.files).map((file) => this.#has(file)))).every(Boolean);
+  async isInstalled(id) {
+    return (await Promise.all(this.find(id).files.map((file) => this.#has(file)))).every(Boolean);
   }
 
-  /** 3つのファイルを順に受け取る。中止しても、次は続きから受け取る。 */
-  async download(onProgress) {
-    if (this.#downloading) throw new Error("すでにダウンロード中です");
+  /** 足りないファイルを順に受け取る。中止しても、次は続きから受け取る。onProgress には、受け取った量と全体の量を渡す。 */
+  async download(id, onProgress) {
+    const { files } = this.find(id);
+    if (this.#downloading) throw new Error("ほかの画像モデルをダウンロード中です。終わってから試してください");
     const controller = new AbortController();
     this.#downloading = controller;
+    const total = files.reduce((sum, file) => sum + file.size, 0);
     let done = 0;
     try {
-      for (const file of Object.values(this.model.files)) {
+      for (const file of files) {
         if (!await this.#has(file)) {
-          await fetchFile({ ...file, fetch: this.fetch, file: this.#path(file), signal: controller.signal, onProgress: (received) => onProgress(done + received) });
+          await fetchFile({ ...file, fetch: this.fetch, file: this.#path(file), signal: controller.signal, onProgress: (received) => onProgress(done + received, total) });
         }
         done += file.size;
       }
@@ -76,27 +76,36 @@ export class ImageMaker {
 
   cancelDownload() { this.#downloading?.abort(); }
 
-  async remove() {
+  /** ほかのダウンロード済みのモデルが使うファイルは残す。 */
+  async remove(id) {
     if (this.#downloading) throw new Error("ダウンロード中は削除できません");
-    await fs.rm(this.modelsDir, { recursive: true, force: true });
+    const { files } = this.find(id);
+    const kept = new Set();
+    for (const other of this.models) if (other.id !== id && await this.isInstalled(other.id)) other.files.forEach(({ name }) => kept.add(name));
+    for (const file of files.filter(({ name }) => !kept.has(name))) {
+      await fs.rm(this.#path(file), { force: true });
+      await fs.rm(`${this.#path(file)}.part`, { force: true });
+    }
   }
 
   /** 画像を1枚作り、保存したファイル名などを返す。device は使うGPUの番号で、null なら sd-cli が専用GPUを優先して選ぶ。 */
-  async make({ prompt, size, gpu, device, signal, onStep }) {
+  async make({ modelId, prompt, size, gpu, device, signal, onStep }) {
     const text = String(prompt ?? "").trim();
     if (!text) throw new Error("作りたい画像の説明を入力してください");
     if (text.length > MAX_PROMPT) throw new Error(`説明は${MAX_PROMPT}文字までです`);
     if (!Object.hasOwn(IMAGE_SIZES, size)) throw new Error("不正な画像の大きさです");
-    if (!await this.isInstalled()) throw new Error("画像を作るモデルがありません。「モデル」からダウンロードしてください。");
+    const { files, options, steps, filter } = this.find(modelId);
+    const refused = rejectPrompt(text, filter);
+    if (refused) throw new Error(refused);
+    if (!await this.isInstalled(modelId)) throw new Error("画像を作るモデルがありません。「モデル」からダウンロードしてください。");
     const [width, height] = IMAGE_SIZES[size];
     const seed = randomInt(2 ** 31);
     const file = `${randomUUID()}.png`;
     const output = path.join(this.imagesDir, file);
-    const { diffusion, text: encoder, vae } = this.model.files;
     await fs.mkdir(this.imagesDir, { recursive: true });
     const args = [
-      "--diffusion-model", this.#path(diffusion), "--llm", this.#path(encoder), "--vae", this.#path(vae),
-      "--prompt", text, "--cfg-scale", "1.0", "--steps", String(this.model.steps),
+      ...files.flatMap((item) => [item.flag, this.#path(item)]),
+      "--prompt", text, ...options, "--steps", String(steps),
       "-W", String(width), "-H", String(height), "--seed", String(seed),
       "--disable-image-metadata", "-o", output, ...(gpu === "cpu" ? ["--backend", "cpu"] : []),
     ];

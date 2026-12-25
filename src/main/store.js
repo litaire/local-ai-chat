@@ -16,6 +16,7 @@ export const DEFAULT_SETTINGS = {
   gpu: "auto",
   thinking: false,
   memory: true,
+  imageModel: "z-image",
   webSearch: false,
   webExplained: false,
   searchKey: null, // 暗号化したAPIキー

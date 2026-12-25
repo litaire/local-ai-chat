@@ -182,6 +182,7 @@ async function generate({ id, messages, settings, modelPath, folder, project, we
       signal: controller.signal,
       stopOnAbortSignal: true,
       temperature: settings.temperature,
+      maxTokens: settings.maxTokens,
       ...(useTools && {
         functions: buildFunctions({ ...(folder && FILE_TOOLS), ...(projectFiles.length && projectTools && PROJECT_TOOLS), ...(web && WEB_TOOLS), ...(memory?.canEdit && MEMORY_TOOLS) }, id, controller.signal, Math.floor(context.contextSize * 0.25), onTool),
         documentFunctionParams: true,

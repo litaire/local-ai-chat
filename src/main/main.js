@@ -14,6 +14,7 @@ import { FileTools, MAX_DOCUMENT_BYTES, rejectRoot } from "./files.js";
 import { chooseGpu } from "./gpu.js";
 import { attachedFiles } from "./history.js";
 import { ImageMaker } from "./image.js";
+import { TRANSLATE_PROMPT, cleanTranslation, needsEnglish, rejectPrompt } from "./image-prompt.js";
 import { mentionsMemory, runMemoryTool } from "./memory.js";
 import { runProjectTool } from "./project.js";
 import { Store } from "./store.js";
@@ -258,21 +259,58 @@ async function generate({ id, messages, chatId, projectId }) {
   }
 }
 
-async function makeImage({ id, prompt, size }) {
+/** 会話用のモデルで、画像の指示を英語に直す。 */
+async function translate(prompt, settings, signal) {
+  if (!settings.modelFile) throw new Error("このモデルは英語の指示だけに対応しています。日本語で頼むには、会話用のモデルもダウンロードしてください。英語で書けば、このまま使えます。");
+  const id = randomUUID();
+  let text = "";
+  const collect = (event) => { if (event.type === "chunk" && event.id === id && event.kind === "text") text += event.text; };
+  const stop = () => engine.call("stop", { id }).catch(() => {});
+  engine.on("event", collect);
+  signal.addEventListener("abort", stop);
+  try {
+    const { modelPath, contextSize } = await whenSelected(() => selectModel(settings));
+    signal.throwIfAborted();
+    await engine.call("generate", {
+      id, messages: [{ role: "user", content: `Translate into an English image prompt: ${prompt}` }], modelPath,
+      settings: { ...visible(settings), contextSize, systemPrompt: TRANSLATE_PROMPT, temperature: 0.2, thinking: false, maxTokens: 300 },
+    });
+  } finally {
+    signal.removeEventListener("abort", stop);
+    engine.off("event", collect);
+  }
+  signal.throwIfAborted();
+  const english = cleanTranslation(text);
+  if (!english || needsEnglish(english)) throw new Error("指示を英語に直せませんでした。もう一度試すか、英語で書いてください。");
+  return english;
+}
+
+async function makeImage({ id, modelId, prompt, size }) {
   const controller = new AbortController();
   imageRun = { id, controller };
   try {
-    const { gpu } = await store.getSettings();
+    const settings = await store.getSettings();
+    const { gpu } = settings;
+    const model = imageMaker.find(modelId);
+    if (!await imageMaker.isInstalled(modelId)) throw new Error("画像を作るモデルがありません。「モデル」からダウンロードしてください。");
+    const refused = rejectPrompt(prompt, model.filter);
+    if (refused) throw new Error(refused);
+    let english = null;
+    if (model.english && needsEnglish(prompt)) {
+      notify({ type: "image-translate", id });
+      english = await translate(prompt, settings, controller.signal);
+    }
     // 会話用のモデルを降ろして、VRAMを空ける。次に入力を始めたときに読み込み直す
     await whenSelected(async () => {
       await gpuReady;
       await engine.restart();
     });
     controller.signal.throwIfAborted();
-    return await imageMaker.make({
-      prompt, size, gpu, device: engine.gpuDevice, signal: controller.signal,
+    const image = await imageMaker.make({
+      modelId, prompt: english ?? prompt, size, gpu, device: engine.gpuDevice, signal: controller.signal,
       onStep: (step) => notify({ type: "image-step", id, ...step }),
     });
+    return { ...image, ...(english && { english }) };
   } catch (error) {
     if (controller.signal.aborted) return { stopped: true };
     throw error;
@@ -359,19 +397,19 @@ const api = {
     await fs.copyFile(source, filePath);
     return true;
   },
-  getImageModel: async () => ({ name: imageMaker.model.name, license: imageMaker.model.license, size: imageMaker.totalSize, installed: await imageMaker.isInstalled() }),
-  downloadImageModel: () => {
+  listImageModels: () => imageMaker.list(),
+  downloadImageModel: (id) => {
     let lastSent = 0;
-    return imageMaker.download((downloadedSize) => {
+    return imageMaker.download(id, (downloadedSize, totalSize) => {
       if (Date.now() - lastSent < 250) return;
       lastSent = Date.now();
-      notify({ type: "download", id: "image", totalSize: imageMaker.totalSize, downloadedSize });
+      notify({ type: "download", id, totalSize, downloadedSize });
     });
   },
   cancelImageDownload: () => imageMaker.cancelDownload(),
-  deleteImageModel: async () => {
+  deleteImageModel: async (id) => {
     if (generating) throw new Error("生成中は操作できません");
-    await imageMaker.remove();
+    await imageMaker.remove(id);
   },
   stop: (id) => {
     if (imageRun) {

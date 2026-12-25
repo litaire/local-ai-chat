@@ -6,20 +6,26 @@ import path from "node:path";
 import { test } from "node:test";
 import { toPrompt } from "../src/main/history.js";
 import { ImageMaker, parseStep } from "../src/main/image.js";
+import { IMAGE_MODELS } from "../src/main/image-models.js";
+import { cleanTranslation, needsEnglish, rejectPrompt } from "../src/main/image-prompt.js";
 import { Store } from "../src/main/store.js";
 
 const file = (name, text) => ({ name, url: `https://x/${name}`, size: text.length, sha256: createHash("sha256").update(text).digest("hex"), text });
-const files = { diffusion: file("d.gguf", "aaaa"), text: file("t.gguf", "bb"), vae: file("v.safetensors", "c") };
+const shared = [{ ...file("t.gguf", "bb"), flag: "--llm" }, { ...file("v.safetensors", "c"), flag: "--vae" }];
+const models = [
+  { id: "a", steps: 8, options: ["--cfg-scale", "1.0"], files: [{ ...file("d.gguf", "aaaa"), flag: "--diffusion-model" }, ...shared] },
+  { id: "b", steps: 20, options: [], filter: true, files: [{ ...file("e.gguf", "eeeee"), flag: "--diffusion-model" }, ...shared] },
+];
 
 /** script は、sd-cli の代わりに動かすシェルスクリプト。 */
 async function setup(script = "") {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "画像-"));
   const exe = path.join(dir, "sd-cli");
   await fs.writeFile(exe, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
-  const fetch = async (url) => new Response(Object.values(files).find((f) => f.url === url).text);
-  return { dir, maker: new ImageMaker({ fetch, exe, modelsDir: path.join(dir, "models"), imagesDir: path.join(dir, "images"), model: { steps: 8, files } }) };
+  const fetch = async (url) => new Response(models.flatMap((m) => m.files).find((f) => f.url === url).text);
+  return { dir, maker: new ImageMaker({ fetch, exe, modelsDir: path.join(dir, "models"), imagesDir: path.join(dir, "images"), models }) };
 }
-const request = (extra) => ({ prompt: "柴犬", size: "wide", gpu: "auto", device: null, signal: new AbortController().signal, onStep: () => {}, ...extra });
+const request = (extra) => ({ modelId: "a", prompt: "柴犬", size: "wide", gpu: "auto", device: null, signal: new AbortController().signal, onStep: () => {}, ...extra });
 const OUTPUT = 'while [ "$1" != "-o" ]; do shift; done; out="$2"';
 
 test("進み具合を、読み込みの進捗と区別して読み取る", () => {
@@ -27,21 +33,25 @@ test("進み具合を、読み込みの進捗と区別して読み取る", () =>
   assert.deepEqual(parseStep("| 386/386 - 3.74GB/s\n  |==> | 1/8 -  31.10s/it - ETA 03:37\r  |====> | 2/8 -  1.52it/s"), { step: 2, steps: 8 });
 });
 
-test("3つのファイルをそろえると使えるようになる", async () => {
-  const { maker } = await setup();
-  assert.equal(await maker.isInstalled(), false);
+test("ファイルをそろえると使えるようになり、共用のファイルは二重に受け取らず、使う間は消さない", async () => {
+  const { dir, maker } = await setup();
+  assert.equal(await maker.isInstalled("a"), false);
   await assert.rejects(maker.make(request()), /ダウンロード/);
-  let last = 0;
-  await maker.download((n) => { last = n; });
-  assert.equal(last, maker.totalSize);
-  assert.equal(await maker.isInstalled(), true);
-  await maker.remove();
-  assert.equal(await maker.isInstalled(), false);
+  let last;
+  await maker.download("a", (...progress) => { last = progress; });
+  assert.deepEqual(last, [7, 7]);
+  assert.deepEqual((await maker.list()).map((m) => [m.installed, m.size, m.remaining]), [[true, 7, 0], [false, 8, 5]]);
+  await maker.download("b", () => {});
+  await maker.remove("a");
+  assert.deepEqual((await maker.list()).map((m) => m.installed), [false, true]);
+  await maker.remove("b");
+  assert.deepEqual(await fs.readdir(path.join(dir, "models")), []);
+  await assert.rejects(maker.download("x", () => {}), /不明/);
 });
 
 test("画像を作り、大きさと進み具合を返す", async () => {
   const { dir, maker } = await setup(`printf '%s\\n' "$@" > "$(dirname "$0")/args"; echo "GPU=$GGML_VK_VISIBLE_DEVICES" >> "$(dirname "$0")/args"; echo "| 3/8 - 1.2s/it"; ${OUTPUT}; echo png > "$out"`);
-  await maker.download(() => {});
+  await maker.download("a", () => {});
   const steps = [];
   const image = await maker.make(request({ prompt: "--help \"引用\"", device: 1, onStep: (s) => steps.push(s) }));
   assert.deepEqual([image.width, image.height], [1344, 768]);
@@ -50,16 +60,18 @@ test("画像を作り、大きさと進み具合を返す", async () => {
   const args = (await fs.readFile(path.join(dir, "args"), "utf8")).split("\n");
   assert.ok(args.includes("--help \"引用\""));
   assert.ok(args.includes("GPU=1"));
+  assert.equal(args[args.indexOf("--llm") + 1], path.join(dir, "models", "t.gguf"));
+  assert.equal(args[args.indexOf("--steps") + 1], "8");
 });
 
 test("失敗や停止のときは、途中の画像を残さない", async () => {
   const failed = await setup(`${OUTPUT}; echo half > "$out"; echo "[E] out of memory"; exit 1`);
-  await failed.maker.download(() => {});
+  await failed.maker.download("a", () => {});
   await assert.rejects(failed.maker.make(request()), /メモリ.*out of memory/);
   assert.deepEqual(await fs.readdir(path.join(failed.dir, "images")), []);
 
   const slow = await setup("echo '| 1/8 - 1.2s/it'; exec sleep 30");
-  await slow.maker.download(() => {});
+  await slow.maker.download("a", () => {});
   const controller = new AbortController();
   await assert.rejects(slow.maker.make(request({ signal: controller.signal, onStep: () => controller.abort() })), { name: "AbortError" });
 });
@@ -87,4 +99,33 @@ test("画像を作ったことを、会話の履歴に残す", () => {
     { role: "user", content: "ありがとう" },
   ], "");
   assert.deepEqual(history.map((h) => h.type), ["user", "model"]);
+});
+
+test("モデルの一覧: 同じ名前のファイルは同じ内容で、配布元の版を固定している", () => {
+  const byName = new Map();
+  for (const { flag, name, size, sha256, url } of IMAGE_MODELS.flatMap((m) => m.files)) {
+    assert.match(sha256, /^[0-9a-f]{64}$/);
+    assert.match(url, /^https:\/\/huggingface\.co\/[^/]+\/[^/]+\/resolve\/[0-9a-f]{40}\//);
+    const key = JSON.stringify([flag, size, sha256, url]);
+    assert.equal(byName.get(name) ?? key, key);
+    byName.set(name, key);
+  }
+});
+
+test("受け付けない指示を見分ける", async () => {
+  for (const text of ["裸の少女", "nude teen", "17歳 ヌード", "a 9 year old, naked", "ＮＳＦＷ ロリ"]) assert.ok(rejectPrompt(text), text);
+  for (const text of ["ヌードの女性", "19歳 ヌード", "erotic photo of a woman"]) {
+    assert.equal(rejectPrompt(text), null, text);
+    assert.ok(rejectPrompt(text, true), text);
+  }
+  for (const text of ["裸足で浜辺を走る子供", "ピエロと少女", "個性的な服の女性", "Essex countryside", "夕焼けの柴犬"]) assert.equal(rejectPrompt(text, true), null, text);
+  const { maker } = await setup();
+  await maker.download("b", () => {});
+  await assert.rejects(maker.make(request({ modelId: "b", prompt: "ヌード" })), /使用条件/);
+});
+
+test("英語への翻訳が必要かを見分け、返事から指示だけを取り出す", () => {
+  assert.ok(needsEnglish("柴犬, photo"));
+  assert.ok(!needsEnglish("a café — “sunset”"));
+  assert.equal(cleanTranslation('\n\n"Prompt: a dog,\n beach"\n'.replace('"Prompt', "Prompt")), "a dog, beach");
 });

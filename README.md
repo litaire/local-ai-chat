@@ -70,13 +70,14 @@ PCの中だけで動くChatGPT風アプリ（Electron + node-llama-cpp / llama.c
 ## 画像の作成
 
 - 処理は `src/main/image.js`。[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) の公式ビルド（Windows x64、Vulkan版）の `sd-cli.exe` を1枚ごとに起動する。版とSHA-256は `scripts/build-win.sh` で固定し、`resources/sd/` に同梱する
-- モデルはZ-Image Turbo（Q4_K）、文章の理解にQwen3 4B（Q4_K_M）、FLUXのVAE。合計約6.7GBで、すべてApache 2.0。`image-models/` に置き、会話用のモデルとは分ける。ダウンロードは `src/main/fetch-file.js` で、続きからの再開とSHA-256の確認をする
-- FLUX.2 klein 4Bとも比べた。画像の中の日本語の文字を正しく描けたのはZ-Image Turboだけだった
+- モデルは `src/main/image-models.js` に並べる。Z-Image Turbo、Krea 2 Turbo、MOSS-Image（SFTとBase）、Stable Diffusion XLから選べる。ファイルは配布元の版とSHA-256を固定し、`image-models/` に置いて、会話用のモデルとは分ける。MOSS-Imageの2つは、本体以外のファイルを共用する。ダウンロードは `src/main/fetch-file.js` で、続きからの再開とSHA-256の確認をする
+- SDXLは英語の指示だけに対応する。日本語の指示は、会話用のモデルで英語に直してから渡す（`src/main/image-prompt.js`）
+- 未成年の性的な画像の指示は、どのモデルでも受け付けない。Krea 2は、使用条件で不適切な内容を防ぐ仕組みが求められるため、性的な画像の指示をすべて受け付けない。言葉だけで判断する簡単なもので、完全ではない。ダウンロードの前に使用条件への同意を求める
 - VRAMを取り合わないよう、作る前に会話用の推論プロセスを止める。会話用のモデルは、次に入力を始めたときに読み込み直す
 - 画像は `images/` に保存する。会話から外れた画像や、消した会話の画像は一緒に消す
 - 会話用のAIは画像を見られない。履歴には「画像を作成しました」とだけ残す
 - 実際のGPUでは試していない。CPUだけで試した
-- `xvfb-run -a node test/e2e-image.js 見本.png` … 画面テスト（sd-cliとモデルは模擬）。開発中に実物を使うときは、`LOCALCHAT_SD_DIR` に `sd-cli` のフォルダを指定する
+- `xvfb-run -a node test/e2e-image.js 見本.png [会話用のモデル.gguf]` … 画面テスト（sd-cliとモデルは模擬）。開発中に実物を使うときは、`LOCALCHAT_SD_DIR` に `sd-cli` のフォルダを指定する
 
 ## GPUとモデルの読み込み
 
