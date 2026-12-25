@@ -35,6 +35,47 @@ if (!modelFile) {
   await page.click("#save-settings");
   await page.click("#open-settings");
   assert.equal(await page.inputValue("#set-system"), "短く答えて");
+  // チェックボックスは文字の左に並ぶ
+  await page.evaluate(() => { document.getElementById("remove-key-row").hidden = false; });
+  const box = await page.locator("#remove-key").boundingBox();
+  const row = await page.locator("#remove-key-row").boundingBox();
+  assert.ok(box.x - row.x < 10 && box.width < 30 && row.height < 40, JSON.stringify({ box, row }));
+  await page.locator("#remove-key").scrollIntoViewIfNeeded();
+  await shot("settings-key");
+  // 外側をクリックすると閉じる。中から外へドラッグしたときや、保存していない変更があるときは閉じない
+  const isOpen = (id) => page.evaluate((name) => document.getElementById(name).open, id);
+  const closed = (id) => page.waitForFunction((name) => !document.getElementById(name).open, id);
+  await page.locator("#set-system").hover();
+  await page.mouse.down();
+  await page.mouse.move(5, 400);
+  await page.mouse.up();
+  assert.ok(await isOpen("settings-dialog"));
+  await page.fill("#set-system", "書きかけ");
+  await page.mouse.click(5, 400);
+  await page.waitForSelector("#prompt-dialog[open]");
+  await shot("settings-unsaved");
+  await page.mouse.click(5, 400);
+  await closed("prompt-dialog");
+  assert.ok(await isOpen("settings-dialog"));
+  await page.mouse.click(5, 400);
+  await page.click("#prompt-dialog button.primary");
+  await closed("settings-dialog");
+  for (const [button, dialog] of [["open-settings", "settings-dialog"], ["open-memory", "memory-dialog"], ["open-models", "models-dialog"], ["new-project", "prompt-dialog"]]) {
+    await page.click(`#${button}`);
+    await page.waitForSelector(`#${dialog}[open]`);
+    await page.mouse.click(5, 400);
+    await closed(dialog);
+  }
+  await page.click("#open-settings");
+  await page.click("#open-update");
+  await page.mouse.click(5, 400);
+  await closed("update-dialog");
+  // ファイル操作などの許可は、誤って外側をクリックしても答えたことにならない
+  await page.evaluate(() => document.getElementById("confirm-dialog").showModal());
+  await page.mouse.click(5, 400);
+  assert.ok(await isOpen("confirm-dialog"));
+  await page.keyboard.press("Escape");
+  await closed("confirm-dialog");
 } else {
   const finished = (timeout) => page.waitForFunction(() => document.getElementById("send").textContent === "送信", null, { timeout });
   // 小さいモデルは延々と書き続けることがある。その場合は停止し、実際に止まることを確かめる

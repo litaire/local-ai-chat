@@ -66,7 +66,7 @@ dialog { width: min(640px, 92vw); max-height: 86vh; overflow-y: auto; background
 dialog::backdrop { background: rgb(0 0 0 / .45); }
 .dialog-head { display: flex; justify-content: space-between; align-items: center; } .dialog-head h2 { margin: 0; font-size: 19px; } .dialog-head button { border: 0; }
 dialog h3 { font-size: 14px; margin: 18px 0 4px; }
-#settings-dialog label { display: block; margin-top: 14px; } #settings-dialog label > :is(textarea, select, input) { display: block; width: 100%; margin-top: 4px; }
+#settings-dialog label { margin-top: 14px; } #settings-dialog label:not(.switch) { display: block; } #settings-dialog label:not(.switch) > :is(textarea, select, input) { display: block; width: 100%; margin-top: 4px; }
 #update-dialog li { margin: 4px 0; }
 #update-notice { border-color: var(--accent); color: var(--accent); }
 #memory-form input, #memory-list input { flex: 1; min-width: 0; } #memory-list { margin: 8px 0; }

@@ -759,7 +759,18 @@ function openSettings() {
   $("set-key").placeholder = settings.hasSearchKey ? "登録済み（変更する場合だけ入力）" : "tvly-…";
   $("remove-key").checked = false;
   $("remove-key-row").hidden = !settings.hasSearchKey;
+  openedSettings = settingsInputs();
   $("settings-dialog").showModal();
+}
+
+const settingsInputs = () => JSON.stringify([...$("settings-dialog").querySelectorAll("input, select, textarea")].map((i) => (i.type === "checkbox" ? i.checked : i.value)));
+let openedSettings = "";
+
+/** 外側のクリックやEscで閉じるとき、保存していない変更があれば確かめる。 */
+async function cancelSettings(event) {
+  if (settingsInputs() === openedSettings) return;
+  event.preventDefault();
+  if (await ask("変更を保存せずに閉じますか？")) $("settings-dialog").close();
 }
 
 async function saveSettings() {
@@ -912,6 +923,7 @@ function bindEvents() {
   $("use-memory").onchange = async (e) => { settings = await api.saveSettings({ memory: e.target.checked }); };
   $("clear-memory").onclick = async () => { if (await ask("覚えたことをすべて消しますか？元に戻せません。")) changeMemory(() => api.clearMemories()); };
   $("save-settings").onclick = saveSettings;
+  $("settings-dialog").oncancel = cancelSettings;
   $("open-update").onclick = openUpdate;
   $("update-notice").onclick = openUpdate;
   $("check-update").onclick = checkUpdate;

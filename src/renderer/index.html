@@ -45,7 +45,7 @@
     <p class="note">AIの回答は間違うことがあります。会話はこのPCに保存され、Web検索を使うと検索語が検索サービスに送られます。</p>
   </footer>
 </main>
-<dialog id="models-dialog">
+<dialog id="models-dialog" closedby="any">
   <div class="dialog-head"><h2>モデル</h2><button data-close aria-label="閉じる">✕</button></div>
   <p id="hardware">PCの性能を確認しています…</p>
   <h3>おすすめモデル</h3>
@@ -56,7 +56,7 @@
   <div id="installed"></div>
   <div class="row"><button id="import-model">GGUFファイルを追加</button><button id="models-folder">保存先フォルダを開く</button></div>
 </dialog>
-<dialog id="settings-dialog">
+<dialog id="settings-dialog" closedby="any">
   <div class="dialog-head"><h2>設定</h2><button data-close aria-label="閉じる">✕</button></div>
   <label>AIへの共通指示（システムプロンプト）<textarea id="set-system" rows="5"></textarea></label>
   <label>回答のランダムさ（temperature）: <output id="temp-out"></output><input id="set-temp" type="range" min="0" max="1.5" step="0.1"></label>
@@ -70,7 +70,7 @@
   <p id="version" class="note"></p>
   <div class="row end"><button id="open-update">アプリの更新</button><button id="save-settings" class="primary">保存</button></div>
 </dialog>
-<dialog id="memory-dialog">
+<dialog id="memory-dialog" closedby="any">
   <div class="dialog-head"><h2>覚えたこと</h2><button data-close aria-label="閉じる">✕</button></div>
   <p class="note">好みや決まりごとを、すべてのチャットで使います。チャットで「〜と覚えておいて」「〜は忘れて」と頼むこともできます。内容はこのPCに保存されます。Web検索を使うと、検索語に含まれることがあります。</p>
   <label class="switch"><input type="checkbox" id="use-memory"> 覚えたことを使う</label>
@@ -79,7 +79,7 @@
   <p id="memory-error" class="error" role="alert"></p>
   <div class="row end"><button id="clear-memory">すべて消す</button></div>
 </dialog>
-<dialog id="update-dialog">
+<dialog id="update-dialog" closedby="any">
   <div class="dialog-head"><h2>アプリの更新</h2><button data-close aria-label="閉じる">✕</button></div>
   <p id="update-status" role="status"></p>
   <ul id="update-notes"></ul>
@@ -92,7 +92,7 @@
   <div id="confirm-body"></div>
   <div class="row end"><button id="confirm-deny" autofocus>許可しない</button><button id="confirm-allow" class="primary">許可する</button></div>
 </dialog>
-<dialog id="prompt-dialog">
+<dialog id="prompt-dialog" closedby="any">
   <form method="dialog">
     <p id="prompt-text"></p>
     <input id="prompt-input">
