@@ -10,6 +10,7 @@ import { decodeText } from "./decode.js";
 import { Engine } from "./engine.js";
 import { FileTools, rejectRoot } from "./files.js";
 import { chooseGpu } from "./gpu.js";
+import { ImageMaker } from "./image.js";
 import { runProjectTool } from "./project.js";
 import { Store } from "./store.js";
 import { Updater, isNewer } from "./update.js";
@@ -28,6 +29,11 @@ const store = new Store(app.getPath("userData"));
 const engine = new Engine();
 const downloader = new Engine(); // モデルの切り替えで engine を再起動しても、ダウンロードは続ける
 const updater = new Updater({ fetch: (url, options) => net.fetch(url, options), dir: path.join(app.getPath("userData"), "updates") });
+const imageMaker = new ImageMaker({
+  fetch: (url, options) => net.fetch(url, options), modelsDir: path.join(app.getPath("userData"), "image-models"), imagesDir: store.imagesDir,
+  exe: path.join(process.env.LOCALCHAT_SD_DIR ?? path.join(process.resourcesPath, "sd"), process.platform === "win32" ? "sd-cli.exe" : "sd-cli"),
+});
+let imageRun = null; // { id, controller } 画像の作成中だけ存在する
 const notify = (event) => window?.webContents.send("engine-event", event);
 
 /* ---------- AIによるファイル操作、参考ファイルの参照、Web検索 ---------- */
@@ -230,6 +236,40 @@ async function generate({ id, messages, chatId, projectId }) {
   }
 }
 
+async function makeImage({ id, prompt, size }) {
+  const controller = new AbortController();
+  imageRun = { id, controller };
+  try {
+    const { gpu } = await store.getSettings();
+    // 会話用のモデルを降ろして、VRAMを空ける。次に入力を始めたときに読み込み直す
+    await whenSelected(async () => {
+      await gpuReady;
+      await engine.restart();
+    });
+    controller.signal.throwIfAborted();
+    return await imageMaker.make({
+      prompt, size, gpu, device: engine.gpuDevice, signal: controller.signal,
+      onStep: (step) => notify({ type: "image-step", id, ...step }),
+    });
+  } catch (error) {
+    if (controller.signal.aborted) return { stopped: true };
+    throw error;
+  } finally {
+    imageRun = null;
+  }
+}
+
+/** 回答と画像は、GPUを取り合わないよう1つずつ作る。 */
+async function exclusively(task) {
+  if (generating) throw new Error("別の回答を生成中です");
+  generating = true;
+  try {
+    return await task();
+  } finally {
+    generating = false;
+  }
+}
+
 const api = {
   getState: async () => ({
     settings: visible(await store.getSettings()), chats: await store.listChats(), projects: await store.listProjects(),
@@ -280,16 +320,37 @@ const api = {
     const options = await selectModel(settings);
     if (!generating) engine.call("prepare", options).catch(() => {}); // 失敗は、送信したときに改めて表示する
   }),
-  generate: async (request) => {
-    if (generating) throw new Error("別の回答を生成中です");
-    generating = true;
-    try {
-      return await generate(request);
-    } finally {
-      generating = false;
-    }
+  generate: (request) => exclusively(() => generate(request)),
+  makeImage: (request) => exclusively(() => makeImage(request)),
+  getImage: async (file) => `data:image/png;base64,${await fs.readFile(store.imagePath(file), "base64")}`,
+  saveImage: async (file) => {
+    const source = store.imagePath(file);
+    const { filePath } = await dialog.showSaveDialog(window, {
+      title: "画像を保存", defaultPath: path.join(app.getPath("pictures"), "画像.png"), filters: [{ name: "PNG画像", extensions: ["png"] }],
+    });
+    if (!filePath) return false;
+    await fs.copyFile(source, filePath);
+    return true;
+  },
+  getImageModel: async () => ({ name: imageMaker.model.name, license: imageMaker.model.license, size: imageMaker.totalSize, installed: await imageMaker.isInstalled() }),
+  downloadImageModel: () => {
+    let lastSent = 0;
+    return imageMaker.download((downloadedSize) => {
+      if (Date.now() - lastSent < 250) return;
+      lastSent = Date.now();
+      notify({ type: "download", id: "image", totalSize: imageMaker.totalSize, downloadedSize });
+    });
+  },
+  cancelImageDownload: () => imageMaker.cancelDownload(),
+  deleteImageModel: async () => {
+    if (generating) throw new Error("生成中は操作できません");
+    await imageMaker.remove();
   },
   stop: (id) => {
+    if (imageRun) {
+      if (imageRun.id === id) imageRun.controller.abort();
+      return;
+    }
     endRun();
     return engine.call("stop", { id });
   },
@@ -372,6 +433,7 @@ app.on("second-instance", () => {
 });
 app.on("window-all-closed", () => app.quit());
 app.on("before-quit", () => {
+  imageRun?.controller.abort();
   engine.dispose();
   downloader.dispose();
 });
@@ -381,7 +443,7 @@ async function checkVcRuntime() {
   if (process.platform !== "win32") return;
   const system32 = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32");
   try {
-    await Promise.all(["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"].map((name) => fs.access(path.join(system32, name))));
+    await Promise.all(["msvcp140.dll", "msvcp140_codecvt_ids.dll", "vcomp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"].map((name) => fs.access(path.join(system32, name))));
   } catch {
     const { response } = await dialog.showMessageBox(window, {
       type: "warning", buttons: ["ダウンロードする", "あとで"], defaultId: 0, cancelId: 1,

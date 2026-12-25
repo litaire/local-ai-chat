@@ -51,6 +51,17 @@ PCの中だけで動くChatGPT風アプリ（Electron + node-llama-cpp / llama.c
 - `xvfb-run -a node test/e2e-web.js モデル.gguf` … 画面テスト（検索結果は模擬）
 - 模擬データのURLに `.example` を使うと、Gemma 4がダミーと見抜いて検索をやり直すので使わない
 
+## 画像の作成
+
+- 処理は `src/main/image.js`。[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) の公式ビルド（Windows x64、Vulkan版）の `sd-cli.exe` を1枚ごとに起動する。版とSHA-256は `scripts/build-win.sh` で固定し、`resources/sd/` に同梱する
+- モデルはZ-Image Turbo（Q4_K）、文章の理解にQwen3 4B（Q4_K_M）、FLUXのVAE。合計約6.7GBで、すべてApache 2.0。`image-models/` に置き、会話用のモデルとは分ける。ダウンロードは `src/main/fetch-file.js` で、続きからの再開とSHA-256の確認をする
+- FLUX.2 klein 4Bとも比べた。画像の中の日本語の文字を正しく描けたのはZ-Image Turboだけだった
+- VRAMを取り合わないよう、作る前に会話用の推論プロセスを止める。会話用のモデルは、次に入力を始めたときに読み込み直す
+- 画像は `images/` に保存する。会話から外れた画像や、消した会話の画像は一緒に消す
+- 会話用のAIは画像を見られない。履歴には「画像を作成しました」とだけ残す
+- 実際のGPUでは試していない。CPUだけで試した
+- `xvfb-run -a node test/e2e-image.js 見本.png` … 画面テスト（sd-cliとモデルは模擬）。開発中に実物を使うときは、`LOCALCHAT_SD_DIR` に `sd-cli` のフォルダを指定する
+
 ## GPUとモデルの読み込み
 
 - 専用GPUと内蔵GPUの両方があると、llama.cppは専用GPUだけを使うが、VRAMは合計で返る。そのまま使うと載りきらず極端に遅くなるため、起動時に `src/main/gpu.js` で専用GPUを選び、それだけが見えるようにする

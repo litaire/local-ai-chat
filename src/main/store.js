@@ -3,6 +3,8 @@ import path from "node:path";
 
 const MAX_PROJECT_FILES = 50;
 const ID_PATTERN = /^[a-zA-Z0-9-]{1,64}$/;
+const IMAGE_PATTERN = /^[0-9a-f-]{36}\.png$/;
+const imagesOf = (chat) => (chat?.messages ?? []).map((m) => m.image?.file).filter((file) => IMAGE_PATTERN.test(file));
 
 export const DEFAULT_SETTINGS = {
   modelFile: null,
@@ -30,6 +32,7 @@ export class Store {
     this.chatsDir = path.join(root, "chats");
     this.projectsDir = path.join(root, "projects");
     this.modelsDir = path.join(root, "models");
+    this.imagesDir = path.join(root, "images");
     this.settingsFile = path.join(root, "settings.json");
     this.foldersFile = path.join(root, "folders.json");
   }
@@ -106,13 +109,30 @@ export class Store {
 
   saveChat(chat) {
     const file = this.#chatPath(chat?.id);
-    return this.#enqueue(() => writeAtomic(file, JSON.stringify(chat)));
+    return this.#enqueue(async () => {
+      const before = await this.getChat(chat.id).catch(() => null);
+      await writeAtomic(file, JSON.stringify(chat));
+      const kept = new Set(imagesOf(chat));
+      await this.#removeImages(imagesOf(before).filter((image) => !kept.has(image)));
+    });
+  }
+
+  async #removeImages(files) {
+    for (const file of files) await fs.rm(this.imagePath(file), { force: true });
+  }
+
+  /** 会話の中で作った画像の場所。 */
+  imagePath(file) {
+    if (!IMAGE_PATTERN.test(file)) throw new Error("不正な画像の名前です");
+    return path.join(this.imagesDir, file);
   }
 
   deleteChat(id) {
     const file = this.#chatPath(id);
     return this.#enqueue(async () => {
+      const images = imagesOf(await this.getChat(id).catch(() => null));
       await fs.rm(file, { force: true });
+      await this.#removeImages(images);
       const folders = await this.#chatFolders();
       if (!(id in folders)) return;
       delete folders[id];

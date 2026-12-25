@@ -44,6 +44,7 @@ header { display: flex; align-items: center; gap: 16px; padding: 10px 20px; bord
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; } .msg.user .chips { justify-content: flex-end; }
 .chip { border: 1px solid var(--line); border-radius: 8px; padding: 1px 10px; font-size: 13px; }
 .chip button { border: 0; padding: 0 0 0 6px; }
+.msg .image { display: block; border-radius: 12px; }
 .error { color: var(--danger); }
 details.thought { color: var(--muted); font-size: 13px; margin-bottom: 10px; }
 details.thought div { white-space: pre-wrap; margin-top: 6px; }

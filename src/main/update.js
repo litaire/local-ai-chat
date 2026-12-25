@@ -1,16 +1,12 @@
 // GitHubの installer ブランチから新しい版を探し、ダウンロードして確かめる。
-import { createHash } from "node:crypto";
-import { createWriteStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { Transform } from "node:stream";
-import { pipeline } from "node:stream/promises";
+import { fetchFile } from "./fetch-file.js";
 
 const REPO = "litaire/local-ai-chat";
 const MANIFEST_URL = `https://raw.githubusercontent.com/${REPO}/installer/update.json`;
 const LFS_URL = `https://github.com/${REPO}.git/info/lfs/objects/batch`;
 const CHECK_TIMEOUT_MS = 20000;
-const STALL_TIMEOUT_MS = 60000;
 const MAX_BYTES = 1024 ** 3;
 const VERSION_PATTERN = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/;
 
@@ -62,7 +58,6 @@ export class Updater {
   /** インストーラーを保存し、内容が配布したものと一致したときだけ、その場所を返す。 */
   async download({ version, sha256, size }, { signal, onProgress }) {
     await this.clean();
-    await fs.mkdir(this.dir, { recursive: true });
     const batch = await this.#request(LFS_URL, {
       method: "POST",
       headers: { Accept: "application/vnd.git-lfs+json", "Content-Type": "application/vnd.git-lfs+json" },
@@ -73,39 +68,11 @@ export class Updater {
     if (!href?.startsWith("https://")) throw new Error("更新ファイルが見つかりませんでした。GitHubの通信量の上限に達している可能性があります。");
 
     const file = path.join(this.dir, `LocalAIChat-Setup-${version}.exe`);
-    const part = `${file}.part`;
-    const stalled = new AbortController();
-    let timer;
-    const alive = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => stalled.abort(), STALL_TIMEOUT_MS);
-    };
     try {
-      alive();
-      const both = AbortSignal.any([signal, stalled.signal]);
-      const response = await this.#request(href, { headers: header ?? {}, signal: both });
-      const hash = createHash("sha256");
-      let received = 0;
-      const verify = new Transform({
-        transform(chunk, _encoding, done) {
-          alive();
-          received += chunk.length;
-          if (received > size) return done(new Error("更新ファイルの大きさが違います"));
-          hash.update(chunk);
-          onProgress(received / size);
-          done(null, chunk);
-        },
-      });
-      await pipeline(response.body, verify, createWriteStream(part), { signal: both });
-      if (received !== size || hash.digest("hex") !== sha256) throw new Error("更新ファイルが壊れています。もう一度試してください。");
-      await fs.rename(part, file);
-      return file;
+      return await fetchFile({ fetch: this.fetch, url: href, headers: header, file, size, sha256, signal, onProgress: (received) => onProgress(received / size) });
     } catch (error) {
-      await fs.rm(part, { force: true }).catch(() => {});
-      if (stalled.signal.aborted) throw new Error("通信が止まったため中断しました。もう一度試してください。");
+      await this.clean();
       throw error;
-    } finally {
-      clearTimeout(timer);
     }
   }
 

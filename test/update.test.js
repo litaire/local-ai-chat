@@ -55,8 +55,8 @@ test("改変や途中で切れたファイルは消してエラーにする", as
   changed[0] ^= 1;
   for (const wrong of [changed, body.subarray(1), Buffer.concat([body, body])]) {
     const { updater, dir } = await setup([batch(), new Response(wrong)]);
-    await assert.rejects(updater.download(manifest, options()), /壊れ|大きさ/);
-    assert.deepEqual(await fs.readdir(dir), []);
+    await assert.rejects(updater.download(manifest, options()), /壊れ|大きさ|途中/);
+    await assert.rejects(fs.access(dir));
   }
 });
 
@@ -65,5 +65,5 @@ test("途中で中止できる", async () => {
   const stream = new ReadableStream({ start: (c) => c.enqueue(body.subarray(0, 100)) });
   const { updater, dir } = await setup([batch(), new Response(stream)]);
   await assert.rejects(updater.download(manifest, { signal: controller.signal, onProgress: () => controller.abort() }));
-  assert.deepEqual(await fs.readdir(dir), []);
+  await assert.rejects(fs.access(dir));
 });
