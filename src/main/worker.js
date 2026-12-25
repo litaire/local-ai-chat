@@ -2,7 +2,7 @@
 import os from "node:os";
 import { getLlama, createModelDownloader, resolveChatWrapper, InsufficientMemoryError, LlamaChatSession, LlamaLogLevel } from "node-llama-cpp";
 import { Gemma4ToolChatWrapper, cleanQuery } from "./gemma4.js";
-import { toPrompt } from "./history.js";
+import { attachedFiles, toPrompt } from "./history.js";
 import { projectFilesPrompt, projectInstructions } from "./project.js";
 import { FILE_TOOLS, PROJECT_TOOLS, WEB_TOOLS, filePrompt, webPrompt } from "./tool-defs.js";
 
@@ -121,17 +121,21 @@ async function generate({ id, messages, settings, modelPath, folder, project, we
   const controller = new AbortController();
   generating = { id, controller };
   let session;
-  const projectFiles = project?.files ?? [];
   const startedAt = performance.now();
   try {
     const { model, sequence, context, info } = await ensureModel({ modelPath, contextSize: settings.contextSize, gpu: settings.gpu }, controller.signal);
     const readyAt = performance.now();
     const countTokens = (text) => model.tokenize(text).length;
-    const { prompt } = toPrompt(messages, "");
+    // 長い添付は、そのまま渡すと入りきらない。参考ファイルと同じように、ツールで必要な部分だけを読ませる
+    const attached = attachedFiles(messages);
+    const attachedLength = attached.reduce((sum, file) => sum + file.text.length, 0);
+    const namesOnly = attachedLength > context.contextSize * 8 || attached.reduce((sum, file) => sum + countTokens(file.text), 0) > context.contextSize * 0.4;
+    const { prompt } = toPrompt(messages, "", { namesOnly });
     const promptTokens = countTokens(prompt);
+    const projectFiles = [...(namesOnly ? attached : []), ...(project?.files ?? [])];
     // 参考ファイルは、収まるなら全文を渡し、長ければツールで必要な部分だけを読ませる
     const fullFiles = projectFiles.length ? projectFilesPrompt(projectFiles, { full: true }) : "";
-    const projectTools = fullFiles.length > context.contextSize * 8 || countTokens(fullFiles) + promptTokens > context.contextSize * 0.5;
+    const projectTools = namesOnly || fullFiles.length > context.contextSize * 8 || countTokens(fullFiles) + promptTokens > context.contextSize * 0.5;
     const useTools = Boolean(folder || web || (projectFiles.length && projectTools));
     // 考える過程がないと、モデルがツールを呼び出さずに済ませてしまうことが多い
     const thinking = settings.thinking || useTools;
@@ -142,7 +146,7 @@ async function generate({ id, messages, settings, modelPath, folder, project, we
       folder && filePrompt(folder.name, folder.files),
       web && webPrompt(web.today),
     ].filter(Boolean).join("\n\n");
-    const { history } = toPrompt(messages, system);
+    const { history } = toPrompt(messages, system, { namesOnly });
     if (promptTokens + countTokens(system) > context.contextSize * 0.75) {
       throw new Error("入力が長すぎます。添付、文章、指示を減らすか、設定でコンテキスト長を増やしてください。");
     }

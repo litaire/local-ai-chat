@@ -1,9 +1,13 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { decodeText } from "./decode.js";
+import { isDocument } from "./documents.js";
 
 const SKIP_DIRS = new Set(["node_modules", ".git", "$RECYCLE.BIN", "System Volume Information"]);
 const MAX_READ_BYTES = 2 * 1024 * 1024;
+export const MAX_DOCUMENT_BYTES = 30 * 1024 * 1024;
+const MAX_SEARCH_DOCUMENTS = 100;
+const MAX_SEARCH_MS = 30000;
 const MAX_LIST = 200;
 const MAX_SCAN = 5000;
 const MAX_HITS = 30;
@@ -37,10 +41,11 @@ export function rejectRoot(root, protectedDirs = []) {
  * 変更を伴う操作は confirm が true を返したときだけ実行する。
  */
 export class FileTools {
-  constructor({ root, confirm, trash, readLimit = 5000 }) {
+  constructor({ root, confirm, trash, readDocument, readLimit = 5000 }) {
     this.root = root;
     this.confirm = confirm;
     this.trash = trash;
+    this.readDocument = readDocument; // PDF、Word、Excelから文章を取り出す関数
     this.readLimit = readLimit;
   }
 
@@ -125,6 +130,11 @@ export class FileTools {
   async readText(target) {
     const stat = await fs.stat(target);
     if (!stat.isFile()) throw new ToolError("ファイルではありません");
+    if (isDocument(target)) {
+      if (stat.size > MAX_DOCUMENT_BYTES) throw new ToolError("30MBを超えるファイルは読めません");
+      const text = await this.readDocument(path.basename(target), await fs.readFile(target)).catch((error) => { throw new ToolError(error.message); });
+      return { text };
+    }
     if (stat.size > MAX_READ_BYTES) throw new ToolError("2MBを超えるファイルは読めません");
     const buffer = await fs.readFile(target);
     const text = decodeText(buffer);
@@ -172,10 +182,18 @@ export class FileTools {
       const root = await this.resolve("", { allowRoot: true });
       this.scanLimited = false;
       const hits = [];
+      const startedAt = performance.now();
+      let documents = 0;
+      let skipped = 0;
       for await (const { full, entry } of this.walk(root)) {
         const name = path.relative(root, full).replaceAll("\\", "/");
         if (entry.name.toLowerCase().includes(needle)) hits.push({ path: entry.isDirectory() ? `${name}/` : name });
         else if (entry.isFile()) {
+          // 文書は読み取りに時間がかかるため、数と時間を限る
+          if (isDocument(entry.name) && (++documents > MAX_SEARCH_DOCUMENTS || performance.now() - startedAt > MAX_SEARCH_MS)) {
+            skipped++;
+            continue;
+          }
           const found = await this.readText(full).catch(() => null);
           const lines = found?.text.split(/\r?\n/) ?? [];
           const index = lines.findIndex((line) => line.toLowerCase().includes(needle));
@@ -183,7 +201,11 @@ export class FileTools {
         }
         if (hits.length >= MAX_HITS) return { hits, note: `${MAX_HITS}件で検索を打ち切りました` };
       }
-      return { hits, ...(this.scanLimited && { note: `ファイルが多いため、最初の${MAX_SCAN}件だけを調べました` }) };
+      const notes = [
+        this.scanLimited && `ファイルが多いため、最初の${MAX_SCAN}件だけを調べました`,
+        skipped && `PDF、Word、Excelが多いため、${skipped}件は中身を調べていません`,
+      ].filter(Boolean);
+      return { hits, ...(notes.length && { note: notes.join("。") }) };
     },
 
     async read_file({ path: input, start_line: start }) {
@@ -199,6 +221,7 @@ export class FileTools {
 
     async create_file({ path: input, content }) {
       const target = await this.resolve(input);
+      if (isDocument(target)) throw new ToolError("PDF、Word、Excelの形式では作れません。.txt、.md、.csv などのテキスト形式にしてください");
       if (await exists(target)) throw new ToolError("同じ名前がすでにあります。書き換えるには edit_file を使ってください");
       const text = String(content ?? "");
       await this.approve({ action: "create", path: this.display(input), content: text });
@@ -219,6 +242,7 @@ export class FileTools {
 
     async edit_file({ path: input, old_text: before, new_text: after }) {
       const target = await this.resolve(input);
+      if (isDocument(target)) throw new ToolError("PDF、Word、Excelは読むだけで、書き換えられません");
       const { buffer, text } = await this.readText(target);
       if (!Buffer.from(text).equals(buffer) && !Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(text)]).equals(buffer)) {
         throw new ToolError("UTF-8以外の文字コードのファイルは、文字化けを防ぐため編集できません");

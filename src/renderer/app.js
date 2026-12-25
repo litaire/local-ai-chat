@@ -194,7 +194,7 @@ function projectPage(project) {
     el("p", { className: "note", textContent: "下の欄から送信すると、このプロジェクトの新しい会話が始まります。指示と参考ファイルは、中のすべての会話で使われます。" }),
     el("h2", { textContent: "共通の指示" }), area,
     el("h2", { textContent: "参考ファイル" }),
-    el("p", { className: "note", textContent: "追加した時点の内容を保存します。元のファイルを直したら、もう一度追加すると置き換わります。テキスト形式のみ、1件2MBまでです。" }),
+    el("p", { className: "note", textContent: "追加した時点の内容を保存します。元のファイルを直したら、もう一度追加すると置き換わります。テキスト形式（2MBまで）と、PDF、Word、Excel（30MBまで）を使えます。" }),
     ...project.files.map((f) => el("div", { className: "model" },
       el("div", { className: "info" }, f.name, el("small", { textContent: `${f.length.toLocaleString("ja-JP")}文字` })),
       el("button", { textContent: "外す", ariaLabel: `${f.name}を外す`, onclick: () => changeProjectFiles(() => api.removeProjectFile({ id: project.id, name: f.name })) }))),
@@ -457,6 +457,8 @@ api.onEngineEvent((event) => {
   if (event.type === "download") {
     downloading.set(event.id, event);
     updateProgress(event);
+  } else if (event.type === "reading") {
+    setStatus("ファイルを読み取っています…");
   } else if (event.type === "update") {
     $("update-progress").value = event.progress;
   } else if (event.type === "confirm") {
@@ -903,8 +905,8 @@ function bindEvents() {
   document.ondrop = async (e) => {
     e.preventDefault();
     document.body.classList.remove("dragging");
-    addAttachments(await Promise.all([...e.dataTransfer.files].map(async (f) => (f.size > 2 * 1024 * 1024
-      ? { name: f.name, error: "2MBを超えるファイルは添付できません" }
+    addAttachments(await Promise.all([...e.dataTransfer.files].map(async (f) => (f.size > 30 * 1024 * 1024
+      ? { name: f.name, error: "30MBを超えるファイルは読めません" }
       : api.decodeAttachment({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) })))));
   };
 }

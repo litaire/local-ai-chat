@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, net, safeStorage, shell, Menu } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, net, safeStorage, shell, utilityProcess, Menu } from "electron";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -7,9 +7,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CATALOG, recommendModel } from "./catalog.js";
 import { decodeText } from "./decode.js";
+import { DocumentReader } from "./document-reader.js";
+import { isDocument } from "./documents.js";
 import { Engine } from "./engine.js";
-import { FileTools, rejectRoot } from "./files.js";
+import { FileTools, MAX_DOCUMENT_BYTES, rejectRoot } from "./files.js";
 import { chooseGpu } from "./gpu.js";
+import { attachedFiles } from "./history.js";
 import { ImageMaker } from "./image.js";
 import { runProjectTool } from "./project.js";
 import { Store } from "./store.js";
@@ -19,7 +22,6 @@ import { WebTools, hasLocalData, knownUrls } from "./web.js";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024;
 const MIN_CONTEXT = 16384;
-const TOO_LARGE = "2MBを超えるファイルは添付できません";
 
 if (process.env.LOCALCHAT_DATA_DIR) app.setPath("userData", process.env.LOCALCHAT_DATA_DIR);
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -27,6 +29,7 @@ if (!app.requestSingleInstanceLock()) app.quit();
 let window = null;
 const store = new Store(app.getPath("userData"));
 const engine = new Engine();
+const documents = new DocumentReader(() => utilityProcess.fork(path.join(here, "document-worker.js"), [], { serviceName: "document-reader" }));
 const downloader = new Engine(); // モデルの切り替えで engine を再起動しても、ダウンロードは続ける
 const updater = new Updater({ fetch: (url, options) => net.fetch(url, options), dir: path.join(app.getPath("userData"), "updates") });
 const imageMaker = new ImageMaker({
@@ -68,6 +71,8 @@ function endRun() {
   answerConfirm({ requestId: confirming.requestId, allow: false });
 }
 
+const readDocument = (name, buffer) => documents.read(name, buffer);
+
 async function handleToolCall({ id, toolId, name, params, readLimit }) {
   const run = activeRun;
   let result = { error: "停止されました" };
@@ -90,7 +95,7 @@ async function handleToolCall({ id, toolId, name, params, readLimit }) {
       result = runProjectTool(run.projectFiles, name, params, readLimit);
     } else {
       result = run.root
-        ? await new FileTools({ root: run.root, readLimit, trash: (target) => shell.trashItem(target), confirm }).run(name, params)
+        ? await new FileTools({ root: run.root, readLimit, trash: (target) => shell.trashItem(target), readDocument, confirm }).run(name, params)
         : { error: "作業フォルダが選ばれていません" };
     }
     notify({ type: "tool", id, name, params, result });
@@ -187,8 +192,8 @@ async function pickTextFiles(title) {
   const { filePaths } = await dialog.showOpenDialog(window, { title, properties: ["openFile", "multiSelections"] });
   return Promise.all(filePaths.map(async (file) => {
     const { size } = await fs.stat(file);
-    if (size > MAX_ATTACHMENT_BYTES) return { name: path.basename(file), error: TOO_LARGE };
-    return readAttachment(path.basename(file), await fs.readFile(file));
+    const name = path.basename(file);
+    return sizeError(name, size) ?? readAttachment(name, await fs.readFile(file));
   }));
 }
 
@@ -205,10 +210,20 @@ function createWindow() {
   window.loadFile(path.join(here, "../renderer/index.html"));
 }
 
+function sizeError(name, size) {
+  if (size <= (isDocument(name) ? MAX_DOCUMENT_BYTES : MAX_ATTACHMENT_BYTES)) return null;
+  return { name, error: isDocument(name) ? "30MBを超えるPDF・Word・Excelは読めません" : "2MBを超えるテキストファイルは読めません" };
+}
+
 async function readAttachment(name, buffer) {
-  if (buffer.length > MAX_ATTACHMENT_BYTES) return { name, error: TOO_LARGE };
+  const failed = sizeError(name, buffer.length);
+  if (failed) return failed;
+  if (isDocument(name)) {
+    notify({ type: "reading" });
+    return readDocument(name, buffer).then((text) => ({ name, text }), (error) => ({ name, error: error.message }));
+  }
   const text = decodeText(buffer);
-  return text == null ? { name, error: "テキスト形式のファイルだけ添付できます" } : { name, text };
+  return text == null ? { name, error: "読めるのは、テキスト形式、PDF、Word（.docx）、Excel（.xlsx）だけです" } : { name, text };
 }
 
 async function generate({ id, messages, chatId, projectId }) {
@@ -217,7 +232,7 @@ async function generate({ id, messages, chatId, projectId }) {
   const { path: root } = await store.getFolder({ chatId, projectId });
   if (root) await fs.access(root).catch(() => { throw new Error(`作業フォルダが見つかりません。選び直すか、使わない設定にしてください。（${root}）`); });
   const project = projectId ? await store.getProject(projectId) : null;
-  const projectFiles = project?.files ?? [];
+  const projectFiles = [...attachedFiles(messages), ...(project?.files ?? [])]; // 同じ名前なら添付を優先する
   const web = settings.webSearch
     ? {
       urls: knownUrls([...messages, { role: "user", content: project?.instructions ?? "" }]),
@@ -434,6 +449,7 @@ app.on("second-instance", () => {
 app.on("window-all-closed", () => app.quit());
 app.on("before-quit", () => {
   imageRun?.controller.abort();
+  documents.dispose();
   engine.dispose();
   downloader.dispose();
 });
