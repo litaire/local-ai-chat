@@ -10,7 +10,12 @@
 <aside id="sidebar">
   <button id="new-chat" class="primary">＋ 新しいチャット</button>
   <input id="search" type="search" placeholder="履歴を検索" aria-label="履歴を検索">
-  <nav id="chat-list" aria-label="チャット履歴"></nav>
+  <div id="history">
+    <div class="side-head"><span>プロジェクト</span><button id="new-project" title="新しいプロジェクト" aria-label="新しいプロジェクト">＋</button></div>
+    <nav id="project-list" aria-label="プロジェクト"></nav>
+    <div class="side-head"><span>チャット</span></div>
+    <nav id="chat-list" aria-label="チャット履歴"></nav>
+  </div>
   <div class="side-foot">
     <button id="open-models">モデル</button>
     <button id="open-settings">設定</button>
@@ -26,6 +31,7 @@
   </header>
   <section id="messages"></section>
   <footer>
+    <div id="project-bar"></div>
     <div id="attachments"></div>
     <div id="composer">
       <button id="attach" title="テキストファイルを添付" aria-label="ファイルを添付">＋</button>
@@ -67,6 +73,7 @@
   <form method="dialog">
     <p id="prompt-text"></p>
     <input id="prompt-input">
+    <select id="prompt-select"></select>
     <div class="row end"><button value="cancel" type="button" id="prompt-cancel">キャンセル</button><button value="ok" class="primary">OK</button></div>
   </form>
 </dialog>

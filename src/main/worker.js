@@ -1,9 +1,10 @@
 // 推論とダウンロードを担当する別プロセス。ここが落ちてもアプリ本体は落ちない。
 import os from "node:os";
 import { getLlama, createModelDownloader, resolveChatWrapper, LlamaChatSession, LlamaLogLevel } from "node-llama-cpp";
-import { Gemma4ToolChatWrapper } from "./gemma4.js";
+import { Gemma4ToolChatWrapper, cleanQuery } from "./gemma4.js";
 import { toPrompt } from "./history.js";
-import { FILE_TOOLS, WEB_TOOLS, filePrompt, webPrompt } from "./tool-defs.js";
+import { projectFilesPrompt, projectInstructions } from "./project.js";
+import { FILE_TOOLS, PROJECT_TOOLS, WEB_TOOLS, filePrompt, webPrompt } from "./tool-defs.js";
 
 const port = process.parentPort;
 const send = (message) => port.postMessage(message);
@@ -75,24 +76,38 @@ function buildFunctions(defs, id, signal, readLimit) {
     toolCalls.set(toolId, finish);
     send({ type: "tool-call", id, toolId, name, params, readLimit });
   });
-  return Object.fromEntries(Object.entries(defs).map(([name, def]) => [name, { ...def, handler: (params) => request(name, params) }]));
+  return Object.fromEntries(Object.entries(defs).map(([name, def]) => [name, { ...def, handler: (params) => request(name, cleanQuery(params)) }]));
 }
 
-async function generate({ id, messages, settings, modelPath, folder, web }) {
+async function generate({ id, messages, settings, modelPath, folder, project, web }) {
   if (generating) throw new Error("別の回答を生成中です");
   const controller = new AbortController();
   generating = { id, controller };
   let session;
-  const useTools = Boolean(folder || web);
+  const projectFiles = project?.files ?? [];
   // ファイルやWebページの中身を読み込む余裕を持たせる
-  const contextSize = useTools ? Math.max(settings.contextSize, 16384) : settings.contextSize;
-  // 考える過程がないと、モデルがツールを呼び出さずに済ませてしまうことが多い
-  const thinking = settings.thinking || useTools;
+  const contextSize = folder || web || projectFiles.length ? Math.max(settings.contextSize, 16384) : settings.contextSize;
   try {
     const { model, sequence, context } = await ensureModel({ modelPath, contextSize, gpu: settings.gpu }, id, controller.signal);
-    const { history, prompt } = toPrompt(messages, [settings.systemPrompt, folder && filePrompt(folder.name, folder.files), web && webPrompt(web.today)].filter(Boolean).join("\n\n"));
-    if (model.tokenize(prompt).length > context.contextSize * 0.75) {
-      throw new Error("入力が長すぎます。添付や文章を減らすか、設定でコンテキスト長を増やしてください。");
+    const countTokens = (text) => model.tokenize(text).length;
+    const { prompt } = toPrompt(messages, "");
+    const promptTokens = countTokens(prompt);
+    // 参考ファイルは、収まるなら全文を渡し、長ければツールで必要な部分だけを読ませる
+    const fullFiles = projectFiles.length ? projectFilesPrompt(projectFiles, { full: true }) : "";
+    const projectTools = fullFiles.length > context.contextSize * 8 || countTokens(fullFiles) + promptTokens > context.contextSize * 0.5;
+    const useTools = Boolean(folder || web || (projectFiles.length && projectTools));
+    // 考える過程がないと、モデルがツールを呼び出さずに済ませてしまうことが多い
+    const thinking = settings.thinking || useTools;
+    const system = [
+      settings.systemPrompt,
+      project && projectInstructions(project),
+      projectFiles.length && (projectTools ? projectFilesPrompt(projectFiles, { full: false }) : fullFiles),
+      folder && filePrompt(folder.name, folder.files),
+      web && webPrompt(web.today),
+    ].filter(Boolean).join("\n\n");
+    const { history } = toPrompt(messages, system);
+    if (promptTokens + countTokens(system) > context.contextSize * 0.75) {
+      throw new Error("入力が長すぎます。添付、文章、指示を減らすか、設定でコンテキスト長を増やしてください。");
     }
     let chatWrapper = resolveChatWrapper(model, {
       warningLogs: false,
@@ -113,7 +128,7 @@ async function generate({ id, messages, settings, modelPath, folder, web }) {
       stopOnAbortSignal: true,
       temperature: settings.temperature,
       ...(useTools && {
-        functions: buildFunctions({ ...(folder && FILE_TOOLS), ...(web && WEB_TOOLS) }, id, controller.signal, Math.floor(context.contextSize * 0.25)),
+        functions: buildFunctions({ ...(folder && FILE_TOOLS), ...(projectFiles.length && projectTools && PROJECT_TOOLS), ...(web && WEB_TOOLS) }, id, controller.signal, Math.floor(context.contextSize * 0.25)),
         documentFunctionParams: true,
         maxParallelFunctionCalls: 1,
       }),

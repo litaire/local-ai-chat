@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
+const MAX_PROJECT_FILES = 50;
 const ID_PATTERN = /^[a-zA-Z0-9-]{1,64}$/;
 
 export const DEFAULT_SETTINGS = {
@@ -28,12 +29,14 @@ export class Store {
 
   constructor(root) {
     this.chatsDir = path.join(root, "chats");
+    this.projectsDir = path.join(root, "projects");
     this.modelsDir = path.join(root, "models");
     this.settingsFile = path.join(root, "settings.json");
   }
 
   async init() {
     await fs.mkdir(this.chatsDir, { recursive: true });
+    await fs.mkdir(this.projectsDir, { recursive: true });
     await fs.mkdir(this.modelsDir, { recursive: true });
   }
 
@@ -44,10 +47,14 @@ export class Store {
     return run;
   }
 
-  #chatPath(id) {
-    if (typeof id !== "string" || !ID_PATTERN.test(id)) throw new Error("不正なチャットIDです");
-    return path.join(this.chatsDir, `${id}.json`);
+  #idPath(dir, id) {
+    if (typeof id !== "string" || !ID_PATTERN.test(id)) throw new Error("不正なIDです");
+    return path.join(dir, `${id}.json`);
   }
+
+  #chatPath(id) { return this.#idPath(this.chatsDir, id); }
+
+  #projectPath(id) { return this.#idPath(this.projectsDir, id); }
 
   async getSettings() {
     try {
@@ -72,7 +79,7 @@ export class Store {
       try {
         const chat = JSON.parse(await fs.readFile(path.join(this.chatsDir, name), "utf8"));
         return {
-          id: chat.id, title: chat.title, updatedAt: chat.updatedAt,
+          id: chat.id, title: chat.title, updatedAt: chat.updatedAt, projectId: chat.projectId ?? null,
           text: chat.messages.map((m) => m.content).join("\n").toLowerCase(),
         };
       } catch {
@@ -93,6 +100,71 @@ export class Store {
 
   deleteChat(id) {
     const file = this.#chatPath(id);
+    return this.#enqueue(() => fs.rm(file, { force: true }));
+  }
+
+  /** 一覧には参考ファイルの本文を含めない。 */
+  async listProjects() {
+    const names = (await fs.readdir(this.projectsDir)).filter((n) => n.endsWith(".json"));
+    const projects = await Promise.all(names.map(async (name) => {
+      try {
+        const { files, ...rest } = JSON.parse(await fs.readFile(path.join(this.projectsDir, name), "utf8"));
+        return { ...rest, files: files.map((f) => ({ name: f.name, length: f.text.length })) };
+      } catch {
+        return null;
+      }
+    }));
+    return projects.filter(Boolean).sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  async getProject(id) {
+    const file = this.#projectPath(id);
+    try {
+      return JSON.parse(await fs.readFile(file, "utf8"));
+    } catch {
+      throw new Error("プロジェクトを読み込めませんでした");
+    }
+  }
+
+  createProject({ id, name }) {
+    const file = this.#projectPath(id);
+    const project = { id, name: String(name), instructions: "", files: [], createdAt: Date.now() };
+    return this.#enqueue(() => writeAtomic(file, JSON.stringify(project)));
+  }
+
+  /** change は読み込んだプロジェクトを直接書き換える。 */
+  #changeProject(id, change) {
+    const file = this.#projectPath(id);
+    return this.#enqueue(async () => {
+      const project = await this.getProject(id);
+      change(project);
+      await writeAtomic(file, JSON.stringify(project));
+    });
+  }
+
+  updateProject({ id, name, instructions }) {
+    return this.#changeProject(id, (project) => {
+      if (name !== undefined) project.name = String(name);
+      if (instructions !== undefined) project.instructions = String(instructions);
+    });
+  }
+
+  /** 同じ名前のファイルは新しい内容に置き換える。 */
+  addProjectFiles(id, files) {
+    return this.#changeProject(id, (project) => {
+      const names = new Set(files.map((f) => f.name));
+      project.files = [...project.files.filter((f) => !names.has(f.name)), ...files];
+      if (project.files.length > MAX_PROJECT_FILES) throw new Error(`参考ファイルは${MAX_PROJECT_FILES}件までです`);
+    });
+  }
+
+  removeProjectFile(id, name) {
+    return this.#changeProject(id, (project) => { project.files = project.files.filter((f) => f.name !== name); });
+  }
+
+  /** 会話は消さない。所属先のなくなった会話は、画面側で通常の会話として扱う。 */
+  deleteProject(id) {
+    const file = this.#projectPath(id);
     return this.#enqueue(() => fs.rm(file, { force: true }));
   }
 

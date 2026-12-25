@@ -9,8 +9,9 @@ PCの中だけで動くChatGPT風アプリ（Electron + node-llama-cpp / llama.c
 3. `npm test` … 単体テスト
 4. `xvfb-run -a npm run test:e2e -- モデル.gguf` … 画面テスト（モデル省略時は画面表示のみ）
 5. `xvfb-run -a node test/e2e-files.js モデル.gguf` … ファイル操作の画面テスト
-6. `xvfb-run -a node test/download.js` … ダウンロードのテスト（約2.6GB通信）
-7. `npm run dist` … Windowsインストーラーを `dist-win/dist/` に作成（Linux上。Wineの64/32bit版とxvfbが必要）
+6. `xvfb-run -a node test/e2e-project.js モデル.gguf` … 日時とプロジェクトの画面テスト
+7. `xvfb-run -a node test/download.js` … ダウンロードのテスト（約2.6GB通信）
+8. `npm run dist` … Windowsインストーラーを `dist-win/dist/` に作成（Linux上。Wineの64/32bit版とxvfbが必要）
 
 ## ファイル操作
 
@@ -19,11 +20,18 @@ PCの中だけで動くChatGPT風アプリ（Electron + node-llama-cpp / llama.c
 - 作成・編集・移動・削除は毎回確認画面を出す。上書きはしない。削除はごみ箱へ移す
 - 作業フォルダの使用中は「考える」を有効にする（無効だとモデルが操作を呼び出さないことが多い）
 
+## プロジェクト
+
+- 会話をまとめ、共通の指示と参考ファイルを中の全会話で使う。`projects/<id>.json` に保存し、会話側は `projectId` で所属を示す（ない会話は通常の会話）
+- 参考ファイルは追加時の内容をコピーする。コンテキスト長の半分に収まれば全文をシステムプロンプトに入れ、収まらなければ `src/main/project.js` のツールでAIに検索・読み取りをさせる
+- プロジェクトを消しても会話は残る
+- 作業フォルダや参考ファイルを使った回答には `usedFiles` を付け、後でファイルを外してもWeb検索の前に確認する
+
 ## Web検索
 
 - 処理は `src/main/web.js`。検索もページ取得もTavilyのAPIだけに通信する。APIキーなし（回数制限あり）と、無料登録のキー（月1,000クレジット）の両方に対応。キーは `safeStorage` で暗号化して保存する
 - AIが開けるのは、検索結果にあるURLとユーザーが書いたURLだけ（URLに情報を埋め込んだ送信を防ぐため）
-- 作業フォルダや添付ファイルを使う会話では、検索語を送る前に毎回確認する
+- 作業フォルダ、添付ファイル、プロジェクトの参考ファイルを使う会話では、検索語を送る前に毎回確認する
 - `src/main/gemma4.js` は、Gemma 4にツールを公式の形式で渡すためのもの。node-llama-cpp側の対応が直れば不要
 - `xvfb-run -a node test/e2e-web.js モデル.gguf` … 画面テスト（検索結果は模擬）
 - 模擬データのURLに `.example` を使うと、Gemma 4がダミーと見抜いて検索をやり直すので使わない

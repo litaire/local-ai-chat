@@ -36,7 +36,13 @@ if (!modelFile) {
   await page.click("#open-settings");
   assert.equal(await page.inputValue("#set-system"), "短く答えて");
 } else {
-  const idle = () => page.waitForFunction(() => document.getElementById("send").textContent === "送信", null, { timeout: 180000 });
+  const finished = (timeout) => page.waitForFunction(() => document.getElementById("send").textContent === "送信", null, { timeout });
+  // 小さいモデルは延々と書き続けることがある。その場合は停止し、実際に止まることを確かめる
+  const idle = () => finished(60000).catch(async () => {
+    console.log("長いので停止:", (await page.locator(".msg.assistant").last().innerText()).slice(-80).replace(/\s+/g, " "));
+    await page.click("#send");
+    await finished(15000);
+  });
   const say = async (text) => {
     await page.fill("#input", text);
     await page.press("#input", "Enter");
@@ -66,7 +72,8 @@ if (!modelFile) {
   await idle();
   // 小さいモデルは考えただけで終わることがある。その場合は空回答の案内が出ること
   const empty = !(await page.locator(".msg.assistant .body").last().innerText()).trim();
-  assert.equal(await page.locator(".msg .error").count(), empty ? 1 : 0);
+  const stopped = (await page.locator(".msg.assistant .actions").last().innerText()).includes("停止しました");
+  assert.equal(await page.locator(".msg .error").count(), empty && !stopped ? 1 : 0);
   console.log("思考:", await page.locator("details.thought").count(), "回答:", await page.locator(".msg.assistant .body").last().innerText());
   // 再起動しても履歴が残る
   await app.close();

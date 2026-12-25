@@ -19,6 +19,12 @@ export const WEB_TOOLS = {
   web_read: { description: "検索結果のページを開いて本文を読む", params: params({ url: text("検索結果にあるURL、またはユーザーが書いたURL"), part: { type: "integer", description: "長いページの何番目の部分か。最初は1" } }) },
 };
 
+/** 全文を渡せない長さの参考ファイルを調べるための説明。実際の処理は project.js が行う。 */
+export const PROJECT_TOOLS = {
+  project_search: { description: "プロジェクトの参考ファイルの中から言葉を検索する", params: params({ query: text("検索する言葉。短い単語。複数なら空白で区切る") }) },
+  project_read: { description: "プロジェクトの参考ファイルを読む", params: params({ name: text("参考ファイルの名前"), part: { type: "integer", description: "長いファイルの何番目の部分か。最初は1" } }) },
+};
+
 export const webPrompt = (today) => `あなたはインターネットを検索できます。今日は${today}です。
 - 最新の情報、ニュース、価格、天気、人物、製品など、知識が古いか不確かな質問には、質問し返したり予告したりせず、すぐに web_search を呼び出して確認してから答える
 - 検索結果の抜粋で足りなければ、web_read でページの本文を読む

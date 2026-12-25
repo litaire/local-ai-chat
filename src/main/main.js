@@ -7,11 +7,13 @@ import { CATALOG, recommendModel } from "./catalog.js";
 import { decodeText } from "./decode.js";
 import { Engine } from "./engine.js";
 import { FileTools, rejectRoot } from "./files.js";
+import { runProjectTool } from "./project.js";
 import { Store } from "./store.js";
 import { WebTools, hasLocalData, knownUrls } from "./web.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024;
+const TOO_LARGE = "2MBを超えるファイルは添付できません";
 
 if (process.env.LOCALCHAT_DATA_DIR) app.setPath("userData", process.env.LOCALCHAT_DATA_DIR);
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -21,8 +23,8 @@ const store = new Store(app.getPath("userData"));
 const engine = new Engine();
 const notify = (event) => window?.webContents.send("engine-event", event);
 
-/* ---------- AIによるファイル操作とWeb検索 ---------- */
-// { id, root, web, denied, controller }。root と web は、使わないとき null。回答の生成中だけ存在し、その間だけ操作を受け付ける
+/* ---------- AIによるファイル操作、参考ファイルの参照、Web検索 ---------- */
+// { id, root, web, projectFiles, denied, controller }。root と web は、使わないとき null。回答の生成中だけ存在し、その間だけ操作を受け付ける
 let activeRun = null;
 let confirming = null; // { requestId, resolve } 確認画面の回答待ち
 
@@ -67,6 +69,8 @@ async function handleToolCall({ id, toolId, name, params, readLimit }) {
           urls: run.web.urls, apiKey: run.web.apiKey, confirm: run.web.askBeforeSearch ? confirm : null,
         })).run(name, params, readLimit)
         : { error: "Web検索は無効です" };
+    } else if (name.startsWith("project_")) {
+      result = runProjectTool(run.projectFiles, name, params, readLimit);
     } else {
       result = run.root
         ? await new FileTools({ root: run.root, readLimit, trash: (target) => shell.trashItem(target), confirm }).run(name, params)
@@ -96,6 +100,15 @@ function openExternal(url) {
   if (/^https?:\/\//i.test(url)) shell.openExternal(url);
 }
 
+async function pickTextFiles(title) {
+  const { filePaths } = await dialog.showOpenDialog(window, { title, properties: ["openFile", "multiSelections"] });
+  return Promise.all(filePaths.map(async (file) => {
+    const { size } = await fs.stat(file);
+    if (size > MAX_ATTACHMENT_BYTES) return { name: path.basename(file), error: TOO_LARGE };
+    return readAttachment(path.basename(file), await fs.readFile(file));
+  }));
+}
+
 function createWindow() {
   window = new BrowserWindow({
     width: 1200, height: 800, minWidth: 720, minHeight: 500,
@@ -110,14 +123,14 @@ function createWindow() {
 }
 
 async function readAttachment(name, buffer) {
-  if (buffer.length > MAX_ATTACHMENT_BYTES) return { name, error: "2MBを超えるファイルは添付できません" };
+  if (buffer.length > MAX_ATTACHMENT_BYTES) return { name, error: TOO_LARGE };
   const text = decodeText(buffer);
   return text == null ? { name, error: "テキスト形式のファイルだけ添付できます" } : { name, text };
 }
 
 const api = {
   getState: async () => ({
-    settings: visible(await store.getSettings()), chats: await store.listChats(),
+    settings: visible(await store.getSettings()), chats: await store.listChats(), projects: await store.listProjects(),
     models: await store.listModels(), catalog: CATALOG, version: app.getVersion(),
   }),
   getHardware: async () => {
@@ -141,23 +154,39 @@ const api = {
   getChat: (id) => store.getChat(id),
   saveChat: (chat) => store.saveChat(chat),
   deleteChat: (id) => store.deleteChat(id),
+  listProjects: () => store.listProjects(),
+  createProject: (project) => store.createProject(project),
+  updateProject: (patch) => store.updateProject(patch),
+  deleteProject: (id) => store.deleteProject(id),
+  addProjectFiles: async (id) => {
+    const picked = await pickTextFiles("参考ファイルを追加");
+    const files = picked.filter((f) => !f.error);
+    if (files.length) await store.addProjectFiles(id, files);
+    return { failed: picked.filter((f) => f.error) };
+  },
+  removeProjectFile: ({ id, name }) => store.removeProjectFile(id, name),
   listModels: () => store.listModels(),
-  generate: async ({ id, messages }) => {
+  generate: async ({ id, messages, projectId }) => {
     const settings = await store.getSettings();
     if (!settings.modelFile) throw new Error("モデルが選択されていません");
     const modelPath = store.modelPath(settings.modelFile);
     await fs.access(modelPath).catch(() => { throw new Error("モデルファイルが見つかりません。モデル画面で選び直してください。"); });
-    if (activeRun) throw new Error("別の回答を生成中です");
     const root = settings.workFolder;
     if (root) await fs.access(root).catch(() => { throw new Error("作業フォルダが見つかりません。選び直すか、解除してください。"); });
+    const project = projectId ? await store.getProject(projectId) : null;
+    const projectFiles = project?.files ?? [];
     const web = settings.webSearch
-      ? { urls: knownUrls(messages), apiKey: decryptKey(settings), askBeforeSearch: hasLocalData(messages, root) }
+      ? {
+        urls: knownUrls([...messages, { role: "user", content: project?.instructions ?? "" }]),
+        apiKey: decryptKey(settings), askBeforeSearch: hasLocalData(messages, root || projectFiles.length),
+      }
       : null;
-    if (root || web) activeRun = { id, root, web, denied: 0, controller: new AbortController() };
+    if (activeRun) throw new Error("別の回答を生成中です");
+    if (root || web || projectFiles.length) activeRun = { id, root, web, projectFiles, denied: 0, controller: new AbortController() };
     try {
       const folder = root ? { name: path.basename(root), files: await new FileTools({ root }).overview() } : null;
       return await engine.call("generate", {
-        id, messages, settings: visible(settings), modelPath, folder,
+        id, messages, settings: visible(settings), modelPath, folder, project,
         web: web && { today: new Date().toLocaleDateString("ja-JP", { year: "numeric", month: "long", day: "numeric", weekday: "long" }) },
       });
     } finally {
@@ -219,14 +248,7 @@ const api = {
     return file;
   },
   openModelsFolder: () => shell.openPath(store.modelsDir),
-  pickAttachments: async () => {
-    const { filePaths } = await dialog.showOpenDialog(window, { title: "ファイルを添付", properties: ["openFile", "multiSelections"] });
-    return Promise.all(filePaths.map(async (file) => {
-      const { size } = await fs.stat(file);
-      if (size > MAX_ATTACHMENT_BYTES) return { name: path.basename(file), error: "2MBを超えるファイルは添付できません" };
-      return readAttachment(path.basename(file), await fs.readFile(file));
-    }));
-  },
+  pickAttachments: () => pickTextFiles("ファイルを添付"),
   decodeAttachment: ({ name, bytes }) => readAttachment(String(name), Buffer.from(bytes)),
 };
 

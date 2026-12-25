@@ -104,3 +104,19 @@ test("広すぎる場所は作業フォルダにできない", () => {
   assert.ok(rejectRoot("/win/system32", ["/win", undefined]));
   assert.equal(rejectRoot("/home/u/docs", ["/home/u/app-data", "/win"]), null);
 });
+
+test("先頭に付いた作業フォルダ名を取り除き、確認画面にも実際の対象を出す", async (t) => {
+  const { tools, root, asked } = await setup(t);
+  const name = path.basename(root);
+  await fs.writeFile(path.join(root, "p.txt"), "p");
+  assert.equal((await tools.run("read_file", { path: `${name}/p.txt` })).content, "p");
+  assert.ok((await tools.run("move_file", { from: `./${name}/p.txt`, to: `${name}\\q.txt` })).result);
+  assert.deepEqual([asked.at(-1).path, asked.at(-1).to], ["p.txt", "q.txt"]);
+  assert.equal(await read(root, "q.txt"), "p");
+  assert.ok((await tools.run("read_file", { path: `${name}/../../x` })).error);
+  assert.ok((await tools.run("delete_file", { path: `${name}/` })).error); // 作業フォルダ自体は消せない
+  // 同じ名前のフォルダが本当にあるときは、そのまま扱う
+  await fs.mkdir(path.join(root, name));
+  await fs.writeFile(path.join(root, name, "q.txt"), "内側");
+  assert.equal((await tools.run("read_file", { path: `${name}/q.txt` })).content, "内側");
+});

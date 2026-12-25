@@ -31,9 +31,9 @@ export function knownUrls(messages) {
   return urls;
 }
 
-/** この会話に、PC内のファイルの内容や名前が含まれるか。 */
-export function hasLocalData(messages, root) {
-  return Boolean(root) || messages.some((m) => m.attachments?.length || m.tools?.some((t) => !t.name.startsWith("web_")));
+/** この会話に、PC内のファイルの内容や名前が含まれるか。usedFiles は、作業フォルダや参考ファイルを使って作られた回答に付く。 */
+export function hasLocalData(messages, usesFiles) {
+  return Boolean(usesFiles) || messages.some((m) => m.usedFiles || m.attachments?.length || m.tools?.some((t) => !t.name.startsWith("web_")));
 }
 
 /**

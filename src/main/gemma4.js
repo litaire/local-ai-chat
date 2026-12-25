@@ -19,6 +19,12 @@ const entries = (object) => Object.entries(object).filter(([, value]) => value !
  * node-llama-cpp の Gemma 4 対応は、ツールの説明と結果を独自のJSON形式で渡す。
  * モデルが学習した形式と違うため、同じ操作の繰り返しや記号の混入が起きる。ここで公式の形式に直す。
  */
+/** Gemma 4は、検索語の後ろに制御用の文字列（例: }}<tool_call|>）を続けて書くことがある。それ以降を取り除く。 */
+export function cleanQuery(params) {
+  if (typeof params?.query !== "string") return params;
+  return { ...params, query: params.query.replace(/["}\s]*<\|?(?:tool_call|tool_response|channel|turn|")\|?>[\s\S]*$/, "") };
+}
+
 export class Gemma4ToolChatWrapper extends Gemma4ChatWrapper {
   generateAvailableFunctionsSystemText(functions) {
     return LlamaText(Object.entries(functions).flatMap(([name, { description, params }]) => {

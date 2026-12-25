@@ -4,9 +4,10 @@ const $ = (id) => document.getElementById(id);
 const api = window.api;
 const GB = 1e9;
 
-let settings, chats, models, catalog;
+let settings, chats, projects, models, catalog;
 let hardware = null;
 let chat = null;             // 表示中のチャット
+let projectId = null;        // 表示中のチャット、またはプロジェクト画面のプロジェクト
 let attachments = [];
 let running = null;          // { id, chat, message, node } 生成中の回答
 const downloading = new Map(); // モデルID -> { totalSize, downloadedSize }
@@ -18,12 +19,15 @@ function el(tag, props = {}, ...children) {
 }
 
 /* ---------- ダイアログ ---------- */
-function ask(text, initial = null) {
+/** 確認、文字の入力（initial に文字列）、選択（options に選択肢）のいずれかを求める。キャンセルなら null。 */
+function ask(text, initial = null, options = null) {
   return new Promise((resolve) => {
     const dialog = $("prompt-dialog");
-    const input = $("prompt-input");
+    const input = $(options ? "prompt-select" : "prompt-input");
     $("prompt-text").textContent = text;
+    $("prompt-input").hidden = $("prompt-select").hidden = true;
     input.hidden = initial === null;
+    if (options) input.replaceChildren(...options.map(([value, textContent]) => el("option", { value, textContent })));
     input.value = initial ?? "";
     $("prompt-cancel").onclick = () => dialog.close("cancel");
     dialog.returnValue = "cancel";
@@ -35,14 +39,33 @@ function ask(text, initial = null) {
 function setStatus(text) { $("engine-status").textContent = text; }
 
 /* ---------- 履歴 ---------- */
+const findProject = (id) => projects.find((p) => p.id === id);
+
+/** 「2026/12/25 9:05」の形式。時刻の記録がない以前のメッセージでは空になる。 */
+function formatTime(time) {
+  return time ? new Date(time).toLocaleString("ja-JP", { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
+}
+
+const chatItem = (c) => el("div", { className: `chat-item${c.id === chat?.id ? " active" : ""}` },
+  el("button", { className: "open", textContent: c.title, title: c.title, onclick: () => openChat(c.id) }),
+  projects.length ? el("button", { className: "tool", textContent: "移動", ariaLabel: "プロジェクトへ移動", onclick: () => moveChat(c) }) : null,
+  el("button", { className: "tool", textContent: "変更", ariaLabel: "名前を変更", onclick: () => renameChat(c) }),
+  el("button", { className: "tool", textContent: "削除", onclick: () => removeChat(c) }));
+
 function renderChats() {
   const query = $("search").value.trim().toLowerCase();
   const visible = chats.filter((c) => !query || c.title.toLowerCase().includes(query) || c.text.includes(query));
-  $("chat-list").replaceChildren(...visible.map((c) => el("div", { className: `chat-item${c.id === chat?.id ? " active" : ""}` },
-    el("button", { className: "open", textContent: c.title, title: c.title, onclick: () => openChat(c.id) }),
-    el("button", { className: "tool", textContent: "変更", ariaLabel: "名前を変更", onclick: () => renameChat(c) }),
-    el("button", { className: "tool", textContent: "削除", onclick: () => removeChat(c) }),
-  )));
+  $("project-list").replaceChildren(...projects.flatMap((p) => {
+    const inside = visible.filter((c) => c.projectId === p.id);
+    if (query && !inside.length && !p.name.toLowerCase().includes(query)) return [];
+    const open = p.id === projectId || (query && inside.length);
+    return [
+      el("div", { className: `chat-item${p.id === projectId && !chat ? " active" : ""}` }, el("button", { className: "open", textContent: p.name, title: p.name, onclick: () => newChat(p.id) })),
+      open && inside.length ? el("div", { className: "project-chats" }, ...inside.map(chatItem)) : "",
+    ];
+  }));
+  // 削除されたプロジェクトの会話は、通常の会話として出す
+  $("chat-list").replaceChildren(...visible.filter((c) => !findProject(c.projectId)).map(chatItem));
 }
 
 async function refreshChats() {
@@ -54,13 +77,18 @@ const loadChat = (id) => (running?.chat.id === id ? running.chat : api.getChat(i
 
 async function openChat(id) {
   chat = await loadChat(id);
+  projectId = findProject(chat.projectId)?.id ?? null;
+  renderProjectBar();
   renderChats();
   renderMessages();
   $("input").focus();
 }
 
-function newChat() {
+/** 新しい会話の画面を出す。プロジェクトを指定すると、その設定画面を兼ねる。 */
+function newChat(inProject = null) {
   chat = null;
+  projectId = inProject;
+  renderProjectBar();
   renderChats();
   renderMessages();
   $("input").focus();
@@ -75,12 +103,97 @@ async function renameChat({ id, title }) {
   await refreshChats();
 }
 
+async function moveChat({ id, title, projectId: from }) {
+  const to = await ask(`「${title}」の移動先`, findProject(from)?.id ?? "", [["", "プロジェクトに入れない"], ...projects.map((p) => [p.id, p.name])]);
+  if (to === null) return;
+  const target = chat?.id === id ? chat : await loadChat(id);
+  if (to) target.projectId = to;
+  else delete target.projectId;
+  await api.saveChat(target);
+  if (chat === target) projectId = to || null;
+  renderProjectBar();
+  await refreshChats();
+}
+
 async function removeChat({ id, title }) {
   if (running?.chat.id === id) return setStatus("回答の生成中は削除できません");
   if (!await ask(`「${title}」を削除しますか？ 元に戻せません。`)) return;
   await api.deleteChat(id);
-  if (chat?.id === id) newChat();
+  if (chat?.id === id) newChat(projectId);
   await refreshChats();
+}
+
+/* ---------- プロジェクト ---------- */
+async function refreshProjects() {
+  projects = await api.listProjects();
+  renderProjectBar();
+  renderChats();
+}
+
+async function createProject() {
+  const name = await ask("新しいプロジェクトの名前", "");
+  if (!name) return;
+  const id = crypto.randomUUID();
+  await api.createProject({ id, name });
+  await refreshProjects();
+  newChat(id);
+}
+
+async function renameProject({ id, name }) {
+  const next = await ask("プロジェクトの名前", name);
+  if (!next) return;
+  await api.updateProject({ id, name: next });
+  await refreshProjects();
+  renderMessages();
+}
+
+async function removeProject({ id, name }) {
+  if (running?.chat.projectId === id) return setStatus("回答の生成中は削除できません");
+  if (!await ask(`プロジェクト「${name}」を削除しますか？ 指示と参考ファイルは元に戻せません。中の会話は残り、「チャット」の一覧に移ります。`)) return;
+  await api.deleteProject(id);
+  await refreshProjects();
+  newChat();
+}
+
+async function changeProjectFiles(action) {
+  try {
+    const { failed = [] } = await action() ?? {};
+    setStatus(failed.map((f) => `${f.name}: ${f.error}`).join(" / "));
+  } catch (error) {
+    setStatus(error.message);
+  }
+  await refreshProjects();
+  if (!chat) renderMessages();
+}
+
+function renderProjectBar() {
+  const project = findProject(projectId);
+  const used = [project?.instructions.trim() && "指示", project?.files.length && `参考ファイル${project.files.length}件`].filter(Boolean).join("と");
+  $("project-bar").replaceChildren(project ? el("button", { title: "プロジェクトの設定を開く", textContent: `プロジェクト: ${project.name}${used ? `（${used}を使用）` : ""}`, onclick: () => newChat(project.id) }) : "");
+}
+
+function projectPage(project) {
+  const area = el("textarea", { id: "project-instructions", rows: 5, maxLength: 8000, value: project.instructions, placeholder: "例: 結論から先に、箇条書きで答えてください" });
+  area.onchange = async () => {
+    try {
+      await api.updateProject({ id: project.id, instructions: area.value });
+      await refreshProjects();
+      setStatus("指示を保存しました");
+    } catch (error) {
+      setStatus(`保存できませんでした: ${error.message}`);
+    }
+  };
+  return el("div", { className: "project" },
+    el("div", { className: "title" }, el("h1", { textContent: project.name }),
+      el("button", { textContent: "名前を変更", onclick: () => renameProject(project) }), el("button", { textContent: "削除", onclick: () => removeProject(project) })),
+    el("p", { className: "note", textContent: "下の欄から送信すると、このプロジェクトの新しい会話が始まります。指示と参考ファイルは、中のすべての会話で使われます。" }),
+    el("h2", { textContent: "共通の指示" }), area,
+    el("h2", { textContent: "参考ファイル" }),
+    el("p", { className: "note", textContent: "追加した時点の内容を保存します。元のファイルを直したら、もう一度追加すると置き換わります。テキスト形式のみ、1件2MBまでです。" }),
+    ...project.files.map((f) => el("div", { className: "model" },
+      el("div", { className: "info" }, f.name, el("small", { textContent: `${f.length.toLocaleString("ja-JP")}文字` })),
+      el("button", { textContent: "外す", ariaLabel: `${f.name}を外す`, onclick: () => changeProjectFiles(() => api.removeProjectFile({ id: project.id, name: f.name })) }))),
+    el("div", { className: "row" }, el("button", { id: "add-project-files", textContent: "ファイルを追加", onclick: () => changeProjectFiles(() => api.addProjectFiles(project.id)) })));
 }
 
 /* ---------- メッセージ ---------- */
@@ -91,12 +204,14 @@ function messageNode(message, index) {
     node.append(el("div", { className: "body", textContent: message.content }));
     const edit = el("button", { textContent: "編集", onclick: () => editMessage(index) });
     const copy = el("button", { textContent: "コピー", onclick: () => copyText(message.content, copy) });
-    node.append(el("div", { className: "actions" }, edit, copy));
+    node.append(el("div", { className: "actions" }, timeLabel(message), edit, copy));
   } else {
     updateAssistant(node, message, index);
   }
   return node;
 }
+
+const timeLabel = ({ createdAt }) => (createdAt ? el("time", { dateTime: new Date(createdAt).toISOString(), textContent: formatTime(createdAt) }) : null);
 
 function updateAssistant(node, message, index) {
   const live = running?.message === message;
@@ -126,7 +241,7 @@ function updateAssistant(node, message, index) {
   if (message.error) node.append(el("p", { className: "error", textContent: message.error }));
   const copy = el("button", { textContent: "コピー", onclick: () => copyText(message.content, copy) });
   const info = [message.model, message.tokensPerSecond && `${message.tokensPerSecond.toFixed(1)} トークン/秒`, message.stopped && "停止しました"].filter(Boolean).join("・");
-  node.append(el("div", { className: "actions" },
+  node.append(el("div", { className: "actions" }, timeLabel(message),
     message.content ? copy : null,
     index === chat.messages.length - 1 ? el("button", { textContent: "再生成", onclick: () => regenerate(index) }) : null,
     el("span", { textContent: info })));
@@ -134,6 +249,10 @@ function updateAssistant(node, message, index) {
 
 function renderMessages() {
   const box = $("messages");
+  if (!chat && models.length && findProject(projectId)) {
+    box.replaceChildren(projectPage(findProject(projectId)));
+    return;
+  }
   if (!chat) {
     box.replaceChildren(el("div", { className: "empty" },
       el("h1", { textContent: models.length ? "何を手伝いましょうか？" : "はじめにモデルを入れましょう" }),
@@ -157,8 +276,8 @@ async function submit() {
   const content = input.value.trim();
   if (running || !content) return;
   if (!settings.modelFile) return openModels();
-  chat ??= { id: crypto.randomUUID(), title: content.replace(/\s+/g, " ").slice(0, 30), createdAt: Date.now(), messages: [] };
-  chat.messages.push({ role: "user", content, ...(attachments.length && { attachments }) });
+  chat ??= { id: crypto.randomUUID(), title: content.replace(/\s+/g, " ").slice(0, 30), createdAt: Date.now(), messages: [], ...(projectId && { projectId }) };
+  chat.messages.push({ role: "user", content, createdAt: Date.now(), ...(attachments.length && { attachments }) });
   input.value = "";
   attachments = [];
   renderAttachments();
@@ -168,7 +287,8 @@ async function submit() {
 
 async function generate() {
   const target = chat;
-  const message = { role: "assistant", content: "", thought: "", model: modelLabel(settings.modelFile) };
+  const project = findProject(target.projectId);
+  const message = { role: "assistant", content: "", thought: "", model: modelLabel(settings.modelFile), ...((settings.workFolder || project?.files.length) && { usedFiles: true }) };
   const history = structuredClone(target.messages);
   target.messages.push(message);
   target.updatedAt = Date.now();
@@ -180,17 +300,18 @@ async function generate() {
     // 生成中に閉じても入力は残るよう、先に入力までを保存する
     await api.saveChat({ ...target, messages: history });
     await refreshChats();
-    const result = await api.generate({ id, messages: history });
+    const result = await api.generate({ id, messages: history, projectId: project?.id });
     message.tokensPerSecond = result.tokensPerSecond;
     if (result.stopReason === "abort") message.stopped = true;
     else if (!message.content.trim()) {
       message.error = message.tools?.length
-        ? "ファイル操作の後の説明がありませんでした。実際に行った操作は上の一覧で確認してください。"
+        ? "操作の後の説明がありませんでした。実際に行った操作は上の一覧で確認してください。"
         : "回答が空でした。「再生成」を試すか、大きめのモデルに切り替えてください。";
     }
   } catch (error) {
     message.error = error.message;
   }
+  message.createdAt = Date.now(); // 返信の時刻は、答え終わった時刻とする
   if (!message.thought) delete message.thought;
   running = null;
   updateSendButton();
@@ -220,6 +341,7 @@ function editMessage(index) {
       if (!content || running) return;
       if (!settings.modelFile) return openModels();
       message.content = content;
+      message.createdAt = Date.now();
       chat.messages.length = index + 1;
       await generate();
     } })));
@@ -270,6 +392,7 @@ function describeTool({ name, params = {}, result }) {
     list_files: `一覧を確認: ${target}`, search_files: `検索: ${params.query}`, read_file: `読み取り: ${target}`,
     create_file: `作成: ${target}`, create_folder: `フォルダを作成: ${target}`, edit_file: `編集: ${target}`,
     move_file: `移動: ${params.from} → ${params.to}`, delete_file: `ごみ箱へ移動: ${target}`,
+    project_search: `参考ファイルを検索: ${params.query}`, project_read: `参考ファイルを読む: ${params.name}`,
     web_search: `Web検索: ${params.query}`, web_read: `ページを読む: ${params.url}`,
   }[name] ?? name;
   return result?.error ? `${label}（未実行: ${result.error}）` : label;
@@ -492,7 +615,8 @@ function resizeInput() {
 }
 
 function bindEvents() {
-  $("new-chat").onclick = newChat;
+  $("new-chat").onclick = () => newChat();
+  $("new-project").onclick = createProject;
   $("search").oninput = renderChats;
   $("open-models").onclick = openModels;
   $("open-settings").onclick = openSettings;
@@ -541,7 +665,7 @@ function bindEvents() {
 
 async function start() {
   const state = await api.getState();
-  ({ settings, chats, models, catalog } = state);
+  ({ settings, chats, projects, models, catalog } = state);
   $("version").textContent = `バージョン ${state.version}`;
   $("thinking").checked = settings.thinking;
   $("web").checked = settings.webSearch;

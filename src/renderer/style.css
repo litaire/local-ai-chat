@@ -15,7 +15,10 @@ button.primary:hover { filter: brightness(1.1); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 input, select, textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 5px 10px; }
 #sidebar { background: var(--side); border-right: 1px solid var(--line); padding: 12px; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
-#chat-list { flex: 1; overflow-y: auto; min-height: 0; }
+#history { flex: 1; overflow-y: auto; min-height: 0; }
+.side-head { display: flex; justify-content: space-between; align-items: center; color: var(--muted); font-size: 12px; padding: 0 4px 2px 10px; }
+.side-head button { border: 0; padding: 0 8px; font-size: 15px; } #project-list { margin-bottom: 12px; }
+.project-chats { margin-left: 14px; border-left: 1px solid var(--line); padding-left: 4px; }
 .chat-item { display: flex; align-items: center; border-radius: 8px; }
 .chat-item:hover, .chat-item.active { background: var(--soft); }
 .chat-item button { border: 0; background: none; }
@@ -63,7 +66,7 @@ dialog::backdrop { background: rgb(0 0 0 / .45); }
 .dialog-head { display: flex; justify-content: space-between; align-items: center; } .dialog-head h2 { margin: 0; font-size: 19px; } .dialog-head button { border: 0; }
 dialog h3 { font-size: 14px; margin: 18px 0 4px; }
 #settings-dialog label { display: block; margin-top: 14px; } #settings-dialog label > :is(textarea, select, input) { display: block; width: 100%; margin-top: 4px; }
-#prompt-dialog { width: 400px; } #prompt-dialog input { width: 100%; }
+#prompt-dialog { width: 400px; } #prompt-dialog :is(input, select) { width: 100%; }
 .model { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .model .info { flex: 1; min-width: 0; overflow-wrap: anywhere; } .model .info small { display: block; color: var(--muted); }
 .model button { white-space: nowrap; }
@@ -85,3 +88,7 @@ progress { width: 100%; accent-color: var(--accent); }
 .sources a { border: 1px solid var(--line); border-radius: 8px; padding: 1px 10px; text-decoration: none; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 [hidden] { display: none !important; }
 #prompt-text { white-space: pre-line; overflow-wrap: anywhere; }
+#project-bar { display: flex; margin-bottom: 6px; } #project-bar button { border: 0; padding: 2px 8px; font-size: 13px; color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project { max-width: 780px; margin: 0 auto; } .project h1 { font-size: 22px; margin: 0; flex: 1; min-width: 0; overflow-wrap: anywhere; } .project h2 { font-size: 15px; margin: 24px 0 4px; }
+.project .title { display: flex; gap: 8px; align-items: flex-start; } .project .title button { white-space: nowrap; }
+.project textarea { width: 100%; resize: vertical; } .project .note { margin: 4px 0 8px; } .project .model { padding: 6px 0; }

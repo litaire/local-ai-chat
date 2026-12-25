@@ -47,13 +47,25 @@ export class FileTools {
   async run(name, params) {
     if (!Object.hasOwn(FileTools.tools, name)) return { error: "存在しない操作です" };
     try {
-      return await FileTools.tools[name].call(this, params ?? {});
+      return await FileTools.tools[name].call(this, await this.dropRootName(params ?? {}));
     } catch (error) {
       if (error instanceof ToolError) return { error: error.message };
       const known = { ENOENT: "見つかりません", EACCES: "アクセスが許可されていません", EPERM: "アクセスが許可されていません", EBUSY: "ほかのアプリが使用中です", EEXIST: "同じ名前がすでにあります", ENOTDIR: "フォルダではありません" };
       const similar = error.code === "ENOENT" ? await this.findSimilar(params) : [];
       return { error: known[error.code] ?? `失敗しました: ${error.message}`, ...(similar.length && { similar }) };
     }
+  }
+
+  /** モデルはパスの先頭に作業フォルダの名前を付けがちなので、同じ名前のものが中になければ取り除く。 */
+  async dropRootName(params) {
+    const name = path.basename(this.root);
+    if (await exists(path.join(this.root, name))) return params;
+    const fix = (value) => {
+      if (typeof value !== "string") return value;
+      const cleaned = value.trim().replaceAll("\\", "/").replace(/^\.\//, "");
+      return cleaned.startsWith(`${name}/`) ? cleaned.slice(name.length + 1) : value;
+    };
+    return { ...params, ...Object.fromEntries(["path", "from", "to"].filter((key) => key in params).map((key) => [key, fix(params[key])])) };
   }
 
   /** 見つからなかったとき、同じ名前のファイルが別の場所にあれば候補として返す。 */
