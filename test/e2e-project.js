@@ -72,24 +72,26 @@ const chooseFolder = async (name) => {
   await fs.mkdir(dir, { recursive: true });
   await app.evaluate(({ dialog }, p) => { dialog.showOpenDialog = async () => ({ filePaths: [p] }); }, dir);
 };
-const change = async (value) => {
-  await page.click("#folder button");
-  await page.selectOption("#prompt-select", value);
-  await page.click("#prompt-dialog button.primary");
-};
+const openFolders = () => page.click("#folder button");
+const closeFolders = () => page.locator("#folder-dialog [data-close]").click();
 assert.equal(await folder(), "フォルダを使う");
 await page.click("#project-bar button");
 await chooseFolder("共通資料");
-await page.click("#pick-project-folder");
-await page.locator("#project-folder").waitFor();
+await page.click("#add-project-folder");
+await page.locator(".project .model", { hasText: "共通資料" }).waitFor();
 await shot("project-folder");
 await folderIs("フォルダ: 共通資料（プロジェクト）");
 await item("#project-list", "出張").locator(".open").click();
 await folderIs("フォルダ: 共通資料（プロジェクト）");
+// チャットで加えると、プロジェクトの分に足した、このチャットだけの設定になる
+await openFolders();
 await chooseFolder("個別");
-await change("pick");
-await folderIs("フォルダ: 個別");
+await page.click("#add-folder");
+await folderIs("フォルダ2件: 共通資料、個別");
+await page.click("#add-folder"); // 同じフォルダは加えられない
+await page.locator("#folder-error", { hasText: "個別" }).waitFor();
 await shot("chat-folder");
+await closeFolders();
 // ほかのチャットには影響しない
 await page.click("#project-list .chat-item .open");
 await folderIs("フォルダ: 共通資料（プロジェクト）");
@@ -97,11 +99,15 @@ await item("#chat-list", "以前の会話").locator(".open").click();
 await folderIs("フォルダを使う");
 await item("#project-list", "社内規程").locator(".open").first().click();
 await item("#project-list", "出張").locator(".open").click();
+await folderIs("フォルダ2件: 共通資料、個別");
+await openFolders();
+await page.locator("#folder-list .model", { hasText: "共通資料" }).getByText("外す").click();
 await folderIs("フォルダ: 個別");
-await change("none");
+await page.locator("#folder-list button").click();
 await folderIs("フォルダ: 使わない");
-await change("inherit");
+await page.click("#inherit-folders");
 await folderIs("フォルダ: 共通資料（プロジェクト）");
+await closeFolders();
 // 送信前の新しいチャットで選んだフォルダも、そのチャットに残る
 await page.click("#new-chat");
 await folderIs("フォルダを使う");
@@ -117,13 +123,13 @@ await folderIs("フォルダ: 新規用");
 await page.evaluate(async () => {
   const { chats, projects } = await window.api.getState();
   const chat = await window.api.getChat(chats.find((c) => c.title === "こんにちは").id);
-  await window.api.saveChat({ ...chat, folder: "/etc" });
-  await window.api.updateProject({ id: projects[0].id, folder: "/etc" });
+  await window.api.saveChat({ ...chat, folders: ["/etc"] });
+  await window.api.updateProject({ id: projects[0].id, folders: ["/etc"] });
 });
 assert.ok(!(await page.evaluate(async () => {
   const { chats, projects } = await window.api.getState();
-  return Promise.all(chats.map((c) => window.api.getFolder({ chatId: c.id, projectId: projects[0].id })));
-})).some((f) => [f.path, f.projectFolder].includes("/etc")));
+  return Promise.all(chats.map((c) => window.api.getFolders({ chatId: c.id, projectId: projects[0].id })));
+})).some((f) => [...f.paths, ...f.projectPaths].includes("/etc")));
 await page.evaluate(async () => { const { chats } = await window.api.getState(); await window.api.deleteChat(chats.find((c) => c.title === "こんにちは").id); });
 await page.fill("#search", "x"); // 一覧を描き直す
 await page.fill("#search", "");

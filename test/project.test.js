@@ -73,23 +73,41 @@ test("作業フォルダは、チャット、プロジェクトの順に決ま�
   await store.init();
   await store.createProject({ id: "p", name: "仕事" });
   const target = { chatId: "c", projectId: "p" };
-  assert.deepEqual(await store.getFolder(target), { path: null, own: false, projectFolder: null });
-  await store.setProjectFolder("p", "/共通");
-  assert.deepEqual(await store.getFolder(target), { path: "/共通", own: false, projectFolder: "/共通" });
-  assert.equal((await store.getFolder({ chatId: "c" })).path, null); // プロジェクトの外では使わない
-  await store.setChatFolder("c", "/個別");
-  assert.equal((await store.getFolder(target)).path, "/個別");
-  assert.equal((await store.getFolder({ chatId: "other", projectId: "p" })).path, "/共通");
-  await store.setChatFolder("c", null);
-  assert.deepEqual(await store.getFolder(target), { path: null, own: true, projectFolder: "/共通" });
-  await store.setChatFolder("c", undefined);
-  assert.equal((await store.getFolder(target)).path, "/共通");
-  await store.setChatFolder("c", "/個別");
+  assert.deepEqual(await store.getFolders(target), { paths: [], own: false, projectPaths: [] });
+  await store.setProjectFolders("p", ["/共通", "/共通2"]);
+  assert.deepEqual(await store.getFolders(target), { paths: ["/共通", "/共通2"], own: false, projectPaths: ["/共通", "/共通2"] });
+  assert.deepEqual((await store.getFolders({ chatId: "c" })).paths, []); // プロジェクトの外では使わない
+  await store.setChatFolders("c", ["/個別"]);
+  assert.deepEqual((await store.getFolders(target)).paths, ["/個別"]);
+  assert.deepEqual((await store.getFolders({ chatId: "other", projectId: "p" })).paths, ["/共通", "/共通2"]);
+  await store.setChatFolders("c", []);
+  assert.deepEqual(await store.getFolders(target), { paths: [], own: true, projectPaths: ["/共通", "/共通2"] });
+  await store.setChatFolders("c", undefined);
+  assert.equal((await store.getFolders(target)).own, false);
+  await store.setChatFolders("c", ["/個別"]);
   await store.deleteChat("c");
-  assert.equal((await store.getFolder(target)).own, false);
-  await store.updateProject({ id: "p", name: "x", folder: "/etc" });
-  assert.equal((await store.getProject("p")).folder, "/共通");
-  assert.throws(() => store.setChatFolder("../x", "/etc"));
+  assert.equal((await store.getFolders(target)).own, false);
+  await store.updateProject({ id: "p", name: "x", folders: ["/etc"] });
+  assert.deepEqual((await store.getProject("p")).folders, ["/共通", "/共通2"]);
+  assert.throws(() => store.setChatFolders("../x", ["/etc"]));
+});
+
+test("0.11.0までの、1つだけの作業フォルダの設定を引き継ぐ", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "folder-"));
+  t.after(() => fs.rm(root, { recursive: true }));
+  const store = new Store(root);
+  await store.init();
+  await store.createProject({ id: "p", name: "仕事" });
+  const file = path.join(root, "projects", "p.json");
+  await fs.writeFile(file, JSON.stringify({ ...JSON.parse(await fs.readFile(file, "utf8")), folders: undefined, folder: "/共通" }));
+  await fs.writeFile(path.join(root, "folders.json"), JSON.stringify({ a: "/個別", b: null }));
+  const paths = async (chatId) => (await store.getFolders({ chatId, projectId: "p" })).paths;
+  assert.deepEqual([await paths("a"), await paths("b"), await paths("c")], [["/個別"], [], ["/共通"]]);
+  assert.deepEqual((await store.listProjects())[0].folders, ["/共通"]);
+  await store.updateProject({ id: "p", name: "改名" });
+  assert.deepEqual(await paths("c"), ["/共通"]);
+  await store.setProjectFolders("p", []);
+  assert.deepEqual(await paths("c"), []);
 });
 
 test("以前の共通の作業フォルダは、それまでのチャットにだけ引き継ぐ", async (t) => {
@@ -100,8 +118,8 @@ test("以前の共通の作業フォルダは、それまでのチャットに�
   await fs.writeFile(path.join(root, "settings.json"), JSON.stringify({ workFolder: "/前の", theme: "dark" }));
   for (let i = 0; i < 2; i++) await new Store(root).init();
   const store = new Store(root);
-  assert.equal((await store.getFolder({ chatId: "old" })).path, "/前の");
-  assert.equal((await store.getFolder({ chatId: "new" })).path, null);
+  assert.deepEqual((await store.getFolders({ chatId: "old" })).paths, ["/前の"]);
+  assert.deepEqual((await store.getFolders({ chatId: "new" })).paths, []);
   const settings = JSON.parse(await fs.readFile(path.join(root, "settings.json"), "utf8"));
   assert.deepEqual([settings.theme, "workFolder" in settings], ["dark", false]);
 });

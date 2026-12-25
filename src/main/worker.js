@@ -118,7 +118,7 @@ function buildFunctions(defs, id, signal, readLimit, onTool) {
   return Object.fromEntries(Object.entries(defs).map(([name, def]) => [name, { ...def, handler: (params) => request(name, cleanQuery(params)) }]));
 }
 
-async function generate({ id, messages, settings, modelPath, folder, project, web, memory, imageTopic }) {
+async function generate({ id, messages, settings, modelPath, folders, project, web, memory, imageTopic }) {
   if (generating) throw new Error("別の回答を生成中です");
   const controller = new AbortController();
   generating = { id, controller };
@@ -138,7 +138,7 @@ async function generate({ id, messages, settings, modelPath, folder, project, we
     // 参考ファイルは、収まるなら全文を渡し、長ければツールで必要な部分だけを読ませる
     const fullFiles = projectFiles.length ? projectFilesPrompt(projectFiles, { full: true }) : "";
     const projectTools = namesOnly || fullFiles.length > context.contextSize * 8 || countTokens(fullFiles) + promptTokens > context.contextSize * 0.5;
-    const useTools = Boolean(folder || web || memory?.canEdit || (projectFiles.length && projectTools));
+    const useTools = Boolean(folders || web || memory?.canEdit || (projectFiles.length && projectTools));
     // 考える過程がないと、モデルがツールを呼び出さずに済ませてしまうことが多い
     const thinking = settings.thinking || useTools;
     const system = [
@@ -146,7 +146,7 @@ async function generate({ id, messages, settings, modelPath, folder, project, we
       memory?.texts.length && memoryPrompt(memory.texts),
       project && projectInstructions(project),
       projectFiles.length && (projectTools ? projectFilesPrompt(projectFiles, { full: false }) : fullFiles),
-      folder && filePrompt(folder.name, folder.files),
+      folders && filePrompt(folders.names, folders.files),
       web && webPrompt(web.today),
       memory?.canEdit && MEMORY_EDIT_PROMPT,
       memory?.off && MEMORY_OFF_PROMPT,
@@ -166,7 +166,7 @@ async function generate({ id, messages, settings, modelPath, folder, project, we
     });
     if (useTools && chatWrapper.wrapperName === "Gemma 4") chatWrapper = new Gemma4ToolChatWrapper({ reasoning: thinking });
     // Web検索だけなら、回答を早く始められるよう短くする。Gemma 4の12B以上は、考えなくても正しく検索できる
-    const webOnly = !folder && !(projectFiles.length && projectTools);
+    const webOnly = !folders && !(projectFiles.length && projectTools);
     const toolThoughtTokens = !webOnly ? 1024 : chatWrapper.wrapperName === "Gemma 4" && model.size > LARGE_MODEL_BYTES ? 0 : 512;
     session = new LlamaChatSession({ contextSequence: sequence, chatWrapper });
     session.setChatHistory(history);
@@ -186,7 +186,7 @@ async function generate({ id, messages, settings, modelPath, folder, project, we
       temperature: settings.temperature,
       maxTokens: settings.maxTokens,
       ...(useTools && {
-        functions: buildFunctions({ ...(folder && FILE_TOOLS), ...(projectFiles.length && projectTools && PROJECT_TOOLS), ...(web && WEB_TOOLS), ...(memory?.canEdit && MEMORY_TOOLS) }, id, controller.signal, Math.floor(context.contextSize * 0.25), onTool),
+        functions: buildFunctions({ ...(folders && FILE_TOOLS), ...(projectFiles.length && projectTools && PROJECT_TOOLS), ...(web && WEB_TOOLS), ...(memory?.canEdit && MEMORY_TOOLS) }, id, controller.signal, Math.floor(context.contextSize * 0.25), onTool),
         documentFunctionParams: true,
         maxParallelFunctionCalls: 1,
       }),

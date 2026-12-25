@@ -10,7 +10,7 @@ import { decodeText } from "./decode.js";
 import { DocumentReader } from "./document-reader.js";
 import { isDocument } from "./documents.js";
 import { Engine } from "./engine.js";
-import { FileTools, MAX_DOCUMENT_BYTES, rejectRoot } from "./files.js";
+import { FileTools, MAX_DOCUMENT_BYTES, rejectOverlap, rejectRoot } from "./files.js";
 import { chooseGpu } from "./gpu.js";
 import { attachedFiles } from "./history.js";
 import { ImageMaker } from "./image.js";
@@ -60,6 +60,8 @@ function askUser(request) {
   });
 }
 
+const setFolders = ({ chatId, projectId }, paths) => (chatId ? store.setChatFolders(chatId, paths) : store.setProjectFolders(projectId, paths));
+
 function answerConfirm({ requestId, allow }) {
   if (confirming?.requestId !== requestId) return;
   const { resolve } = confirming;
@@ -84,7 +86,7 @@ async function handleToolCall({ id, toolId, name, params, readLimit }) {
     const confirm = async (request) => {
       // 断られた後もモデルが頼み続けることがあるため、2回断られたらその回答では確認を出さない
       if (activeRun !== run || run.denied >= 2) return false;
-      const allowed = await askUser({ ...request, ...(run.root && { folder: run.root }) });
+      const allowed = await askUser(request);
       if (!allowed) run.denied++;
       return allowed && activeRun === run; // 停止した後に許可が届いても実行しない
     };
@@ -100,8 +102,8 @@ async function handleToolCall({ id, toolId, name, params, readLimit }) {
     } else if (name.startsWith("project_")) {
       result = runProjectTool(run.projectFiles, name, params, readLimit);
     } else {
-      result = run.root
-        ? await new FileTools({ root: run.root, readLimit, trash: (target) => shell.trashItem(target), readDocument, confirm }).run(name, params)
+      result = run.roots.length
+        ? await new FileTools({ roots: run.roots, readLimit, trash: (target) => shell.trashItem(target), readDocument, confirm }).run(name, params)
         : { error: "作業フォルダが選ばれていません" };
     }
     notify({ type: "tool", id, name, params, result });
@@ -235,24 +237,25 @@ async function readAttachment(name, buffer) {
 async function generate({ id, messages, chatId, projectId, canDraw }) {
   const settings = await store.getSettings();
   const { modelPath, contextSize } = await whenSelected(() => selectModel(settings));
-  const { path: root } = await store.getFolder({ chatId, projectId });
-  if (root) await fs.access(root).catch(() => { throw new Error(`作業フォルダが見つかりません。選び直すか、使わない設定にしてください。（${root}）`); });
+  const { paths: roots } = await store.getFolders({ chatId, projectId });
+  for (const root of roots) await fs.access(root).catch(() => { throw new Error(`作業フォルダが見つかりません。画面上部の「フォルダ」から外すか、元の場所に戻してください。（${root}）`); });
   const project = projectId ? await store.getProject(projectId) : null;
   const projectFiles = [...attachedFiles(messages), ...(project?.files ?? [])]; // 同じ名前なら添付を優先する
   const web = settings.webSearch
     ? {
       urls: knownUrls([...messages, { role: "user", content: project?.instructions ?? "" }]),
-      apiKey: decryptKey(settings), askBeforeSearch: hasLocalData(messages, root || projectFiles.length),
+      apiKey: decryptKey(settings), askBeforeSearch: hasLocalData(messages, roots.length || projectFiles.length),
     }
     : null;
   const memories = settings.memory ? await store.listMemories() : [];
   const memoryAsked = mentionsMemory(messages);
   const canEditMemory = settings.memory && memoryAsked;
-  if (root || web || projectFiles.length || canEditMemory) activeRun = { id, root, web, projectFiles, memories, canEditMemory, denied: 0, controller: new AbortController() };
+  if (roots.length || web || projectFiles.length || canEditMemory) activeRun = { id, roots, web, projectFiles, memories, canEditMemory, denied: 0, controller: new AbortController() };
   try {
-    const folder = root ? { name: path.basename(root), files: await new FileTools({ root }).overview() } : null;
+    const tools = roots.length ? new FileTools({ roots }) : null;
+    const folders = tools && { names: tools.folders.map(({ name }) => name), files: await tools.overview() };
     return await engine.call("generate", {
-      id, messages, settings: { ...visible(settings), contextSize }, modelPath, folder, project,
+      id, messages, settings: { ...visible(settings), contextSize }, modelPath, folders, project,
       imageTopic: canDraw ? (canMakeImage(messages.at(-1)) || previousImage(messages)) && "answer" : asksForImage(messages.at(-1)) && "guide",
       memory: { texts: memories.map((m) => m.text), canEdit: canEditMemory, off: memoryAsked && !settings.memory },
       web: web && { today: new Date().toLocaleDateString("ja-JP", { year: "numeric", month: "long", day: "numeric", weekday: "long" }) },
@@ -454,25 +457,27 @@ const api = {
     return engine.call("stop", { id });
   },
   answerConfirm,
-  getFolder: (target) => store.getFolder(target),
-  /** chatId があればそのチャットに、なければプロジェクトに、選んだフォルダを設定する。 */
-  pickFolder: async ({ chatId, projectId }) => {
-    const { path: chat, projectFolder } = await store.getFolder({ chatId, projectId });
+  getFolders: (target) => store.getFolders(target),
+  /** chatId があればそのチャットに、なければプロジェクトに、選んだフォルダを加える。チャットは、プロジェクトの分を引き継いだ上に加える。 */
+  addFolder: async ({ chatId, projectId }) => {
+    const { paths } = await store.getFolders({ chatId, projectId });
     const { filePaths } = await dialog.showOpenDialog(window, {
       title: chatId ? "このチャットでAIに使わせるフォルダを選ぶ" : "プロジェクトでAIに使わせるフォルダを選ぶ",
-      defaultPath: (chatId ? chat : projectFolder) ?? undefined, properties: ["openDirectory", "createDirectory"],
+      defaultPath: paths.at(-1), properties: ["openDirectory", "createDirectory"],
     });
     if (!filePaths.length) return;
     const root = await fs.realpath(filePaths[0]);
     const { SystemRoot, ProgramFiles, ProgramData } = process.env;
-    const reason = rejectRoot(root, [SystemRoot, ProgramFiles, process.env["ProgramFiles(x86)"], ProgramData, app.getPath("userData"), path.dirname(app.getPath("exe"))]);
+    const reason = rejectRoot(root, [SystemRoot, ProgramFiles, process.env["ProgramFiles(x86)"], ProgramData, app.getPath("userData"), path.dirname(app.getPath("exe"))]) ?? rejectOverlap(root, paths);
     if (reason) throw new Error(reason);
-    await (chatId ? store.setChatFolder(chatId, root) : store.setProjectFolder(projectId, root));
+    await setFolders({ chatId, projectId }, [...paths, root]);
   },
-  /** フォルダを使わない設定にする。inherit なら、チャットをプロジェクトの設定に従う状態に戻す。 */
-  clearFolder: ({ chatId, projectId, inherit }) => (chatId
-    ? store.setChatFolder(chatId, inherit ? undefined : null)
-    : store.setProjectFolder(projectId, null)),
+  removeFolder: async ({ chatId, projectId, path: removed }) => {
+    const { paths } = await store.getFolders({ chatId, projectId });
+    await setFolders({ chatId, projectId }, paths.filter((folder) => folder !== removed));
+  },
+  /** チャットを、プロジェクトの設定に従う状態に戻す。 */
+  inheritFolders: ({ chatId }) => store.setChatFolders(chatId, undefined),
   downloadModel: async (id) => {
     const item = CATALOG.find((m) => m.id === id);
     if (!item) throw new Error("不明なモデルです");

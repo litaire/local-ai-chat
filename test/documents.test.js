@@ -81,7 +81,7 @@ test("作業フォルダの文書を読み、検索できる。書き換えと�
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "文書-"));
   await fs.writeFile(path.join(root, "請求書.pdf"), await fixture("請求書.pdf"));
   await fs.writeFile(path.join(root, "壊れ.docx"), "x");
-  const tools = new FileTools({ root, readDocument: extractDocument, confirm: () => { throw new Error("確認は出ないはず"); } });
+  const tools = new FileTools({ roots: [root], readDocument: extractDocument, confirm: () => { throw new Error("確認は出ないはず"); } });
   assert.match((await tools.run("read_file", { path: "請求書.pdf" })).content, /48,600円/);
   assert.deepEqual((await tools.run("search_files", { query: "青空銀行" })).hits, [{ path: "請求書.pdf", line: 8, text: "振込先は青空銀行" }]);
   assert.match((await tools.run("read_file", { path: "壊れ.docx" })).error, /壊れ/);

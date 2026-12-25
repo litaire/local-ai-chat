@@ -11,6 +11,7 @@ const MAX_SEARCH_MS = 30000;
 const MAX_LIST = 200;
 const MAX_SCAN = 5000;
 const MAX_HITS = 30;
+const MAX_FOLDERS = 10;
 
 class ToolError extends Error {}
 
@@ -36,13 +37,39 @@ export function rejectRoot(root, protectedDirs = []) {
   return null;
 }
 
+/** 登録済みのフォルダと重なるなら理由を返す。同じファイルを2通りのパスで扱わないようにする。 */
+export function rejectOverlap(root, roots) {
+  if (roots.length >= MAX_FOLDERS) return `作業フォルダは${MAX_FOLDERS}個までです。`;
+  for (const other of roots) {
+    if (path.relative(other, root) === "") return `「${path.basename(other)}」は登録済みです。`;
+    if (isInside(other, root)) return `登録済みの「${path.basename(other)}」に含まれているため、追加しなくても使えます。`;
+    if (isInside(root, other)) return `登録済みの「${path.basename(other)}」を含むフォルダです。先に「${path.basename(other)}」を外してください。`;
+  }
+  return null;
+}
+
+/** AIとのやりとりで使う名前を付ける。同じ名前のフォルダは「資料」「資料 (2)」のように区別する。 */
+export function nameFolders(roots) {
+  const used = new Set();
+  return roots.map((root) => {
+    const base = path.basename(root);
+    let name = base;
+    for (let i = 2; used.has(name.toLowerCase()); i++) name = `${base} (${i})`;
+    used.add(name.toLowerCase());
+    return { name, root };
+  });
+}
+
+const segments = (input) => input.trim().replaceAll("\\", "/").split("/").filter((part) => part && part !== ".");
+
 /**
- * AIが使うファイル操作。すべて root の中に限定する。
+ * AIが使うファイル操作。すべて作業フォルダ（roots）の中に限定する。
+ * パスは、フォルダが1つならその中の相対パス、複数なら「フォルダの名前/相対パス」で表す。
  * 変更を伴う操作は confirm が true を返したときだけ実行する。
  */
 export class FileTools {
-  constructor({ root, confirm, trash, readDocument, readLimit = 5000 }) {
-    this.root = root;
+  constructor({ roots, confirm, trash, readDocument, readLimit = 5000 }) {
+    this.folders = nameFolders(roots);
     this.confirm = confirm;
     this.trash = trash;
     this.readDocument = readDocument; // PDF、Word、Excelから文章を取り出す関数
@@ -61,10 +88,10 @@ export class FileTools {
     }
   }
 
-  /** モデルはパスの先頭に作業フォルダの名前を付けがちなので、同じ名前のものが中になければ取り除く。 */
+  /** モデルはパスの先頭に作業フォルダの名前を付けがちなので、フォルダが1つで、同じ名前のものが中になければ取り除く。 */
   async dropRootName(params) {
-    const name = path.basename(this.root);
-    if (await exists(path.join(this.root, name))) return params;
+    const [{ name, root }] = this.folders;
+    if (this.folders.length > 1 || await exists(path.join(root, name))) return params;
     const fix = (value) => {
       if (typeof value !== "string") return value;
       const cleaned = value.trim().replaceAll("\\", "/").replace(/^\.\//, "");
@@ -78,20 +105,39 @@ export class FileTools {
     const wanted = String(params?.path ?? params?.from ?? "").split(/[\\/]/).filter(Boolean).at(-1)?.toLowerCase();
     const found = [];
     if (!wanted) return found;
-    for await (const { full, entry } of this.walk(this.root)) {
-      if (entry.name.toLowerCase() === wanted && found.push(this.display(path.relative(this.root, full))) >= 5) break;
+    for (const folder of this.folders) {
+      for await (const { full, entry } of this.walk(folder.root)) {
+        if (entry.name.toLowerCase() === wanted && found.push(this.label(folder, full)) >= 5) return found;
+      }
     }
     return found;
   }
 
   /** 最初にモデルへ渡す、作業フォルダの大まかな一覧。 */
   async overview(limit = 60) {
+    const share = Math.ceil(limit / this.folders.length);
     const items = [];
-    for await (const { full, entry } of this.walk(this.root)) {
-      if (items.length >= limit) return [...items, "（ほかにもあります）"];
-      items.push(this.display(path.relative(this.root, full)) + (entry.isDirectory() ? "/" : ""));
+    for (const folder of this.folders) {
+      let count = 0;
+      if (this.folders.length > 1) items.push(`${folder.name}/`);
+      for await (const { full, entry } of this.walk(folder.root)) {
+        if (++count > share) {
+          items.push(this.folders.length > 1 ? `（「${folder.name}」には、ほかにもあります）` : "（ほかにもあります）");
+          break;
+        }
+        items.push(this.label(folder, full) + (entry.isDirectory() ? "/" : ""));
+      }
     }
     return items;
+  }
+
+  /** パスから、どの作業フォルダの、どの相対パスかを決める。 */
+  locate(input) {
+    if (this.folders.length === 1) return { folder: this.folders[0], rest: input };
+    const [first, ...rest] = segments(input);
+    const folder = this.folders.find(({ name }) => name.toLowerCase() === first?.toLowerCase());
+    if (!folder) throw new ToolError(`パスの先頭に、作業フォルダの名前（${this.folders.map(({ name }) => name).join("、")}）を付けてください`);
+    return { folder, rest: rest.join("/") };
   }
 
   /** 相対パスを検証し、リンクを使わずフォルダ内に収まることを確かめる。 */
@@ -101,8 +147,9 @@ export class FileTools {
     if (path.isAbsolute(cleaned) || cleaned.startsWith("/") || /^[a-z]:/i.test(cleaned)) throw new ToolError("作業フォルダからの相対パスで指定してください");
     // コロンはNTFSの代替データストリームになるため、Windowsで使えない文字とまとめて拒否する
     if (/[<>:"|?*]/.test(cleaned)) throw new ToolError("ファイル名に使えない文字が含まれています");
-    const root = await fs.realpath(this.root);
-    const target = path.resolve(root, cleaned || ".");
+    const { folder, rest } = this.locate(cleaned);
+    const root = await fs.realpath(folder.root);
+    const target = path.resolve(root, rest || ".");
     if (!isInside(root, target)) throw new ToolError("作業フォルダの外にはアクセスできません");
     if (target === root) {
       if (allowRoot) return root;
@@ -123,8 +170,10 @@ export class FileTools {
     return target;
   }
 
-  async approve(request) {
-    if (!await this.confirm(request)) throw new ToolError("ユーザーが許可しなかったため、実行していません");
+  /** inputs は、操作の対象のパス。確認画面に、どの作業フォルダかも出す。 */
+  async approve(request, ...inputs) {
+    const folder = [...new Set(inputs.map((input) => this.locate(input).folder.root))].join("\n");
+    if (!await this.confirm({ ...request, folder })) throw new ToolError("ユーザーが許可しなかったため、実行していません");
   }
 
   async readText(target) {
@@ -161,11 +210,20 @@ export class FileTools {
     }
   }
 
+  /** すべての作業フォルダの中を順に調べる。name は、モデルに見せるパス。 */
+  async* walkAll() {
+    for (const folder of this.folders) {
+      for await (const item of this.walk(folder.root)) yield { ...item, name: this.label(folder, item.full) };
+    }
+  }
+
   static tools = {
     async list_files({ path: input }) {
+      if (this.folders.length > 1 && !segments(String(input ?? "")).length) return { items: this.folders.map(({ name }) => `${name}/`) };
       let target = await this.resolve(input ?? "", { allowRoot: true });
       // モデルが作業フォルダ自身の名前を書くことがあるため、その場合は直下を見せる
-      const selfNamed = this.display(input ?? "") === path.basename(this.root) && !await exists(target);
+      const [{ name }] = this.folders;
+      const selfNamed = this.folders.length === 1 && this.display(input ?? "") === name && !await exists(target);
       if (selfNamed) target = await this.resolve("", { allowRoot: true });
       const entries = (await fs.readdir(target, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name, "ja"));
       const items = await Promise.all(entries.slice(0, MAX_LIST).map(async (entry) => {
@@ -173,20 +231,18 @@ export class FileTools {
         const stat = await fs.lstat(path.join(target, entry.name)).catch(() => null);
         return stat ? `${entry.name} (${stat.size}バイト, ${stat.mtime.toLocaleDateString("sv-SE")})` : entry.name;
       }));
-      return { items, ...(selfNamed && { hint: `これは作業フォルダ直下の一覧。パスの先頭に「${path.basename(this.root)}/」は付けない` }), ...(entries.length > MAX_LIST && { note: `全${entries.length}件のうち${MAX_LIST}件だけ表示` }) };
+      return { items, ...(selfNamed && { hint: `これは作業フォルダ直下の一覧。パスの先頭に「${name}/」は付けない` }), ...(entries.length > MAX_LIST && { note: `全${entries.length}件のうち${MAX_LIST}件だけ表示` }) };
     },
 
     async search_files({ query }) {
       const needle = String(query ?? "").trim().toLowerCase();
       if (!needle) throw new ToolError("検索する言葉がありません");
-      const root = await this.resolve("", { allowRoot: true });
       this.scanLimited = false;
       const hits = [];
       const startedAt = performance.now();
       let documents = 0;
       let skipped = 0;
-      for await (const { full, entry } of this.walk(root)) {
-        const name = path.relative(root, full).replaceAll("\\", "/");
+      for await (const { full, entry, name } of this.walkAll()) {
         if (entry.name.toLowerCase().includes(needle)) hits.push({ path: entry.isDirectory() ? `${name}/` : name });
         else if (entry.isFile()) {
           // 文書は読み取りに時間がかかるため、数と時間を限る
@@ -224,7 +280,7 @@ export class FileTools {
       if (isDocument(target)) throw new ToolError("PDF、Word、Excelの形式では作れません。.txt、.md、.csv などのテキスト形式にしてください");
       if (await exists(target)) throw new ToolError("同じ名前がすでにあります。書き換えるには edit_file を使ってください");
       const text = String(content ?? "");
-      await this.approve({ action: "create", path: this.display(input), content: text });
+      await this.approve({ action: "create", path: this.display(input), content: text }, input);
       await this.resolve(input); // 確認を待つ間に差し替えられていないか再検証する
       await fs.mkdir(path.dirname(target), { recursive: true });
       await fs.writeFile(target, text, { flag: "wx" });
@@ -234,7 +290,7 @@ export class FileTools {
     async create_folder({ path: input }) {
       const target = await this.resolve(input);
       if (await exists(target)) throw new ToolError("同じ名前がすでにあります");
-      await this.approve({ action: "folder", path: this.display(input) });
+      await this.approve({ action: "folder", path: this.display(input) }, input);
       await this.resolve(input);
       await fs.mkdir(target, { recursive: true });
       return { result: "作成しました" };
@@ -258,7 +314,7 @@ export class FileTools {
       if (count > 1) throw new ToolError(`old_text と一致する部分が${count}か所あります。前後の文章も含めて1か所に絞ってください`);
       if (from === to) throw new ToolError("変更がありません");
       const next = normal.replace(from, () => to);
-      await this.approve({ action: "edit", path: this.display(input), before: from, after: to });
+      await this.approve({ action: "edit", path: this.display(input), before: from, after: to }, input);
       await this.resolve(input);
       if (!(await fs.readFile(target)).equals(buffer)) throw new ToolError("確認中にファイルが変更されたため、中止しました");
       const bom = buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf ? "\ufeff" : "";
@@ -273,12 +329,17 @@ export class FileTools {
       const caseOnly = source !== target && source.toLowerCase() === target.toLowerCase();
       if (await exists(target) && !caseOnly) throw new ToolError("移動先に同じ名前がすでにあります");
       if (source !== target && isInside(source, target)) throw new ToolError("フォルダを自分自身の中へは移動できません");
-      await this.approve({ action: "move", path: this.display(from), to: this.display(to) });
+      await this.approve({ action: "move", path: this.display(from), to: this.display(to) }, from, to);
       await this.resolve(from);
       await this.resolve(to);
       if (await exists(target) && !caseOnly) throw new ToolError("移動先に同じ名前がすでにあります");
       await fs.mkdir(path.dirname(target), { recursive: true });
-      await fs.rename(source, target);
+      await fs.rename(source, target).catch(async (error) => {
+        if (error.code !== "EXDEV") throw error;
+        // 別のドライブへは、写し終えてから、元のファイルをごみ箱に移す
+        await fs.cp(source, target, { recursive: true, errorOnExist: true, force: false });
+        await this.trash(source);
+      });
       return { result: "移動しました" };
     },
 
@@ -290,7 +351,7 @@ export class FileTools {
         count = 0;
         for await (const item of this.walk(target)) if (item.entry.isFile()) count++;
       }
-      await this.approve({ action: "delete", path: this.display(input), isFolder: stat.isDirectory(), count });
+      await this.approve({ action: "delete", path: this.display(input), isFolder: stat.isDirectory(), count }, input);
       await this.resolve(input);
       await this.trash(target);
       return { result: "ごみ箱に移しました" };
@@ -299,6 +360,13 @@ export class FileTools {
 
   /** 確認画面に出すパス。「..」などを解決した実際の場所を見せる。 */
   display(input) {
-    return path.relative(this.root, path.resolve(this.root, input.trim().replaceAll("\\", "/"))).replaceAll("\\", "/");
+    const { folder, rest } = this.locate(input);
+    return this.label(folder, path.resolve(folder.root, rest.trim().replaceAll("\\", "/")));
+  }
+
+  /** 作業フォルダの中の場所を、モデルとの間で使うパスにする。 */
+  label({ name, root }, full) {
+    const relative = path.relative(root, full).replaceAll("\\", "/");
+    return this.folders.length > 1 ? [name, relative].filter(Boolean).join("/") : relative;
   }
 }

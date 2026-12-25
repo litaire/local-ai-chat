@@ -233,11 +233,9 @@ function projectPage(project) {
       el("button", { textContent: "外す", ariaLabel: `${f.name}を外す`, onclick: () => changeProjectFiles(() => api.removeProjectFile({ id: project.id, name: f.name })) }))),
     el("div", { className: "row" }, el("button", { id: "add-project-files", textContent: "ファイルを追加", onclick: () => changeProjectFiles(() => api.addProjectFiles(project.id)) })),
     el("h2", { textContent: "作業フォルダ" }),
-    el("p", { className: "note", textContent: "AIが中のファイルを読み、作成・変更・移動・削除できるフォルダです。変更の前には毎回確認が出ます。中のチャットすべてで使われ、チャットごとに画面上部で変えることもできます。" }),
-    project.folder ? el("p", { id: "project-folder", textContent: project.folder }) : null,
-    el("div", { className: "row" },
-      el("button", { id: "pick-project-folder", textContent: project.folder ? "変更" : "フォルダを選ぶ", onclick: () => changeProjectFiles(() => api.pickFolder({ projectId: project.id })) }),
-      project.folder ? el("button", { id: "clear-project-folder", textContent: "使わない", onclick: () => changeProjectFiles(() => api.clearFolder({ projectId: project.id })) }) : null));
+    el("p", { className: "note", textContent: "AIが中のファイルを読み、作成・変更・移動・削除できるフォルダです。変更の前には毎回確認が出ます。複数を同時に使えます。中のチャットすべてで使われ、チャットごとに画面上部で変えることもできます。" }),
+    ...project.folders.map((path) => folderRow(path, () => changeProjectFiles(() => api.removeFolder({ projectId: project.id, path })))),
+    el("div", { className: "row" }, el("button", { id: "add-project-folder", textContent: "フォルダを追加", onclick: () => changeProjectFiles(() => api.addFolder({ projectId: project.id })) })));
 }
 
 /* ---------- メッセージ ---------- */
@@ -498,7 +496,7 @@ async function respond(redraw = null) {
 }
 
 async function generate(id, messages, message, folderOf) {
-  if ((await api.getFolder(folderOf)).path) message.usedFiles = true;
+  if ((await api.getFolders(folderOf)).paths.length) message.usedFiles = true;
   const result = await api.generate({ id, messages, canDraw: Boolean(currentImageModel()), ...folderOf });
   message.tokensPerSecond = result.tokensPerSecond;
   if (result.stats) message.stats = result.stats;
@@ -682,36 +680,42 @@ function showConfirm({ requestId, request }) {
 const folderName = (folder) => folder.split(/[\\/]/).filter(Boolean).at(-1);
 const folderTarget = () => ({ chatId: chat?.id ?? draftId, projectId: findProject(projectId)?.id });
 
-/** 表示中のチャットで使う作業フォルダを、ヘッダーに出す。 */
+const folderRow = (path, remove) => el("div", { className: "model" },
+  el("div", { className: "info" }, folderName(path), el("small", { textContent: path })),
+  el("button", { textContent: "外す", ariaLabel: `${path}を外す`, onclick: remove }));
+
+/** 表示中のチャットで使う作業フォルダを、ヘッダーと設定画面に出す。 */
 async function renderFolder() {
   const target = folderTarget();
-  const folder = await api.getFolder(target).catch(() => ({ path: null, own: false, projectFolder: null }));
+  const { paths, own, projectPaths } = await api.getFolders(target).catch(() => ({ paths: [], own: false, projectPaths: [] }));
   if (folderTarget().chatId !== target.chatId || folderTarget().projectId !== target.projectId) return; // 待つ間に別のチャットへ移った
-  const { path, own, projectFolder } = folder;
-  const pick = () => changeFolder(() => api.pickFolder(target));
-  const clear = () => changeFolder(() => api.clearFolder(target));
-  const choose = async () => {
-    const action = await ask("このチャットの作業フォルダ", !own ? "inherit" : path ? "pick" : "none", [
-      ["inherit", `プロジェクトのフォルダを使う（${folderName(projectFolder)}）`],
-      ["pick", "このチャットだけ別のフォルダを選ぶ"],
-      ["none", "このチャットでは使わない"],
-    ]);
-    if (action === "pick") pick();
-    else if (action === "none") clear();
-    else if (action) changeFolder(() => api.clearFolder({ ...target, inherit: true }));
-  };
-  const label = path ? `フォルダ: ${folderName(path)}${own ? "" : "（プロジェクト）"}` : projectFolder ? "フォルダ: 使わない" : "フォルダを使う";
-  $("folder").replaceChildren(
-    el("button", { textContent: label, title: path ?? "このチャットで、AIが読み書きできるフォルダを選びます", onclick: projectFolder ? choose : pick }),
-    path && !projectFolder ? el("button", { textContent: "✕", ariaLabel: "フォルダの使用をやめる", title: "フォルダの使用をやめる", onclick: clear }) : "");
+  const add = () => changeFolder(() => api.addFolder(target));
+  const label = paths.length
+    ? `フォルダ${paths.length > 1 ? `${paths.length}件` : ""}: ${paths.map(folderName).join("、")}${own || !projectPaths.length ? "" : "（プロジェクト）"}`
+    : projectPaths.length ? "フォルダ: 使わない" : "フォルダを使う";
+  $("folder").replaceChildren(el("button", {
+    textContent: label, title: paths.join("\n") || "このチャットで、AIが読み書きできるフォルダを選びます",
+    onclick: paths.length || projectPaths.length ? () => { $("folder-error").textContent = ""; $("folder-dialog").showModal(); } : add,
+  }));
+  $("folder-note").textContent = projectPaths.length
+    ? own ? "このチャットだけの設定を使っています。" : "プロジェクトの設定を使っています。ここで変えると、このチャットだけの設定になります。"
+    : "AIが中のファイルを読み、確認の上で変更できるフォルダです。複数を同時に使えます。";
+  $("folder-list").replaceChildren(...(paths.length
+    ? paths.map((path) => folderRow(path, () => changeFolder(() => api.removeFolder({ ...target, path }))))
+    : [el("p", { className: "note", textContent: "このチャットでは使いません" })]));
+  $("add-folder").onclick = add;
+  $("inherit-folders").hidden = !own || !projectPaths.length;
+  $("inherit-folders").onclick = () => changeFolder(() => api.inheritFolders(target));
 }
 
 async function changeFolder(action) {
   try {
     await action();
     setStatus("");
+    $("folder-error").textContent = "";
   } catch (error) {
-    setStatus(error.message);
+    if ($("folder-dialog").open) $("folder-error").textContent = error.message;
+    else setStatus(error.message);
   }
   await renderFolder();
 }

@@ -86,6 +86,13 @@
   <p id="memory-error" class="error" role="alert"></p>
   <div class="row end"><button id="clear-memory">すべて消す</button></div>
 </dialog>
+<dialog id="folder-dialog" closedby="any">
+  <div class="dialog-head"><h2>作業フォルダ</h2><button data-close aria-label="閉じる">✕</button></div>
+  <p id="folder-note" class="note"></p>
+  <div id="folder-list"></div>
+  <p id="folder-error" class="error" role="status"></p>
+  <div class="row"><button id="add-folder" class="primary">フォルダを追加</button><button id="inherit-folders">プロジェクトの設定に戻す</button></div>
+</dialog>
 <dialog id="update-dialog" closedby="any">
   <div class="dialog-head"><h2>アプリの更新</h2><button data-close aria-label="閉じる">✕</button></div>
   <p id="update-status" role="status"></p>

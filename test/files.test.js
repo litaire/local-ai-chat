@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { FileTools, rejectRoot } from "../src/main/files.js";
+import { FileTools, rejectOverlap, rejectRoot } from "../src/main/files.js";
 
 async function setup(t, allow = true) {
   const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "files-")));
@@ -17,7 +17,7 @@ async function setup(t, allow = true) {
   const trashed = [];
   const state = { allow, onAsk: null };
   const tools = new FileTools({
-    root, readLimit: 100,
+    roots: [root], readLimit: 100,
     confirm: async (r) => { asked.push(r); await state.onAsk?.(); return state.allow; },
     trash: async (p) => { trashed.push(p); await fs.rm(p, { recursive: true }); },
   });
@@ -119,4 +119,50 @@ test("先頭に付いた作業フォルダ名を取り除き、確認画面に�
   await fs.mkdir(path.join(root, name));
   await fs.writeFile(path.join(root, name, "q.txt"), "内側");
   assert.equal((await tools.run("read_file", { path: `${name}/q.txt` })).content, "内側");
+});
+
+/** 「作業」のほかに、もう1つの作業フォルダを使う。 */
+async function setupTwo(t, otherName = "資料") {
+  const { base, root } = await setup(t);
+  const other = path.join(base, "別", otherName);
+  await fs.mkdir(other, { recursive: true });
+  await fs.writeFile(path.join(other, "b.txt"), "二行目の写し");
+  const asked = [];
+  const trashed = [];
+  const tools = new FileTools({ roots: [root, other], confirm: async (r) => { asked.push(r); return true; }, trash: async (p) => { trashed.push(p); await fs.rm(p, { recursive: true }); } });
+  return { base, root, other, tools, asked, trashed };
+}
+
+test("複数の作業フォルダを、名前を付けて同時に使う", async (t) => {
+  const { root, other, tools, asked } = await setupTwo(t);
+  assert.deepEqual((await tools.run("list_files", { path: "" })).items, ["作業/", "資料/"]);
+  assert.deepEqual((await tools.run("list_files", { path: "作業" })).items, ["メモ/"]);
+  assert.deepEqual((await tools.run("search_files", { query: "二行目" })).hits.map((h) => h.path), ["作業/メモ/a.txt", "資料/b.txt"]);
+  assert.deepEqual(await tools.overview(), ["作業/", "作業/メモ/", "作業/メモ/a.txt", "資料/", "資料/b.txt"]);
+  assert.equal((await tools.run("read_file", { path: "資料\\b.txt" })).content, "二行目の写し");
+  // フォルダをまたぐ移動では、確認画面に両方の場所を出す
+  assert.ok((await tools.run("move_file", { from: "資料/b.txt", to: "作業/メモ/b.txt" })).result);
+  assert.deepEqual(asked.at(-1), { action: "move", path: "資料/b.txt", to: "作業/メモ/b.txt", folder: `${other}\n${root}` });
+  assert.equal(await read(root, "メモ", "b.txt"), "二行目の写し");
+  assert.deepEqual(await fs.readdir(other), []);
+});
+
+test("複数の作業フォルダでも、外側と、フォルダ自体には触れない", async (t) => {
+  const { tools, asked } = await setupTwo(t);
+  for (const p of ["メモ/a.txt", "secret.txt", "作業/../secret.txt", "資料/../../作業/メモ/a.txt", "../資料/b.txt", "/etc/passwd"]) {
+    assert.ok((await tools.run("read_file", { path: p })).error, p);
+    assert.ok((await tools.run("delete_file", { path: p })).error, p);
+  }
+  assert.ok((await tools.run("delete_file", { path: "資料" })).error);
+  assert.deepEqual((await tools.run("read_file", { path: "作業/b.txt" })).similar, ["資料/b.txt"]);
+  assert.match((await tools.run("read_file", { path: "b.txt" })).error, /作業、資料/);
+  assert.equal(asked.length, 0);
+});
+
+test("同じ名前のフォルダは番号で区別し、重なるフォルダは登録させない", async (t) => {
+  const { tools } = await setupTwo(t, "作業");
+  assert.equal((await tools.run("read_file", { path: "作業 (2)/b.txt" })).content, "二行目の写し");
+  assert.equal(rejectOverlap("/a/b", ["/a/c", "/a/bc"]), null);
+  for (const root of ["/a/b", "/a/b/c", "/a"]) assert.ok(rejectOverlap(root, ["/a/b"]), root);
+  assert.ok(rejectOverlap("/x", Array.from({ length: 10 }, (_, i) => `/y${i}`)));
 });

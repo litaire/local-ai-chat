@@ -6,6 +6,9 @@ import { checkMemorySize, cleanMemory } from "./memory.js";
 const MAX_PROJECT_FILES = 50;
 const ID_PATTERN = /^[a-zA-Z0-9-]{1,64}$/;
 const IMAGE_PATTERN = /^[0-9a-f-]{36}\.png$/;
+const toPaths = (value) => (Array.isArray(value) ? value : value ? [value] : []);
+/** 0.11.0までのプロジェクトは、作業フォルダを folder に1つだけ持つ。 */
+const withFolders = ({ folder, folders = toPaths(folder), ...project }) => ({ ...project, folders });
 const imagesOf = (chat) => (chat?.messages ?? []).map((m) => m.image?.file).filter((file) => IMAGE_PATTERN.test(file));
 
 export const DEFAULT_SETTINGS = {
@@ -146,34 +149,35 @@ export class Store {
   }
 
   /**
-   * チャットごとの作業フォルダ。{ チャットID: パス、または使わないとき null }。項目がなければプロジェクトの設定に従う。
+   * チャットごとの作業フォルダ。{ チャットID: パスの配列 }。空なら使わず、項目がなければプロジェクトの設定に従う。
+   * 0.11.0までは、配列ではなく、パス1つか null だった。
    * チャットの本文は画面側が丸ごと保存するため、画面側から書き換えられないよう別のファイルに分ける。
    */
   async #chatFolders() {
     return fs.readFile(this.foldersFile, "utf8").then(JSON.parse).catch(() => ({}));
   }
 
-  /** folder が undefined なら、プロジェクトの設定に従う状態に戻す。 */
-  setChatFolder(id, folder) {
+  /** paths が undefined なら、プロジェクトの設定に従う状態に戻す。 */
+  setChatFolders(id, paths) {
     this.#chatPath(id); // IDの検証
     return this.#enqueue(async () => {
       const folders = await this.#chatFolders();
-      if (folder === undefined) delete folders[id];
-      else folders[id] = folder;
+      if (paths === undefined) delete folders[id];
+      else folders[id] = paths;
       await writeAtomic(this.foldersFile, JSON.stringify(folders));
     });
   }
 
-  setProjectFolder(id, folder) {
-    return this.#changeProject(id, (project) => { project.folder = folder; });
+  setProjectFolders(id, paths) {
+    return this.#changeProject(id, (project) => { project.folders = paths; });
   }
 
   /** 実際に使う作業フォルダと、それがどこで設定されたか。 */
-  async getFolder({ chatId, projectId }) {
-    const projectFolder = (projectId && (await this.getProject(projectId)).folder) || null;
+  async getFolders({ chatId, projectId }) {
+    const projectPaths = projectId ? (await this.getProject(projectId)).folders : [];
     const folders = await this.#chatFolders();
-    const own = chatId && Object.hasOwn(folders, chatId);
-    return { path: own ? folders[chatId] : projectFolder, own: Boolean(own), projectFolder };
+    const own = Boolean(chatId && Object.hasOwn(folders, chatId));
+    return { paths: own ? toPaths(folders[chatId]) : projectPaths, own, projectPaths };
   }
 
   /** 一覧には参考ファイルの本文を含めない。 */
@@ -182,7 +186,7 @@ export class Store {
     const projects = await Promise.all(names.map(async (name) => {
       try {
         const { files, ...rest } = JSON.parse(await fs.readFile(path.join(this.projectsDir, name), "utf8"));
-        return { ...rest, files: files.map((f) => ({ name: f.name, length: f.text.length })) };
+        return { ...withFolders(rest), files: files.map((f) => ({ name: f.name, length: f.text.length })) };
       } catch {
         return null;
       }
@@ -193,7 +197,7 @@ export class Store {
   async getProject(id) {
     const file = this.#projectPath(id);
     try {
-      return JSON.parse(await fs.readFile(file, "utf8"));
+      return withFolders(JSON.parse(await fs.readFile(file, "utf8")));
     } catch {
       throw new Error("プロジェクトを読み込めませんでした");
     }
