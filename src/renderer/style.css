@@ -23,8 +23,13 @@ input, select, textarea { background: var(--bg); border: 1px solid var(--line); 
 .chat-item:hover, .chat-item.active { background: var(--soft); }
 .chat-item button { border: 0; background: none; }
 .chat-item .open { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 6px 10px; }
-.chat-item .tool { padding: 2px 6px; font-size: 12px; color: var(--muted); display: none; }
-.chat-item:hover .tool, .chat-item:focus-within .tool { display: block; }
+.chat-item .more { padding: 2px 10px; color: var(--muted); } .chat-item .more:hover { color: var(--text); }
+#item-menu { position: fixed; margin: 0; padding: 4px; min-width: 150px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 6px 20px rgb(0 0 0 / .25); }
+#item-menu button { display: block; width: 100%; border: 0; text-align: left; padding: 7px 12px; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-top: 8px; }
+.tabs button { border: 0; border-radius: 0; background: none; padding: 8px 18px; color: var(--muted); border-bottom: 2px solid transparent; }
+.tabs [aria-selected="true"] { color: var(--accent); border-color: var(--accent); }
+.actions .suggest { color: var(--accent); }
 .side-foot, .row { display: flex; gap: 8px; }
 .side-foot button { flex: auto; padding-inline: 6px; white-space: nowrap; }
 .row { margin-top: 14px; } .row.end { justify-content: flex-end; }
@@ -45,6 +50,7 @@ header { display: flex; align-items: center; gap: 16px; padding: 10px 20px; bord
 .chip { border: 1px solid var(--line); border-radius: 8px; padding: 1px 10px; font-size: 13px; }
 .chip button { border: 0; padding: 0 0 0 6px; }
 .msg .image { display: block; border-radius: 12px; }
+.image-tools { display: flex; gap: 8px; margin-top: 10px; }
 .error { color: var(--danger); }
 details.thought { color: var(--muted); font-size: 13px; margin-bottom: 10px; }
 details.thought div { white-space: pre-wrap; margin-top: 6px; }

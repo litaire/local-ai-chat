@@ -4,6 +4,7 @@ import { getLlama, createModelDownloader, resolveChatWrapper, InsufficientMemory
 import { Gemma4ToolChatWrapper, cleanQuery } from "./gemma4.js";
 import { attachedFiles, toPrompt } from "./history.js";
 import { projectFilesPrompt, projectInstructions } from "./project.js";
+import { IMAGE_GUIDE_PROMPT } from "./image-request.js";
 import { MEMORY_EDIT_PROMPT, MEMORY_OFF_PROMPT, memoryPrompt } from "./memory.js";
 import { FILE_TOOLS, MEMORY_TOOLS, PROJECT_TOOLS, WEB_TOOLS, filePrompt, webPrompt } from "./tool-defs.js";
 
@@ -117,7 +118,7 @@ function buildFunctions(defs, id, signal, readLimit, onTool) {
   return Object.fromEntries(Object.entries(defs).map(([name, def]) => [name, { ...def, handler: (params) => request(name, cleanQuery(params)) }]));
 }
 
-async function generate({ id, messages, settings, modelPath, folder, project, web, memory }) {
+async function generate({ id, messages, settings, modelPath, folder, project, web, memory, imageAsked }) {
   if (generating) throw new Error("別の回答を生成中です");
   const controller = new AbortController();
   generating = { id, controller };
@@ -149,6 +150,7 @@ async function generate({ id, messages, settings, modelPath, folder, project, we
       web && webPrompt(web.today),
       memory?.canEdit && MEMORY_EDIT_PROMPT,
       memory?.off && MEMORY_OFF_PROMPT,
+      imageAsked && IMAGE_GUIDE_PROMPT,
     ].filter(Boolean).join("\n\n");
     const { history } = toPrompt(messages, system, { namesOnly });
     if (promptTokens + countTokens(system) > context.contextSize * 0.75) {

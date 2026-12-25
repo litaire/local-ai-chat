@@ -35,6 +35,19 @@ export const CATALOG = [
     uri: "hf:unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL",
     description: "VRAM 16GB＋メモリ32GB向け。最も高品質だが、VRAMに収まらない分は遅くなる",
   },
+  {
+    id: "nemo-aurora", name: "NemoAurora RP 12B", tier: "創作・ロールプレイ", sizeGB: 7.5, license: "CC BY-NC 4.0（商用利用は不可）",
+    licenseUrl: "https://huggingface.co/Aratako/NemoAurora-RP-12B",
+    uri: "hf:Aratako/NemoAurora-RP-12B-GGUF:Q4_K_M",
+    description: "日本語の物語や、役になりきる会話が得意。VRAM 12GB以上のPC向けで、8GBでは一部がCPUで動いて遅くなる。設定の「回答のランダムさ」は低め（0.3前後）がおすすめ",
+  },
+  {
+    // v1.3は、元のモデルが壊れていて文章にならない（2026-12-25に2つの配布元で確認）
+    id: "nemo-rpmax", name: "Mistral Nemo 12B RPMax v1.2", tier: "創作・ロールプレイ", sizeGB: 7.5, license: "Apache 2.0",
+    licenseUrl: "https://huggingface.co/ArliAI/Mistral-Nemo-12B-ArliAI-RPMax-v1.2",
+    uri: "hf:ArliAI/Mistral-Nemo-12B-ArliAI-RPMax-v1.2-GGUF:Q4_K_M",
+    description: "言い回しの繰り返しを減らした、物語や役になりきる会話向け。英語が中心で、日本語も使える。VRAM 12GB以上のPC向けで、8GBでは遅くなる",
+  },
 ];
 
 const GB = 1024 ** 3;

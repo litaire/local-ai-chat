@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { toPrompt } from "../src/main/history.js";
 import { ImageMaker, parseStep } from "../src/main/image.js";
 import { IMAGE_MODELS } from "../src/main/image-models.js";
+import { asksForImage } from "../src/main/image-request.js";
 import { cleanTranslation, needsEnglish, rejectPrompt } from "../src/main/image-prompt.js";
 import { Store } from "../src/main/store.js";
 
@@ -128,4 +129,10 @@ test("英語への翻訳が必要かを見分け、返事から指示だけを�
   assert.ok(needsEnglish("柴犬, photo"));
   assert.ok(!needsEnglish("a café — “sunset”"));
   assert.equal(cleanTranslation('\n\n"Prompt: a dog,\n beach"\n'.replace('"Prompt', "Prompt")), "a dog, beach");
+});
+
+test("画像の依頼を、文章の依頼と見分ける", () => {
+  for (const content of ["美少女のイラストを生成して", "猫の絵を描いて", "ロゴを作ってほしい", "Draw a picture of a cat"]) assert.ok(asksForImage({ content }), content);
+  for (const content of ["絵本の感想文を書いて", "この画像の形式を教えて", "表を作って"]) assert.ok(!asksForImage({ content }), content);
+  assert.ok(!asksForImage({ content: "猫の絵を描いて", imageSize: "square" }));
 });

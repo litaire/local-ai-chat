@@ -131,8 +131,13 @@ await item("#project-list", "社内規程").locator(".open").first().click();
 await item("#project-list", "出張").locator(".open").click();
 
 // 以前の会話をプロジェクトへ移す
-await item("#chat-list", "以前の会話").hover();
-await item("#chat-list", "以前の会話").getByText("移動").click();
+assert.equal(await item("#chat-list", "以前の会話").locator("button").count(), 2); // 「移動」や「削除」を直接は出さない
+await item("#chat-list", "以前の会話").locator(".more").click();
+await shot("menu");
+await page.mouse.click(600, 300); // 外側をクリックすると、何もせず閉じる
+await page.locator("#item-menu").waitFor({ state: "hidden" });
+await item("#chat-list", "以前の会話").locator(".open").click({ button: "right" });
+await page.locator("#item-menu").getByText("プロジェクトへ移動").click();
 await page.selectOption("#prompt-select", { label: "社内規程" });
 await shot("project-move");
 await page.click("#prompt-dialog button.primary");

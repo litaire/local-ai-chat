@@ -35,6 +35,11 @@ const idle = () => page.waitForFunction(() => document.getElementById("send").te
 // モデルがなければ、モデル画面を開く
 await page.locator("#models-dialog [data-close]").click();
 await page.check("#image-mode");
+assert.equal(await page.locator("#panel-chat").isVisible(), false);
+await page.click("#tab-chat");
+assert.equal(await page.locator("#catalog").isVisible(), true);
+await shot("models-chat");
+await page.click("#tab-image");
 const card = (id) => page.locator(`#image-models [data-id="${id}"]`);
 await card("sdxl").scrollIntoViewIfNeeded();
 await shot("image-models");
@@ -76,9 +81,19 @@ await idle();
 assert.equal((await images()).length, 2);
 const target = path.join(dataDir, "保存.png");
 await app.evaluate(({ dialog }, filePath) => { dialog.showSaveDialog = async () => ({ filePath }); }, target);
-await page.locator(".msg .actions button", { hasText: "保存" }).first().click();
+await page.locator(".image-tools button", { hasText: "画像を保存" }).first().click();
 await page.getByText("画像を保存しました").waitFor();
 assert.deepEqual(await fs.readFile(target), await fs.readFile(process.argv[2]));
+// 画像の右クリックでも保存でき、保存先も開ける
+await fs.rm(target);
+await page.locator(".msg img.image").last().click({ button: "right" });
+await shot("image-menu");
+await page.locator("#item-menu button", { hasText: "画像を保存" }).click();
+await assert.doesNotReject(async () => { for (let i = 0; ; i++) try { return await fs.access(target); } catch (error) { if (i > 20) throw error; await page.waitForTimeout(100); } });
+await app.evaluate(({ shell }) => { shell.showItemInFolder = (file) => { globalThis.shown = file; }; });
+await page.locator(".image-tools button", { hasText: "保存先のフォルダを開く" }).last().click();
+await page.waitForTimeout(300);
+assert.equal(path.dirname(await app.evaluate(() => globalThis.shown)), path.join(dataDir, "images"));
 
 // 停止と失敗
 await send("長い処理");
@@ -134,6 +149,29 @@ if (process.argv[3]) {
   assert.match(line, /--prompt [\x20-\x7e]+ --cfg-scale 7.0/);
   await shot("image-english");
 }
+
+// 文章での返事を、画像に作り直せる。オンの間の「再生成」も画像になる
+await page.click("#new-chat");
+const textChat = await page.evaluate(async () => {
+  const chat = { id: "text-1", title: "絵の依頼", createdAt: 1, updatedAt: Date.now(), messages: [{ role: "user", content: "a dog のイラストを生成して" }, { role: "assistant", content: "画像は作れません", model: "model" }] };
+  await window.api.saveChat(chat);
+  return chat.id;
+});
+await page.reload();
+await page.locator("#models-dialog[open] [data-close]").click({ timeout: 2000 }).catch(() => {});
+await page.evaluate(() => window.api.saveSettings({ imageModel: "z-image" }));
+await page.reload();
+await page.locator("#models-dialog[open] [data-close]").click({ timeout: 2000 }).catch(() => {});
+await page.locator("#chat-list .open", { hasText: "絵の依頼" }).click();
+await shot("image-suggest");
+await page.getByText("この内容で画像を作る").click();
+await page.locator(".msg img.image").waitFor();
+await idle();
+assert.equal(await page.isChecked("#image-mode"), true);
+assert.equal(await page.locator(".msg.assistant").count(), 1);
+await page.evaluate((id) => window.api.deleteChat(id), textChat);
+await page.reload();
+await page.locator("#models-dialog[open] [data-close]").click({ timeout: 2000 }).catch(() => {});
 
 // 開き直しても画像が出て、会話を消すと画像も消える
 await page.click("#new-chat");

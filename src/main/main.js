@@ -15,6 +15,7 @@ import { chooseGpu } from "./gpu.js";
 import { attachedFiles } from "./history.js";
 import { ImageMaker } from "./image.js";
 import { TRANSLATE_PROMPT, cleanTranslation, needsEnglish, rejectPrompt } from "./image-prompt.js";
+import { asksForImage } from "./image-request.js";
 import { mentionsMemory, runMemoryTool } from "./memory.js";
 import { runProjectTool } from "./project.js";
 import { Store } from "./store.js";
@@ -251,6 +252,7 @@ async function generate({ id, messages, chatId, projectId }) {
     const folder = root ? { name: path.basename(root), files: await new FileTools({ root }).overview() } : null;
     return await engine.call("generate", {
       id, messages, settings: { ...visible(settings), contextSize }, modelPath, folder, project,
+      imageAsked: asksForImage(messages.at(-1)),
       memory: { texts: memories.map((m) => m.text), canEdit: canEditMemory, off: memoryAsked && !settings.memory },
       web: web && { today: new Date().toLocaleDateString("ja-JP", { year: "numeric", month: "long", day: "numeric", weekday: "long" }) },
     });
@@ -390,12 +392,18 @@ const api = {
   getImage: async (file) => `data:image/png;base64,${await fs.readFile(store.imagePath(file), "base64")}`,
   saveImage: async (file) => {
     const source = store.imagePath(file);
+    const time = new Date().toLocaleString("sv-SE").replaceAll(":", ""); // 続けて保存しても、名前が重ならないようにする
     const { filePath } = await dialog.showSaveDialog(window, {
-      title: "画像を保存", defaultPath: path.join(app.getPath("pictures"), "画像.png"), filters: [{ name: "PNG画像", extensions: ["png"] }],
+      title: "画像を保存", defaultPath: path.join(app.getPath("pictures"), `画像 ${time}.png`), filters: [{ name: "PNG画像", extensions: ["png"] }],
     });
     if (!filePath) return false;
     await fs.copyFile(source, filePath);
     return true;
+  },
+  showImage: async (file) => {
+    const source = store.imagePath(file);
+    await fs.access(source).catch(() => { throw new Error("画像のファイルが見つかりません"); });
+    shell.showItemInFolder(source);
   },
   listImageModels: () => imageMaker.list(),
   downloadImageModel: (id) => {

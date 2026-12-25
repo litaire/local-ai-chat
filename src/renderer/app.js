@@ -1,3 +1,4 @@
+import { asksForImage } from "../main/image-request.js";
 import { renderMarkdown, copyText } from "./markdown.js";
 
 const $ = (id) => document.getElementById(id);
@@ -52,11 +53,35 @@ function formatTime(time) {
   return time ? new Date(time).toLocaleString("ja-JP", { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
 }
 
-const chatItem = (c) => el("div", { className: `chat-item${c.id === chat?.id ? " active" : ""}` },
-  el("button", { className: "open", textContent: c.title, title: c.title, onclick: () => openChat(c.id) }),
-  projects.length ? el("button", { className: "tool", textContent: "移動", ariaLabel: "プロジェクトへ移動", onclick: () => moveChat(c) }) : null,
-  el("button", { className: "tool", textContent: "変更", ariaLabel: "名前を変更", onclick: () => renameChat(c) }),
-  el("button", { className: "tool", textContent: "削除", onclick: () => removeChat(c) }));
+/** 一覧の1行。「…」か右クリックで、actions（[名前, 処理] の配列）のメニューを開く。 */
+function listItem({ name, active, open, actions }) {
+  const more = el("button", { className: "more", textContent: "…", title: "メニュー", ariaLabel: `${name}のメニュー`, onclick: () => {
+    const { left, bottom } = more.getBoundingClientRect();
+    openMenu(actions, left, bottom);
+  } });
+  return el("div", { className: `chat-item${active ? " active" : ""}`, oncontextmenu: (event) => {
+    event.preventDefault();
+    openMenu(actions, event.clientX, event.clientY);
+  } }, el("button", { className: "open", textContent: name, title: name, onclick: open }), more);
+}
+
+function openMenu(actions, x, y) {
+  const menu = $("item-menu");
+  menu.hidePopover();
+  menu.replaceChildren(...actions.map(([textContent, run]) => el("button", { textContent, onclick: () => {
+    menu.hidePopover();
+    run();
+  } })));
+  menu.showPopover();
+  // 画面の端では、はみ出さない位置にずらす
+  menu.style.left = `${Math.max(0, Math.min(x, innerWidth - menu.offsetWidth - 8))}px`;
+  menu.style.top = `${Math.max(0, Math.min(y, innerHeight - menu.offsetHeight - 8))}px`;
+}
+
+const chatItem = (c) => listItem({
+  name: c.title, active: c.id === chat?.id, open: () => openChat(c.id),
+  actions: [...(projects.length ? [["プロジェクトへ移動", () => moveChat(c)]] : []), ["名前を変更", () => renameChat(c)], ["削除", () => removeChat(c)]],
+});
 
 function renderChats() {
   const query = $("search").value.trim().toLowerCase();
@@ -66,7 +91,10 @@ function renderChats() {
     if (query && !inside.length && !p.name.toLowerCase().includes(query)) return [];
     const open = p.id === projectId || (query && inside.length);
     return [
-      el("div", { className: `chat-item${p.id === projectId && !chat ? " active" : ""}` }, el("button", { className: "open", textContent: p.name, title: p.name, onclick: () => newChat(p.id) })),
+      listItem({
+        name: p.name, active: p.id === projectId && !chat, open: () => newChat(p.id),
+        actions: [["新しいチャット・設定", () => newChat(p.id)], ["名前を変更", () => renameProject(p)], ["削除", () => removeProject(p)]],
+      }),
       open && inside.length ? el("div", { className: "project-chats" }, ...inside.map(chatItem)) : "",
     ];
   }));
@@ -274,6 +302,7 @@ function updateAssistant(node, message, index) {
   node.append(el("div", { className: "actions" }, timeLabel(message),
     message.content ? copy : null,
     index === chat.messages.length - 1 ? el("button", { textContent: "再生成", onclick: () => regenerate(index) }) : null,
+    index === chat.messages.length - 1 && asksForImage(chat.messages[index - 1]) ? el("button", { className: "suggest", textContent: "この内容で画像を作る", onclick: () => answerWithImage(index) }) : null,
     el("span", { textContent: info, title: describeStats(message.stats) })));
 }
 
@@ -286,19 +315,25 @@ function updateImage(node, body, message, live, index) {
   const { image } = message;
   body.textContent = "";
   if (image) {
-    const picture = el("img", { className: "image", alt: "作成した画像" });
+    const save = () => saveImage(image.file);
+    const reveal = () => api.showImage(image.file).catch((error) => setStatus(error.message));
+    const picture = el("img", { className: "image", alt: "作成した画像", oncontextmenu: (event) => {
+      event.preventDefault();
+      openMenu([["画像を保存", save], ["保存先のフォルダを開く", reveal]], event.clientX, event.clientY);
+    } });
     // 読み込む前から場所を確保し、縦長でも画面に収まる大きさにする
     picture.style.aspectRatio = `${image.width} / ${image.height}`;
     picture.style.width = `min(100%, ${70 * image.width / image.height}vh)`;
     api.getImage(image.file).then((src) => { picture.src = src; }, () => picture.replaceWith(el("p", { className: "error", textContent: "画像のファイルが見つかりません" })));
-    body.append(picture);
+    body.append(picture, el("div", { className: "image-tools" },
+      el("button", { className: "primary", textContent: "画像を保存", onclick: save }),
+      el("button", { textContent: "保存先のフォルダを開く", onclick: reveal })));
     if (image.english) body.append(el("p", { className: "note", textContent: `英語にした指示: ${image.english}` }));
   }
   node.querySelectorAll(".error, .actions").forEach((n) => n.remove());
   if (message.error) node.append(el("p", { className: "error", textContent: message.error }));
   const info = [message.model, image && `${image.width}×${image.height}`, image && `${Math.round(image.ms / 1000)}秒`, message.stopped && "停止しました"].filter(Boolean).join("・");
   node.append(el("div", { className: "actions" }, timeLabel(message),
-    image ? el("button", { textContent: "保存", onclick: () => saveImage(image.file) }) : null,
     index === chat.messages.length - 1 ? el("button", { textContent: image ? "もう1枚作る" : "再生成", onclick: () => regenerate(index) }) : null,
     el("span", { textContent: info })));
 }
@@ -348,6 +383,21 @@ async function submit() {
   renderAttachments();
   resizeInput();
   await respond();
+}
+
+/** 「画像を作る」がオンの間に送り直した指示は、元が文章での質問でも画像にする。 */
+function followImageMode(message) {
+  if (!$("image-mode").checked) return;
+  message.imageSize = $("image-size").value;
+  delete message.attachments;
+}
+
+/** 文章での返事を、画像に作り直す。 */
+async function answerWithImage(index) {
+  if (running) return;
+  $("image-mode").checked = true;
+  toggleImageMode();
+  if (currentImageModel()) await regenerate(index);
 }
 
 const canRespond = ({ imageSize }) => (imageSize ? Boolean(currentImageModel()) : Boolean(settings.modelFile));
@@ -411,7 +461,8 @@ async function makeImage(id, { content, imageSize }, message) {
 
 async function regenerate(index) {
   if (running) return;
-  if (!canRespond(chat.messages[index])) return openModels();
+  followImageMode(chat.messages.findLast((m) => m.role === "user"));
+  if (!canRespond(chat.messages.findLast((m) => m.role === "user"))) return openModels();
   if (!chat.messages[index].image) chat.messages.length = index; // できあがった画像は残し、次の画像を下に並べる
   await respond();
 }
@@ -427,6 +478,7 @@ function editMessage(index) {
     el("button", { textContent: "送信し直す", onclick: async () => {
       const content = area.value.trim();
       if (!content || running) return;
+      followImageMode(message);
       if (!canRespond(message)) return openModels();
       message.content = content;
       message.createdAt = Date.now();
@@ -636,7 +688,7 @@ function renderCatalog() {
     const active = downloading.has(m.id);
     const info = el("div", { className: "info" }, el("b", { textContent: m.name }),
       hardware?.recommended === m.id ? el("span", { className: "badge", textContent: "このPCにおすすめ" }) : null,
-      el("small", { textContent: `${m.tier}・約${m.sizeGB}GB・${m.license}` }), el("small", { textContent: m.description }));
+      el("small", {}, `${m.tier}・約${m.sizeGB}GB・`, m.licenseUrl ? el("a", { href: m.licenseUrl, target: "_blank", textContent: m.license }) : m.license), el("small", { textContent: m.description }));
     if (active) info.append(el("progress", { id: `progress-${m.id}`, max: 1 }), el("small", { id: `progress-text-${m.id}`, textContent: "準備中…" }));
     if (m.error) info.append(el("small", { className: "error", textContent: m.error }));
     return el("div", { className: "model" }, info, active
@@ -768,7 +820,16 @@ async function removeModel(model) {
   }
 }
 
+function showModelTab(name) {
+  for (const tab of ["chat", "image"]) {
+    $(`tab-${tab}`).ariaSelected = String(tab === name);
+    $(`panel-${tab}`).hidden = tab !== name;
+  }
+}
+
+/** モデルの画面を開く。画像を作るときは画像のタブ、それ以外はチャットのタブを出す。 */
 async function openModels() {
+  showModelTab($("image-mode").checked ? "image" : "chat");
   renderCatalog();
   renderImageModels();
   renderInstalled();
@@ -995,6 +1056,8 @@ function bindEvents() {
   $("confirm-allow").onclick = () => answer(true);
   $("confirm-deny").onclick = () => answer(false);
   $("confirm-dialog").onclose = () => answer(false); // Escで閉じたときは許可しない
+  $("tab-chat").onclick = () => showModelTab("chat");
+  $("tab-image").onclick = () => showModelTab("image");
   $("models-folder").onclick = () => api.openModelsFolder();
   document.querySelectorAll("[data-close]").forEach((b) => { b.onclick = () => b.closest("dialog").close(); });
   $("input").oninput = () => {

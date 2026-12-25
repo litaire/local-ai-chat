@@ -46,16 +46,18 @@
     <p class="note">AIの回答は間違うことがあります。会話はこのPCに保存され、Web検索を使うと検索語が検索サービスに送られます。</p>
   </footer>
 </main>
+<div id="item-menu" popover></div>
 <dialog id="models-dialog" closedby="any">
   <div class="dialog-head"><h2>モデル</h2><button data-close aria-label="閉じる">✕</button></div>
   <p id="hardware">PCの性能を確認しています…</p>
-  <h3>おすすめモデル</h3>
+  <div class="tabs" role="tablist"><button id="tab-chat" role="tab" aria-controls="panel-chat">チャット</button><button id="tab-image" role="tab" aria-controls="panel-image">画像</button></div>
+  <div id="panel-image" role="tabpanel" aria-labelledby="tab-image"><div id="image-models"></div></div>
+  <div id="panel-chat" role="tabpanel" aria-labelledby="tab-chat">
   <div id="catalog"></div>
-  <h3>画像を作るモデル</h3>
-  <div id="image-models"></div>
-  <h3>ダウンロード済みの会話用モデル</h3>
+  <h3>ダウンロード済み</h3>
   <div id="installed"></div>
   <div class="row"><button id="import-model">GGUFファイルを追加</button><button id="models-folder">保存先フォルダを開く</button></div>
+  </div>
 </dialog>
 <dialog id="settings-dialog" closedby="any">
   <div class="dialog-head"><h2>設定</h2><button data-close aria-label="閉じる">✕</button></div>
