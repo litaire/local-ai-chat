@@ -38,13 +38,15 @@ export const translateQuestion = (prompt, previous) => (previous
   : `Translate into an English image prompt: ${prompt}`);
 
 const toOneLine = (text) => text.replace(/^\s*(?:prompt|translation)\s*:\s*/i, "").replace(/\s+/g, " ").replace(/^["'`\s]+|["'`\s]+$/g, "");
+// イラスト向けのモデルでは画風の説明にならず、絵の中に題名のような文字が入ってしまう
+const NEEDLESS_TAG = /^(?:anime|illustrations?|(?:anime|illustration)[ -]style|anime illustration|no text)$/i;
 const MAX_PHRASES = 40;
 
 /** AIの返事から、指示の1行だけを取り出す。小さいモデルは同じ言葉を繰り返したり、日本語を残したりするため、それらは除く。 */
-export function cleanTranslation(text) {
+export function cleanTranslation(text, { tags = false } = {}) {
   const seen = new Set();
   return toOneLine(text).split(/\s*,\s*/).filter((phrase) => {
     const key = phrase.toLowerCase();
-    return phrase && !needsEnglish(phrase) && !seen.has(key) && seen.add(key);
+    return phrase && !needsEnglish(phrase) && !(tags && NEEDLESS_TAG.test(phrase)) && !seen.has(key) && seen.add(key);
   }).slice(0, MAX_PHRASES).join(", ");
 }

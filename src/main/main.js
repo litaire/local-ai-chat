@@ -301,7 +301,7 @@ async function translate(prompt, { tags, previous, settings, signal }) {
     engine.off("event", collect);
   }
   signal.throwIfAborted();
-  return cleanTranslation(text);
+  return cleanTranslation(text, { tags });
 }
 
 /**

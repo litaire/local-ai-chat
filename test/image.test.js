@@ -146,6 +146,7 @@ test("受け付けない指示を見分ける", async () => {
 test("英語への翻訳が必要かを見分け、返事から指示だけを取り出す", () => {
   assert.ok(needsEnglish("柴犬, photo"));
   assert.ok(!needsEnglish("a café — “sunset”"));
+  assert.equal(cleanTranslation("1girl, sunset, illustration style, Illustration", { tags: true }), "1girl, sunset");
   assert.equal(cleanTranslation("1girl, solo, 1Girl, 雪, snow, solo"), "1girl, solo, snow");
   assert.equal(cleanTranslation('\n\n"Prompt: a dog,\n beach"\n'.replace('"Prompt', "Prompt")), "a dog, beach");
 });

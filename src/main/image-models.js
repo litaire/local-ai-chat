@@ -136,7 +136,7 @@ export const IMAGE_MODELS = [
     description: `Illustriousを元に、さらに多くのイラストで学習したモデル。作った画像も含めて、商用には使えません。${ILLUSTRATION_NOTE}`,
     terms: "NoobAI XLは、配布元の使用条件に同意すると使えます。主な内容は次のとおりです。\n・モデルも、作った画像も、商用利用や収益化はできない\n・嫌がらせ、偽情報、違法な目的に使わない\n・倫理に反する内容や、人を不快にさせる内容を作らない\n・モデルを改造して配るときは、同じ条件で公開する\n\n全文は、モデル画面の「Fair AI Public License 1.0-SD」から読めます。同意してダウンロードしますか？",
     english: true, tags: true, quality: "masterpiece, best quality, newest, absurdres, highres, safe",
-    options: ["--cfg-scale", "5.5", "--sampling-method", "euler_a", "--negative-prompt", "nsfw, worst quality, old, early, low quality, lowres, signature, username, logo, bad hands, mutated hands"],
+    options: ["--cfg-scale", "5.5", "--sampling-method", "euler_a", "--negative-prompt", "nsfw, worst quality, old, early, low quality, lowres, text, signature, username, logo, bad hands, mutated hands"],
     files: [
       {
         flag: "--model", name: "NoobAI-XL-v1.1.safetensors", size: 7105349958, sha256: "6681e8e4b134c81f16533acedb0d406d7e5e366e1624b4105178c64d00b05d51",
