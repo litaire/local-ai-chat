@@ -18,7 +18,7 @@ export const CATALOG = [
     description: "VRAM 8GB、またはメモリ16GBのPC向け。日本語が自然",
   },
   {
-    id: "qwen35-9b", name: "Qwen3.5 9B", tier: "高性能", sizeGB: 6.2, license: "Apache 2.0",
+    id: "qwen35-9b", browser: true, name: "Qwen3.5 9B", tier: "高性能", sizeGB: 6.2, license: "Apache 2.0",
     uri: "hf:bartowski/Qwen_Qwen3.5-9B-GGUF:Q4_K_M",
     description: "VRAM 10GB以上のPC向け。文章もコードも得意",
   },

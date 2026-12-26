@@ -26,7 +26,7 @@ const MAX_TOOL_CALLS = 25;
 const MAX_BROWSER_CALLS = 45; // ブラウザの操作そのものの上限は、browser-tools.js で数える
 const THOUGHT_END = "<channel|>";
 const LARGE_MODEL_BYTES = 6e9;
-const MAX_SEARCH_TEMPERATURE = 0.3; // 検索結果の数字や名前を取り違えないようにする
+const MAX_SEARCH_TEMPERATURE = 0.3; // 検索結果の数字や名前、ブラウザの操作を取り違えないようにする
 const toolCalls = new Map(); // toolId -> 結果を受け取る関数
 let nextToolId = 1;
 const downloads = new Map(); // id -> AbortController
@@ -275,8 +275,9 @@ async function generate({ id, messages, settings, modelPath, textTools, folders,
       if (useTools && chatWrapper.wrapperName === "Gemma 4") chatWrapper = new Gemma4ToolChatWrapper({ reasoning: thinking });
       if (useTools && textTools) chatWrapper = new DolphinToolChatWrapper();
       // Web検索だけなら、回答を早く始められるよう短くする。Gemma 4の12B以上は、考えなくても正しく検索できる
-      const webOnly = !folders && !projectTools; // ブラウザ操作も同じ
-      const toolThoughtTokens = !webOnly ? 1024 : chatWrapper.wrapperName === "Gemma 4" && model.size > LARGE_MODEL_BYTES ? 0 : 512;
+      const webOnly = !folders && !projectTools;
+      // ブラウザ操作では、考えないと、していない操作を「した」と答えることがある
+      const toolThoughtTokens = !webOnly ? 1024 : !browser && chatWrapper.wrapperName === "Gemma 4" && model.size > LARGE_MODEL_BYTES ? 0 : 512;
       session?.dispose({ disposeSequence: false });
       session = new LlamaChatSession({ contextSequence: sequence, chatWrapper, ...(browser && { contextShift: { strategy: shrinkPages } }) });
       session.setChatHistory(history);
@@ -290,7 +291,7 @@ async function generate({ id, messages, settings, modelPath, textTools, folders,
       const result = await session.promptWithMeta(prompt, {
         signal: controller.signal,
         stopOnAbortSignal: true,
-        temperature: found?.results ? Math.min(settings.temperature, MAX_SEARCH_TEMPERATURE) : settings.temperature,
+        temperature: found?.results || browser ? Math.min(settings.temperature, MAX_SEARCH_TEMPERATURE) : settings.temperature,
         maxTokens: settings.maxTokens,
         ...(useTools && {
           functions: buildFunctions({ ...(folders && FILE_TOOLS), ...(projectTools && PROJECT_TOOLS), ...(webTools && WEB_TOOLS), ...(browser && BROWSER_TOOLS), ...(memory?.canEdit && MEMORY_TOOLS) }, request),
