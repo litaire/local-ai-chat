@@ -65,6 +65,7 @@ await app.evaluate(({ app: electronApp, session, utilityProcess }, { downloads }
             globalThis.results.push(await wait);
           }
           if (!stopped) send({ type: "chunk", id: params.id, kind: "text", text: "終わりました" });
+          await new Promise((resolve) => { setTimeout(resolve, 50); }); // 本物と同じように、書き終えてから少し後に終える
           value = { stopReason: stopped ? "abort" : "eogToken", tokensPerSecond: null };
         }
         send({ type: "result", callId, value });
@@ -111,6 +112,7 @@ const confirm = async (pattern, allow = true, name = null) => {
 };
 
 await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setBounds({ x: 0, y: 0, width: 1400, height: 900 }));
+await page.waitForFunction(() => document.getElementById("model-select").value); // 起動の途中では、選んだモデルが上書きされる
 await page.evaluate(() => window.api.deleteModel("unused.gguf")); // 起動時に動き始めた本物の推論プロセスを終わらせる
 await page.evaluate(() => window.api.saveSettings({ modelFile: "gemma-4-12b-it-qat-UD-Q4_K_XL.gguf" }));
 await page.reload();

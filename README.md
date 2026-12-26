@@ -12,8 +12,9 @@ PCの中だけで動くChatGPT風アプリ（Electron + node-llama-cpp / llama.c
 6. `xvfb-run -a node test/e2e-project.js モデル.gguf` … 日時とプロジェクトの画面テスト
 7. `xvfb-run -a node test/e2e-characters.js 見本.png モデル.gguf` … キャラクターの画面テスト（1GB未満のモデルを使う）
 8. `xvfb-run -a node test/e2e-browse.js 見本.png` … 左の一覧、画像の拡大と一覧、小さいウィンドウの画面テスト（モデル不要）
-9. `xvfb-run -a node test/download.js` … ダウンロードのテスト（約2.6GB通信）
-10. `npm run dist` … Windowsインストーラーを `dist-win/dist/` に作成（Linux上。Wineの64/32bit版とxvfbが必要）
+9. `xvfb-run -a -s "-screen 0 1400x900x24" node test/e2e-browser.js` … ブラウザ操作の画面テスト（モデル不要）
+10. `xvfb-run -a node test/download.js` … ダウンロードのテスト（約2.6GB通信）
+11. `npm run dist` … Windowsインストーラーを `dist-win/dist/` に作成（Linux上。Wineの64/32bit版とxvfbが必要）
 
 ## 配布とアプリの更新
 
@@ -92,6 +93,20 @@ PCの中だけで動くChatGPT風アプリ（Electron + node-llama-cpp / llama.c
 - `src/main/gemma4.js` は、Gemma 4にツールを公式の形式で渡すためのもの。node-llama-cpp側の対応が直れば不要
 - `xvfb-run -a node test/e2e-web.js モデル.gguf` … 画面テスト（検索結果は模擬）
 - 模擬データのURLに `.example` を使うと、Gemma 4がダミーと見抜いて検索をやり直すので使わない
+
+## ブラウザ操作
+
+- アプリの中の専用ブラウザ（`WebContentsView`）を、AIがツールで操作する。普段使いのChromeには触れず、保存場所も `persist:browser` に分ける。ページの管理は `src/main/browser.js`、許す操作の判断は `src/main/browser-tools.js`、ページの中で動かす処理は `src/main/browser-page.js`、画面は `src/renderer/browser-panel.js`
+- 画像は使わず、ページの文字と、番号を付けた操作できる場所を文章にして渡す。3,000文字ごとに分け、前面の案内、本文、残りの順に並べる。別のサイトの枠（iframe）の中は読まない
+- 初期状態はオフで、チャットごとにオンにする。オン・オフと、許可したサイトは `browser.json` に保存する。画面側からは専用の操作でしか変えられない
+- 確認するもの：そのチャットで初めてのサイト（ホスト名ごと）、フォームの送信とEnter、見た目だけを変えるとわかるもの以外のボタン、AIが作ったURL、ダウンロード。PC内のファイルを扱う会話では、文字の入力も毎回。ボタンの見分けに漏れても、ページ全体のPOST送信は通信の段階で止めて確認する。ページのプログラムが裏で行う通信（fetchなど）までは見分けられない
+- 本人に代わるもの：パスワード、カード番号などの欄、購入や支払いのボタン、ファイルの選択、AIが `browser_handoff` で頼んだとき。「AIに戻す」まで待ち、戻ったら今のページを読み直させる
+- XはAPIを使わない自動操作を禁じているため、AIには操作させない（`BANNED`）。家庭内の機器やPC内のページも開かない
+- 1回の依頼での操作は30回まで（`MAX_ACTIONS`）。会話が長くなったら、古いページの文章から省く（`shrinkPages`）。会話の記録には、ページの文章を残さない
+- 使えるのは、`catalog.js` で `browser` を付けたモデルだけ。モデルを加えるときは、実物で確かめて付ける
+- ページはアプリの画面の上に重なって表示されるため、ダイアログを開く間は隠して、絵に置き換える。操作の確認だけは、ページを見ながら決められるようチャットの側に出す
+- 頼まれた検索をアプリが先に行う処理は、ブラウザ操作がオンの間は使わない
+- `xvfb-run -a -s "-screen 0 1400x900x24" node test/e2e-browser.js` … 画面テスト（サイトとモデルは模擬。`test/browser-sites.js`）
 
 ## 左の一覧
 
