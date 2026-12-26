@@ -5,6 +5,7 @@ const methods = [
   "generate", "prepare", "stop", "downloadModel", "cancelDownload", "deleteModel", "importModel", "openModelsFolder",
   "pickAttachments", "decodeAttachment", "answerConfirm", "getFolders", "addFolder", "removeFolder", "inheritFolders", "setSearchKey",
   "listProjects", "createProject", "updateProject", "deleteProject", "addProjectFiles", "removeProjectFile",
+  "listCharacters", "saveCharacter", "deleteCharacter",
   "listMemories", "addMemory", "updateMemory", "deleteMemory", "clearMemories",
   "checkUpdate", "downloadUpdate", "cancelUpdate", "applyUpdate",
   "planImage", "mergeRequests", "readIntent", "summarizeChat", "makeImage", "getImage", "listImages", "getThumbnail", "saveImage", "showImage", "listImageModels", "downloadImageModel", "cancelImageDownload", "deleteImageModel",

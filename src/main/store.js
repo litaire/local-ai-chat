@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { cleanCharacter } from "./character.js";
 import { DEFAULT_CHANGE } from "./image-change.js";
 import { chatKind } from "./image-plan.js";
 import { checkMemorySize, cleanMemory } from "./memory.js";
@@ -17,6 +18,8 @@ export const DEFAULT_SETTINGS = {
   modelFile: null,
   systemPrompt: "あなたは親切で優秀なAIアシスタントです。ユーザーの言語に合わせて、正確でわかりやすく回答してください。",
   temperature: 0.7,
+  modelTemperatures: {}, // おすすめの値を持つモデルで、本人が変えた値。{ モデルのID: 値 }
+  acceptedModels: [], // 注意書きを確認したモデルのID
   contextSize: 16384,
   gpu: "auto",
   thinking: false,
@@ -43,6 +46,7 @@ export class Store {
   constructor(root) {
     this.chatsDir = path.join(root, "chats");
     this.projectsDir = path.join(root, "projects");
+    this.charactersDir = path.join(root, "characters");
     this.modelsDir = path.join(root, "models");
     this.imagesDir = path.join(root, "images");
     this.settingsFile = path.join(root, "settings.json");
@@ -53,6 +57,7 @@ export class Store {
   async init() {
     await fs.mkdir(this.chatsDir, { recursive: true });
     await fs.mkdir(this.projectsDir, { recursive: true });
+    await fs.mkdir(this.charactersDir, { recursive: true });
     await fs.mkdir(this.modelsDir, { recursive: true });
     await this.#migrateFolder();
   }
@@ -115,7 +120,7 @@ export class Store {
 
   async listChats() {
     const chats = await this.#mapChats((chat) => ({
-      id: chat.id, title: chat.title, updatedAt: chat.updatedAt, projectId: chat.projectId ?? null, kind: chatKind(chat),
+      id: chat.id, title: chat.title, updatedAt: chat.updatedAt, projectId: chat.projectId ?? null, characterId: chat.characterId ?? null, kind: chatKind(chat),
       text: chat.messages.map((m) => m.content).join("\n").toLowerCase(),
     }));
     return chats.sort((a, b) => b.updatedAt - a.updatedAt);
@@ -260,6 +265,33 @@ export class Store {
   /** 会話は消さない。所属先のなくなった会話は、画面側で通常の会話として扱う。 */
   deleteProject(id) {
     const file = this.#projectPath(id);
+    return this.#enqueue(() => fs.rm(file, { force: true }));
+  }
+
+  /** 作った順に並べる。 */
+  async listCharacters() {
+    const names = (await fs.readdir(this.charactersDir)).filter((n) => n.endsWith(".json"));
+    const characters = await Promise.all(names.map((name) => this.getCharacter(name.slice(0, -5)).catch(() => null))); // 壊れたファイルは一覧に出さない
+    return characters.filter(Boolean).sort((a, b) => a.createdAt - b.createdAt);
+  }
+
+  async getCharacter(id) {
+    return JSON.parse(await fs.readFile(this.#idPath(this.charactersDir, id), "utf8"));
+  }
+
+  /** 新しく作るときと、書き換えるときの両方で使う。 */
+  saveCharacter({ id, ...value }) {
+    const file = this.#idPath(this.charactersDir, id);
+    const character = { id, ...cleanCharacter(value) };
+    return this.#enqueue(async () => {
+      const before = await this.getCharacter(id).catch(() => null);
+      await writeAtomic(file, JSON.stringify({ ...character, createdAt: before?.createdAt ?? Date.now() }));
+    });
+  }
+
+  /** 会話は消さない。キャラクターのなくなった会話は、「なし」として扱う。 */
+  deleteCharacter(id) {
+    const file = this.#idPath(this.charactersDir, id);
     return this.#enqueue(() => fs.rm(file, { force: true }));
   }
 

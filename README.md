@@ -10,9 +10,10 @@ PCの中だけで動くChatGPT風アプリ（Electron + node-llama-cpp / llama.c
 4. `xvfb-run -a npm run test:e2e -- モデル.gguf` … 画面テスト（モデル省略時は画面表示のみ）
 5. `xvfb-run -a node test/e2e-files.js モデル.gguf` … ファイル操作の画面テスト
 6. `xvfb-run -a node test/e2e-project.js モデル.gguf` … 日時とプロジェクトの画面テスト
-7. `xvfb-run -a node test/e2e-browse.js 見本.png` … 左の一覧、画像の拡大と一覧、小さいウィンドウの画面テスト（モデル不要）
-8. `xvfb-run -a node test/download.js` … ダウンロードのテスト（約2.6GB通信）
-9. `npm run dist` … Windowsインストーラーを `dist-win/dist/` に作成（Linux上。Wineの64/32bit版とxvfbが必要）
+7. `xvfb-run -a node test/e2e-characters.js 見本.png モデル.gguf` … キャラクターの画面テスト（1GB未満のモデルを使う）
+8. `xvfb-run -a node test/e2e-browse.js 見本.png` … 左の一覧、画像の拡大と一覧、小さいウィンドウの画面テスト（モデル不要）
+9. `xvfb-run -a node test/download.js` … ダウンロードのテスト（約2.6GB通信）
+10. `npm run dist` … Windowsインストーラーを `dist-win/dist/` に作成（Linux上。Wineの64/32bit版とxvfbが必要）
 
 ## 配布とアプリの更新
 
@@ -49,6 +50,17 @@ PCの中だけで動くChatGPT風アプリ（Electron + node-llama-cpp / llama.c
 - 参考ファイルは追加時の内容をコピーする。コンテキスト長の半分に収まれば全文をシステムプロンプトに入れ、収まらなければ `src/main/project.js` のツールでAIに検索・読み取りをさせる
 - プロジェクトを消しても会話は残る
 - 作業フォルダや参考ファイルを使った回答には `usedFiles` を付け、後でファイルを外してもWeb検索の前に確認する
+
+## キャラクター
+
+- 性格、口調、返答の仕方などを `characters/<id>.json` に保存し、チャットごとに選ぶ（会話の `characterId`）。内容の確認と指示の文章は `src/main/character.js`。項目を増やすときは `CHARACTER_LIMITS` と編集画面に足す
+- アイコンは192ピクセルの正方形に縮めて、同じファイルに入れる。元の画像は残さない
+- 指示は毎回システムプロンプトの最後に近い位置へ入れるので、途中で変えると次の返答から変わる。「なし」に戻したときは、前の口調をまねしないように伝える
+- 口調はキャラクター、作業の決まりはプロジェクトを優先する。ファイル変更前の確認などはアプリの処理なので、キャラクターの設定では変わらない
+- 最初のあいさつは、画面には最初の返事（`greeting`）として出し、AIには指示の側で伝える。AIの発言から始まる会話を扱えないモデルがあるため
+- 返事には話したキャラクターの名前（`speaker`）を残す。キャラクターを消しても会話は残り、「なし」として扱う
+- 試しの会話は保存しない。おすすめのモデルがあれば、それで答える。ファイルとWeb検索は使わない
+- 「画像」では使わない
 
 ## 会話の要約と引き継ぎ
 
@@ -124,5 +136,7 @@ PCの中だけで動くChatGPT風アプリ（Electron + node-llama-cpp / llama.c
 - AMX対応CPU上のWineでは `ggml-cpu-sapphirerapids.dll` を外さないと推論が落ちる
 - Visual C++ランタイムは同梱せず、未導入時にMicrosoftの公式ダウンロードを案内する
 - おすすめモデルの一覧は `src/main/catalog.js`
+- Dolphin Mistral 24B Venice Edition 1.2は、個人が変換したファイルのため、中身（形式、テンプレート、SHA-256）を確かめた版に固定する。版を変えるときは確かめ直す。`warning` は初めて使う前に出し、`temperature` はほかのモデルと別に `modelTemperatures` に覚える
+- 同じモデルは、付属の形式でツールを渡しても呼び出さず、ファイルの中身を作って答えた。`src/main/dolphin.js` で、指示の中で説明して `<tool_call>` の形で書かせる（`catalog.js` の `textTools`）
 - 創作・ロールプレイ向けのMistral Nemo 12B RPMaxは、v1.3の元のモデルが壊れていて文章にならないため、v1.2を載せる
 - Wineのインストール先の中に、外部ファイルへのリンクを置かない（上書きインストール時にリンク先が消える）

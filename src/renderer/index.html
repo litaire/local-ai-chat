@@ -20,6 +20,7 @@
   </div>
   <button id="update-notice" hidden></button>
   <div class="side-foot">
+    <button id="open-characters">キャラクター</button>
     <button id="open-models">モデル</button>
     <button id="open-memory">覚えたこと</button>
     <button id="open-settings">設定</button>
@@ -27,6 +28,7 @@
 </aside>
 <main>
   <header>
+    <button id="character" class="chat-only" title="このチャットで話すキャラクターを選びます"></button>
     <select id="model-select" class="chat-only" aria-label="使用するモデル"></select>
     <label class="switch chat-only"><input type="checkbox" id="thinking"> じっくり考える</label>
     <label class="switch chat-only"><input type="checkbox" id="web"> Web検索</label>
@@ -44,7 +46,8 @@
       <button id="merge-prompt" class="image-only" title="最初から今までに頼んだ条件を、1つの指示にまとめます">プロンプトをまとめる</button>
       <button id="carry-back" class="image-only" title="画像に頼んだ条件をまとめて、新しいチャットに引き継ぎます">チャットに引き継ぐ</button>
     </div>
-    <div id="web-advice" class="chat-only" hidden></div>
+    <div id="web-advice" class="advice chat-only" hidden></div>
+    <div id="character-advice" class="advice chat-only" hidden></div>
     <div id="attachments" class="chat-only"></div>
     <div id="image-source" class="image-only" hidden>
       <img id="source-image" alt="元にする画像">
@@ -118,7 +121,8 @@
 <dialog id="settings-dialog" closedby="any">
   <div class="dialog-head"><h2>設定</h2><button data-close aria-label="閉じる">✕</button></div>
   <label>AIへの共通指示（システムプロンプト）<textarea id="set-system" rows="5"></textarea></label>
-  <label>回答のランダムさ（temperature）: <output id="temp-out"></output><input id="set-temp" type="range" min="0" max="1.5" step="0.1"></label>
+  <label>回答のランダムさ（temperature）: <output id="temp-out"></output><input id="set-temp" type="range" min="0" max="1.5" step="0.05"></label>
+  <p id="temp-note" class="note" hidden></p>
   <label>コンテキスト長（長いほど会話を多く覚え、メモリを使います）
     <select id="set-context"><option>16384</option><option>32768</option><option>65536</option></select></label>
   <label>計算に使う装置<select id="set-gpu"><option value="auto">自動（GPU優先）</option><option value="cpu">CPUのみ</option></select></label>
@@ -128,6 +132,40 @@
   <label>テーマ<select id="set-theme"><option value="system">PCの設定に合わせる</option><option value="light">ライト</option><option value="dark">ダーク</option></select></label>
   <p id="version" class="note"></p>
   <div class="row end"><button id="open-update">アプリの更新</button><button id="save-settings" class="primary">保存</button></div>
+</dialog>
+<dialog id="characters-dialog" closedby="any">
+  <div class="dialog-head"><h2>キャラクター</h2><button data-close aria-label="閉じる">✕</button></div>
+  <p class="note">口調や返答の仕方を登録して、チャットごとに選べます。内容はこのPCに保存されます。</p>
+  <div id="character-list"></div>
+  <div class="row"><button id="new-character" class="primary">＋ 新しいキャラクター</button></div>
+</dialog>
+<dialog id="character-dialog" closedby="any">
+  <div class="dialog-head"><h2 id="character-title"></h2><button id="character-close" aria-label="閉じる">✕</button></div>
+  <div class="character-editor">
+    <form id="character-form">
+      <div class="character-name">
+        <button type="button" id="character-icon" title="アイコンの画像を選ぶ" aria-label="アイコンの画像を選ぶ"></button>
+        <label>名前（必須）<input id="character-name"></label>
+        <button type="button" id="character-icon-clear">画像を外す</button>
+        <input id="character-icon-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" hidden>
+      </div>
+      <label>性格と設定<textarea id="character-personality" rows="4" placeholder="例: 港町で喫茶店を営む24歳。明るくて世話好き。猫を飼っている"></textarea></label>
+      <label>口調<textarea id="character-speech" rows="3" placeholder="例: 一人称は「あたし」。相手を「きみ」と呼ぶ。語尾は「〜だよ」「〜かな」。敬語は使わない"></textarea></label>
+      <label>返答の仕方<textarea id="character-style" rows="3" placeholder="例: 2〜4文で短く答える。相手を気づかう一言を入れる。箇条書きは使わない"></textarea></label>
+      <label>会話例（省略可）<textarea id="character-examples" rows="4" placeholder="例:&#10;ユーザー: 今日は疲れたな&#10;ミナ: おつかれさま！あたしがココアいれてあげるね"></textarea></label>
+      <label>最初のあいさつ（省略可）<textarea id="character-greeting" rows="2" placeholder="例: いらっしゃい！今日はどんな一日だった？"></textarea></label>
+      <label>おすすめのモデル（省略可）<select id="character-model"></select></label>
+    </form>
+    <section id="trial" aria-label="試しに話す">
+      <h3>試しに話す</h3>
+      <p class="note">保存しなくても、今の内容で話せます。ここでの会話は残りません。</p>
+      <div id="trial-messages"></div>
+      <div class="trial-input"><textarea id="trial-input" rows="2" placeholder="話しかけてみる（Enterで送信）" aria-label="試しに話しかける"></textarea><button id="trial-send">送信</button></div>
+      <button id="trial-reset">最初からやり直す</button>
+    </section>
+  </div>
+  <p id="character-error" class="error" role="alert"></p>
+  <div class="row end"><button id="character-cancel">キャンセル</button><button id="character-save" class="primary">保存</button></div>
 </dialog>
 <dialog id="memory-dialog" closedby="any">
   <div class="dialog-head"><h2>覚えたこと</h2><button data-close aria-label="閉じる">✕</button></div>

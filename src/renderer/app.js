@@ -2,8 +2,10 @@ import { NEW_IMAGE, describeChange } from "../main/image-change.js";
 import { stripRecord } from "../main/echo.js";
 import { chatKind, imageRequests, previousImage } from "../main/image-plan.js";
 import { currentSummary } from "../main/summary.js";
-import { findInCatalog, shortModelName } from "../main/catalog.js";
+import { findInCatalog, shortModelName, temperatureFor } from "../main/catalog.js";
+import { CHARACTER_LIMITS, stripName } from "../main/character.js";
 import { asksForImage, imageIntent } from "../main/image-request.js";
+import { avatar, shrinkIcon } from "./avatar.js";
 import { renderMarkdown, copyText } from "./markdown.js";
 import { moveChatOrder, sortChats } from "./order.js";
 
@@ -11,14 +13,15 @@ const $ = (id) => document.getElementById(id);
 const api = window.api;
 const GB = 1e9;
 
-let settings, chats, projects, models, catalog;
+let settings, chats, projects, characters, models, catalog;
 let hardware = null;
 let imageModels = [];         // 画像を作るモデル。{ id, name, size, remaining, installed, … }
 let screen = "chat";          // 表示中の画面。chat か image
-const views = {};            // もう一方の画面で最後に開いていたもの。{ chat, projectId, draftId, source, text }
+const views = {};            // もう一方の画面で最後に開いていたもの。{ chat, projectId, characterId, draftId, source, text }
 let source = null;           // 「画像」で、次に頼むときに元にする画像
 let chat = null;             // 表示中のチャット。「画像」では、続けて作った画像のまとまり
 let projectId = null;        // 表示中のチャット、またはプロジェクト画面のプロジェクト
+let characterId = null;      // まだ送信していない新しいチャットで話すキャラクター。始めた後は chat.characterId
 let carried = null;          // チャットから「画像」に引き継いだ会話の記録。{ requests, usedFiles }。最初に作るときに使う
 let draftId = null;          // まだ送信していない新しいチャットのID。先にフォルダを設定できるよう決めておく
 let attachments = [];
@@ -64,8 +67,8 @@ function formatTime(time) {
   return time ? new Date(time).toLocaleString("ja-JP", { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
 }
 
-/** 一覧の1行。「…」か右クリックで、actions（[名前, 処理] の配列）のメニューを開く。before は名前の前に置くボタン。 */
-function listItem({ name, active, open, actions, before }) {
+/** 一覧の1行。「…」か右クリックで、actions（[名前, 処理] の配列）のメニューを開く。before は名前の前に置くボタン、character は話しているキャラクター。 */
+function listItem({ name, active, open, actions, before, character }) {
   const more = el("button", { className: "more", textContent: "…", title: "メニュー", ariaLabel: `${name}のメニュー`, onclick: () => {
     const { left, bottom } = more.getBoundingClientRect();
     openMenu(actions, left, bottom);
@@ -73,16 +76,18 @@ function listItem({ name, active, open, actions, before }) {
   return el("div", { className: `chat-item${active ? " active" : ""}`, oncontextmenu: (event) => {
     event.preventDefault();
     openMenu(actions, event.clientX, event.clientY);
-  } }, before, el("button", { className: "open", textContent: name, title: name, onclick: open }), more);
+  } }, before, el("button", { className: "open", title: name, onclick: open }, character ? avatar(character) : null,
+    el("span", {}, name, character ? el("small", { textContent: character.name }) : null)), more);
 }
 
+/** actions は [名前, 処理, 名前の前に置く要素] の配列。 */
 function openMenu(actions, x, y) {
   const menu = $("item-menu");
   menu.hidePopover();
-  menu.replaceChildren(...actions.map(([textContent, run]) => el("button", { textContent, onclick: () => {
+  menu.replaceChildren(...actions.map(([text, run, icon]) => el("button", { onclick: () => {
     menu.hidePopover();
     run();
-  } })));
+  } }, icon, text)));
   menu.showPopover();
   // 画面の端では、はみ出さない位置にずらす
   menu.style.left = `${Math.max(0, Math.min(x, innerWidth - menu.offsetWidth - 8))}px`;
@@ -91,7 +96,7 @@ function openMenu(actions, x, y) {
 
 function chatItem(c) {
   const item = listItem({
-    name: c.title, active: c.id === chat?.id, open: () => openChat(c.id),
+    name: c.title, active: c.id === chat?.id, open: () => openChat(c.id), character: findCharacter(c.characterId),
     actions: [...(projects.length && c.kind === "chat" ? [["プロジェクトへ移動", () => moveChat(c)]] : []), ["名前を変更", () => renameChat(c)], ["削除", () => removeChat(c)]],
   });
   item.dataset.chat = c.id;
@@ -158,7 +163,7 @@ async function setProjectOpen(id, open) {
 
 function renderChats() {
   const query = $("search").value.trim().toLowerCase();
-  const visible = chats.filter((c) => c.kind === screen).filter((c) => !query || c.title.toLowerCase().includes(query) || c.text.includes(query));
+  const visible = chats.filter((c) => c.kind === screen).filter((c) => !query || c.title.toLowerCase().includes(query) || c.text.includes(query) || findCharacter(c.characterId)?.name.toLowerCase().includes(query));
   $("project-list").replaceChildren(...projects.flatMap((p) => {
     const inside = visible.filter((c) => c.projectId === p.id);
     if (query && !inside.length && !p.name.toLowerCase().includes(query)) return [];
@@ -187,7 +192,7 @@ const loadChat = (id) => (running?.chat.id === id ? running.chat : api.getChat(i
 function setScreen(name) {
   if (screen !== name) {
     const input = $("input");
-    views[screen] = { chat, projectId, draftId, source, text: input.value };
+    views[screen] = { chat, projectId, characterId, draftId, source, text: input.value };
     input.value = views[name]?.text ?? "";
     screen = name;
     resizeInput();
@@ -208,7 +213,7 @@ async function switchScreen(name) {
   if (view?.chat && chats.some((c) => c.id === view.chat.id)) {
     await openChat(view.chat.id);
     if (running?.chat !== chat && view.source) setSource(view.source);
-  } else newChat(findProject(view?.projectId)?.id, view?.draftId);
+  } else newChat(findProject(view?.projectId)?.id, view?.draftId, view?.characterId);
 }
 
 async function openChat(id) {
@@ -228,8 +233,9 @@ async function openChat(id) {
 }
 
 /** 新しい会話の画面を出す。プロジェクトを指定すると、その設定画面を兼ねる。 */
-function newChat(inProject = null, id = crypto.randomUUID()) {
+function newChat(inProject = null, id = crypto.randomUUID(), withCharacter = null) {
   chat = null;
+  characterId = withCharacter;
   draftId = id;
   carried = null;
   setSource(null);
@@ -360,6 +366,7 @@ function messageNode(message, index) {
     const copy = el("button", { textContent: "コピー", onclick: () => copyText(message.content, copy) });
     node.append(el("div", { className: "actions" }, timeLabel(message), edit, copy));
   } else {
+    if (message.speaker) node.append(el("div", { className: "speaker" }, avatar(findCharacter(message.characterId) ?? { name: message.speaker }), message.speaker));
     updateAssistant(node, message, index);
   }
   return node;
@@ -387,7 +394,7 @@ function updateAssistant(node, message, index) {
   let thought = node.querySelector("details.thought");
   if (message.thought && !thought) {
     thought = el("details", { className: "thought" }, el("summary", { textContent: "考えた内容" }), el("div"));
-    node.prepend(thought);
+    node.insertBefore(thought, node.querySelector(".speaker")?.nextSibling ?? node.firstChild);
   }
   if (thought) thought.lastElementChild.textContent = message.thought;
   if (message.tools?.length) {
@@ -399,7 +406,7 @@ function updateAssistant(node, message, index) {
   if (!body) node.append(body = el("div", { className: "body" }));
   if (message.imageSize) return updateImage(node, body, message, live, index);
   if (message.merged) return updateMerged(node, body, message, live, index);
-  const content = stripRecord(message.content);
+  const content = stripRecord(stripName(message.content, message.speaker));
   if (content) renderMarkdown(body, content, { highlight: !live });
   else body.textContent = live ? message.stage ?? (message.thought ? "考えています…" : "…") : "";
   if (live) return;
@@ -774,6 +781,7 @@ function renderContextBar() {
 
 function renderMessages() {
   renderContextBar();
+  renderCharacter();
   const box = $("messages");
   if (!chat && models.length && findProject(projectId)) {
     box.replaceChildren(projectPage(findProject(projectId)));
@@ -787,11 +795,17 @@ function renderMessages() {
       ready ? null : el("button", { className: "primary", textContent: "モデルを選ぶ", onclick: () => openModels("image") })));
     return;
   }
+  const character = currentCharacter();
+  if (!chat && character && models.length) {
+    box.replaceChildren(el("div", { className: "empty" }, avatar(character), el("h1", { textContent: character.name }),
+      el("p", { className: "greeting", textContent: character.greeting || "話しかけてみましょう。" }), characterPicker()));
+    return;
+  }
   if (!chat) {
     box.replaceChildren(el("div", { className: "empty" },
       el("h1", { textContent: models.length ? "何を手伝いましょうか？" : "はじめにモデルを入れましょう" }),
       el("p", { textContent: models.length ? "質問、文章作成、翻訳、コードなど、自由に入力してください。" : "AIの本体となるモデルを1つダウンロードすると、チャットを始められます。" }),
-      models.length ? null : el("button", { className: "primary", textContent: "モデルを選ぶ", onclick: () => openModels("chat") })));
+      models.length ? null : el("button", { className: "primary", textContent: "モデルを選ぶ", onclick: () => openModels("chat") }), models.length && characters.length ? characterPicker() : null));
     return;
   }
   messageNodes = chat.messages.map(messageNode);
@@ -822,7 +836,7 @@ async function submit() {
   if (running || !content) return;
   if (screen === "image") return submitImage(content);
   if (!settings.modelFile) return openModels("chat");
-  chat ??= { id: draftId, kind: "chat", title: toTitle(content), createdAt: Date.now(), messages: [], ...(projectId && { projectId }) };
+  chat ??= { id: draftId, kind: "chat", title: toTitle(content), createdAt: Date.now(), messages: greetingMessages(currentCharacter()), ...(projectId && { projectId }), ...(currentCharacter() && { characterId }) };
   chat.messages.push({ role: "user", content, createdAt: Date.now(), ...(attachments.length && { attachments }) });
   clearInput();
   attachments = [];
@@ -1020,7 +1034,7 @@ async function startCarriedChat(from, text, usedFiles) {
   const project = findProject(from.projectId)?.id;
   const next = {
     id: crypto.randomUUID(), kind: "chat", title: toTitle(`続き: ${from.title.replace(/^続き: /, "")}`), createdAt: Date.now(), updatedAt: Date.now(), messages: [],
-    ...(project && { projectId: project }), summary: { text, base: text, upTo: 0, from: from.title, ...(usedFiles && { usedFiles: true }) },
+    ...(project && { projectId: project }), ...(findCharacter(from.characterId) && { characterId: from.characterId }), summary: { text, base: text, upTo: 0, from: from.title, ...(usedFiles && { usedFiles: true }) },
   };
   await api.saveChat(next);
   await refreshChats();
@@ -1045,10 +1059,11 @@ function stopRunning() {
 /** 最後のユーザーのメッセージに、文章で答える。 */
 async function respond() {
   const project = findProject(chat.projectId);
-  const message = { role: "assistant", content: "", thought: "", model: modelLabel(settings.modelFile), ...(project?.files.length && { usedFiles: true }) };
+  const character = findCharacter(chat.characterId);
+  const message = { role: "assistant", content: "", thought: "", model: modelLabel(settings.modelFile), ...(character && speakerOf(character)), ...(project?.files.length && { usedFiles: true }) };
   const { id: chatId } = chat;
   prepared = settings.modelFile;
-  await fillAnswer(message, {}, (id, history) => generate(id, history, message, { chatId, projectId: project?.id }));
+  await fillAnswer(message, {}, (id, history) => generate(id, history, message, { chatId, projectId: project?.id, characterId: character?.id }));
 }
 
 /**
@@ -1098,11 +1113,17 @@ function finish(message) {
   if (!message.thought) delete message.thought;
 }
 
-async function generate(id, messages, message, folderOf) {
+/** place は { chatId, projectId, characterId }。 */
+async function generate(id, messages, message, place) {
   const { summary, kind } = running.chat;
   const textOnly = kind === "image";
-  if (!textOnly && (await api.getFolders(folderOf)).paths.length) message.usedFiles = true;
-  const result = await api.generate({ id, messages, summary, textOnly, ...(textOnly ? {} : folderOf) });
+  if (!textOnly && (await api.getFolders(place)).paths.length) message.usedFiles = true;
+  const result = await api.generate({ id, messages, summary, textOnly, ...(textOnly ? {} : place) });
+  recordResult(message, result);
+}
+
+function recordResult(message, result) {
+  message.content = stripName(message.content, message.speaker);
   message.tokensPerSecond = result.tokensPerSecond;
   if (result.stats) message.stats = result.stats;
   if (result.stopReason === "abort") message.stopped = true;
@@ -1238,6 +1259,7 @@ function queueRender() {
   renderQueued = true;
   setTimeout(() => {
     renderQueued = false;
+    if (running?.chat === trial) return renderTrial();
     if (!running || running.chat !== chat || !running.node) return;
     const box = $("messages");
     const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
@@ -1437,6 +1459,7 @@ function renderModelSelect() {
   select.value = settings.modelFile ?? "";
   select.disabled = !models.length;
   renderWebAdvice();
+  renderCharacterAdvice();
 }
 
 /** 検索が苦手なモデルでWeb検索を使うときに、得意なモデルをすすめる。 */
@@ -1450,7 +1473,16 @@ function renderWebAdvice() {
     el("button", { textContent: better ? `${name}に切り替える` : "モデルを入れる", onclick: () => (better ? selectModel(better.file) : openModels("chat")) }));
 }
 
+/** 注意書きのあるモデルは、初めて使う前に確かめてもらう。使わないなら false。 */
+async function acceptWarning(model) {
+  if (!model?.warning || settings.acceptedModels.includes(model.id)) return true;
+  if (!await ask(`${model.name}\n\n${model.warning}`)) return false;
+  settings = await api.saveSettings({ acceptedModels: [...settings.acceptedModels, model.id] });
+  return true;
+}
+
 async function selectModel(modelFile) {
+  if (!await acceptWarning(findInCatalog(modelFile))) return renderModelSelect();
   settings = await api.saveSettings({ modelFile });
   renderModelSelect();
 }
@@ -1563,6 +1595,7 @@ function updateProgress({ id, totalSize, downloadedSize }) {
 }
 
 async function startDownload(item) {
+  if (!await acceptWarning(item)) return;
   item.error = "";
   downloading.set(item.id, { id: item.id });
   renderCatalog();
@@ -1627,8 +1660,12 @@ async function openModels(tab = screen) {
 /* ---------- 設定 ---------- */
 function openSettings() {
   $("set-system").value = settings.systemPrompt;
-  $("set-temp").value = settings.temperature;
-  $("temp-out").textContent = settings.temperature;
+  const temperature = temperatureFor(settings);
+  const special = findInCatalog(settings.modelFile);
+  $("set-temp").value = temperature;
+  $("temp-out").textContent = temperature;
+  $("temp-note").hidden = special?.temperature === undefined;
+  $("temp-note").textContent = `${special?.name}だけで使う値です（おすすめは${special?.temperature}）。ほかのモデルの値は変わりません。`;
   $("set-context").value = Math.max(16384, settings.contextSize);
   $("set-gpu").value = settings.gpu;
   $("set-theme").value = settings.theme;
@@ -1651,8 +1688,11 @@ async function cancelSettings(event) {
 }
 
 async function saveSettings() {
+  const temperature = Number($("set-temp").value);
+  const special = findInCatalog(settings.modelFile);
   settings = await api.saveSettings({
-    systemPrompt: $("set-system").value, temperature: Number($("set-temp").value),
+    systemPrompt: $("set-system").value,
+    ...(special?.temperature === undefined ? { temperature } : { modelTemperatures: { ...settings.modelTemperatures, [special.id]: temperature } }),
     contextSize: Number($("set-context").value), gpu: $("set-gpu").value, theme: $("set-theme").value,
   });
   try {
@@ -1662,6 +1702,245 @@ async function saveSettings() {
   } catch (error) {
     $("version").textContent = error.message;
   }
+}
+
+/* ---------- キャラクター ---------- */
+const findCharacter = (id) => characters.find((c) => c.id === id);
+/** 表示中のチャットで話しているキャラクター。「なし」か、消されていれば undefined。 */
+const currentCharacter = () => findCharacter(chat ? chat.characterId : characterId);
+/** キャラクターを消しても、誰の返事だったかがわかるように、名前も残す。 */
+const speakerOf = ({ id, name }) => ({ speaker: name, ...(id && { characterId: id }) });
+const greetingMessages = (character) => (character?.greeting ? [{ role: "assistant", content: character.greeting, greeting: true, createdAt: Date.now(), ...speakerOf(character) }] : []);
+
+function renderCharacter() {
+  const character = currentCharacter();
+  $("character").replaceChildren(...(character ? [avatar(character), character.name] : ["キャラクター: なし"]));
+  renderCharacterAdvice();
+}
+
+/** キャラクターにおすすめのモデルがあり、別のモデルを使っているときに知らせる。 */
+function renderCharacterAdvice() {
+  const character = currentCharacter();
+  const file = models.find((m) => m.file === character?.modelFile)?.file;
+  $("character-advice").hidden = !file || file === settings.modelFile;
+  if ($("character-advice").hidden) return;
+  $("character-advice").replaceChildren(el("span", { textContent: `${character.name}のおすすめのモデルは${modelLabel(file)}です。` }),
+    el("button", { textContent: "切り替える", onclick: () => selectModel(file) }));
+}
+
+/** 新しいチャットの画面で、話す相手を選ぶ。 */
+function characterPicker() {
+  const choice = (character) => el("button", {
+    ariaPressed: String(currentCharacter() === character), onclick: () => chooseCharacter(character?.id ?? null),
+  }, character ? avatar(character) : null, character?.name ?? "なし");
+  return el("div", { id: "character-picker", role: "group", ariaLabel: "キャラクターを選ぶ" }, choice(undefined), ...characters.map(choice));
+}
+
+function openCharacterMenu() {
+  const { left, bottom } = $("character").getBoundingClientRect();
+  const current = currentCharacter();
+  const mark = (character) => (current === character ? "（今の設定）" : "");
+  openMenu([[`なし${mark(undefined)}`, () => chooseCharacter(null)], ...characters.map((c) => [`${c.name}${mark(c)}`, () => chooseCharacter(c.id), avatar(c)]),
+    ["キャラクターを作る・直す…", openCharacters]], left, bottom + 4);
+}
+
+/** 表示中のチャットで話すキャラクターを変える。会話の途中なら、次の返答から変わる。 */
+async function chooseCharacter(id) {
+  if (!chat) {
+    characterId = id;
+    renderMessages();
+    return $("input").focus();
+  }
+  const target = chat;
+  if (id) target.characterId = id;
+  else delete target.characterId;
+  renderCharacter();
+  if (running?.chat === target) return; // 答え終わったときに、一緒に保存する
+  await api.saveChat(target);
+  await refreshChats();
+}
+
+async function refreshCharacters() {
+  characters = await api.listCharacters();
+  renderCharacterList();
+  renderChats();
+  renderMessages();
+}
+
+function openCharacters() {
+  renderCharacterList();
+  $("characters-dialog").showModal();
+}
+
+function renderCharacterList() {
+  $("character-list").replaceChildren(...(characters.length ? characters.map((character) => {
+    const { id, name, personality, speech } = character;
+    return el("div", { className: "model" }, avatar(character), el("div", { className: "info" }, el("b", { textContent: name }), el("small", { textContent: speech || personality })),
+      el("button", { textContent: "話す", title: "このキャラクターで新しいチャットを始めます", onclick: () => {
+        $("characters-dialog").close();
+        setScreen("chat");
+        newChat(null, undefined, id);
+      } }),
+      el("button", { textContent: "編集", onclick: () => editCharacter(character) }),
+      el("button", { textContent: "複製", onclick: () => copyCharacter(character) }),
+      el("button", { textContent: "削除", onclick: () => removeCharacter(character) }));
+  }) : [el("p", { textContent: "まだ登録していません。" })]));
+}
+
+async function copyCharacter(character) {
+  await api.saveCharacter({ ...character, id: crypto.randomUUID(), name: `${character.name.slice(0, CHARACTER_LIMITS.name - 4)}のコピー` });
+  await refreshCharacters();
+}
+
+async function removeCharacter({ id, name }) {
+  if (!await ask(`「${name}」を削除しますか？ 元に戻せません。このキャラクターとの会話は残り、キャラクターは「なし」に戻ります。`)) return;
+  await api.deleteCharacter(id);
+  await refreshCharacters();
+}
+
+/* ---------- キャラクターの編集と、試しの会話 ---------- */
+let editing = null;           // 編集中のキャラクター。{ id, icon, opened } opened は、開いたときの内容
+let trial = { messages: [] }; // 試しの会話。保存しない
+
+function editedCharacter() {
+  const values = Object.fromEntries(Object.keys(CHARACTER_LIMITS).map((key) => [key, $(`character-${key}`).value]));
+  return { ...values, icon: editing.icon, modelFile: $("character-model").value || null };
+}
+
+function setIcon(icon) {
+  editing.icon = icon;
+  renderIcon();
+}
+
+function renderIcon() {
+  $("character-icon").replaceChildren(avatar({ name: $("character-name").value.trim(), icon: editing.icon }));
+  $("character-icon-clear").hidden = !editing.icon;
+}
+
+/** character を省くと、新しく作る。 */
+function editCharacter(character) {
+  editing = { id: character?.id ?? crypto.randomUUID(), icon: character?.icon ?? null };
+  $("character-title").textContent = character ? "キャラクターの編集" : "新しいキャラクター";
+  $("character-error").textContent = "";
+  for (const key of Object.keys(CHARACTER_LIMITS)) $(`character-${key}`).value = character?.[key] ?? "";
+  const { modelFile } = character ?? {};
+  const missing = modelFile && !models.some((m) => m.file === modelFile);
+  $("character-model").replaceChildren(el("option", { value: "", textContent: "決めない" }), ...models.map((m) => el("option", { value: m.file, textContent: modelLabel(m.file) })),
+    ...(missing ? [el("option", { value: modelFile, textContent: `${shortModelName(modelFile)}（今は入っていません）` })] : []));
+  $("character-model").value = modelFile ?? "";
+  renderIcon();
+  editing.opened = JSON.stringify(editedCharacter());
+  $("trial-input").value = "";
+  resetTrial();
+  $("character-dialog").showModal();
+  $("character-name").focus();
+}
+
+async function saveCharacter() {
+  try {
+    await api.saveCharacter({ ...editedCharacter(), id: editing.id });
+  } catch (error) {
+    $("character-error").textContent = error.message;
+    return;
+  }
+  $("character-dialog").close();
+  await refreshCharacters();
+}
+
+/** 保存していない変更があれば、確かめてから閉じる。 */
+async function cancelCharacter(event) {
+  if (JSON.stringify(editedCharacter()) === editing.opened) return;
+  event.preventDefault();
+  if (await ask("変更を保存せずに閉じますか？")) $("character-dialog").close();
+}
+
+function resetTrial() {
+  if (running?.chat === trial) stopRunning();
+  trial = { messages: [] };
+  renderTrial();
+}
+
+function renderTrial() {
+  const busy = running?.chat === trial;
+  const shown = trial.messages.length ? trial.messages : greetingMessages(editedCharacter());
+  const box = $("trial-messages");
+  box.replaceChildren(...shown.map((message) => {
+    const node = el("div", { className: `msg ${message.role}` }, el("div", { className: "body" }));
+    const content = stripRecord(stripName(message.content, message.speaker));
+    if (message.role === "user") node.firstChild.textContent = message.content;
+    else if (content) renderMarkdown(node.firstChild, content, { highlight: false });
+    else if (busy && message === running.message) node.firstChild.textContent = message.thought ? "考えています…" : "…";
+    if (message.error) node.append(el("p", { className: "error", textContent: message.error }));
+    return node;
+  }));
+  box.scrollTop = box.scrollHeight;
+  $("trial-send").textContent = busy ? "停止" : "送信";
+}
+
+/** 入力中の内容のまま、キャラクターに答えさせる。 */
+async function sendTrial() {
+  const content = $("trial-input").value.trim();
+  const character = editedCharacter();
+  const problem = running ? "今の生成が終わってから、試してください" : !settings.modelFile ? "試すには、会話用のモデルが必要です" : !character.name.trim() ? "名前を入力すると、試せます" : "";
+  $("character-error").textContent = problem;
+  if (problem || !content) return;
+  const target = trial;
+  const id = crypto.randomUUID();
+  if (!target.messages.length) target.messages.push(...greetingMessages(character));
+  target.messages.push({ role: "user", content });
+  const messages = structuredClone(target.messages);
+  const message = { role: "assistant", content: "", thought: "", ...speakerOf(character) };
+  target.messages.push(message);
+  $("trial-input").value = "";
+  running = { id, chat: target, message, node: null };
+  prepared = null; // おすすめのモデルに切り替わっていることがある
+  updateSendButton();
+  renderTrial();
+  try {
+    recordResult(message, await api.generate({ id, messages, trial: character }));
+  } catch (error) {
+    message.error = error.message;
+  }
+  running = null;
+  updateSendButton();
+  setStatus("");
+  renderTrial();
+}
+
+function bindCharacterEvents() {
+  $("character").onclick = openCharacterMenu;
+  $("open-characters").onclick = openCharacters;
+  $("new-character").onclick = () => editCharacter();
+  for (const [key, limit] of Object.entries(CHARACTER_LIMITS)) $(`character-${key}`).maxLength = limit;
+  $("character-name").oninput = renderIcon;
+  $("character-greeting").oninput = () => { if (!trial.messages.length) renderTrial(); };
+  $("character-icon").onclick = () => $("character-icon-file").click();
+  $("character-icon-clear").onclick = () => setIcon(null);
+  $("character-icon-file").onchange = async (event) => {
+    const [file] = event.target.files;
+    event.target.value = ""; // 同じ画像を選び直せるようにする
+    $("character-error").textContent = "";
+    try {
+      if (file) setIcon(await shrinkIcon(file));
+    } catch (error) {
+      $("character-error").textContent = error.message;
+    }
+  };
+  $("character-form").onsubmit = (event) => {
+    event.preventDefault();
+    saveCharacter();
+  };
+  $("character-save").onclick = saveCharacter;
+  $("character-cancel").onclick = $("character-close").onclick = () => $("character-dialog").requestClose();
+  $("character-dialog").oncancel = cancelCharacter;
+  $("character-dialog").onclose = () => { if (running?.chat === trial) stopRunning(); };
+  $("trial-send").onclick = () => (running?.chat === trial ? stopRunning() : sendTrial());
+  $("trial-reset").onclick = resetTrial;
+  $("trial-input").onkeydown = (event) => {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    sendTrial();
+  };
 }
 
 /* ---------- 覚えたこと ---------- */
@@ -1807,6 +2086,7 @@ function bindEvents() {
   $("get-image-model").onclick = () => openModels("image");
   $("open-settings").onclick = openSettings;
   bindChatDrag();
+  bindCharacterEvents();
   $("open-memory").onclick = openMemory;
   $("memory-form").onsubmit = addMemory;
   $("use-memory").onchange = async (e) => { settings = await api.saveSettings({ memory: e.target.checked }); };
@@ -1875,7 +2155,7 @@ function bindEvents() {
 async function start() {
   const state = await api.getState();
   imageModels = await api.listImageModels();
-  ({ settings, chats, projects, models, catalog } = state);
+  ({ settings, chats, projects, characters, models, catalog } = state);
   chats = sortChats(chats, settings.chatOrder);
   $("version").textContent = `バージョン ${state.version}`;
   $("thinking").checked = settings.thinking;
