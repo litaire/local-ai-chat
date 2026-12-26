@@ -5,12 +5,13 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CATALOG, findInCatalog, recommendModel } from "./catalog.js";
+import { CATALOG, findInCatalog, recommendModel, temperatureFor } from "./catalog.js";
 import { decodeText } from "./decode.js";
 import { DocumentReader } from "./document-reader.js";
 import { isDocument } from "./documents.js";
 import { Engine } from "./engine.js";
 import { FileTools, MAX_DOCUMENT_BYTES, rejectOverlap, rejectRoot } from "./files.js";
+import { cleanCharacter } from "./character.js";
 import { chooseGpu } from "./gpu.js";
 import { attachedFiles } from "./history.js";
 import { ImageMaker } from "./image.js";
@@ -236,10 +237,16 @@ async function readAttachment(name, buffer) {
   return text == null ? { name, error: "読めるのは、テキスト形式、PDF、Word（.docx）、Excel（.xlsx）だけです" } : { name, text };
 }
 
-/** summary は、前の会話の要約。textOnly なら、ファイルやWeb検索を使わずに答える（「画像」での質問）。 */
-async function generate({ id, messages, chatId, projectId, summary, textOnly }) {
+/**
+ * summary は、前の会話の要約。textOnly なら、ファイルやWeb検索を使わずに答える（「画像」での質問）。
+ * trial は、保存する前に試しに話すキャラクターの内容。会話だけを試し、おすすめのモデルがあればそれを使う。
+ */
+async function generate({ id, messages, chatId, projectId, characterId, summary, textOnly, trial }) {
   const saved = await store.getSettings();
-  const settings = textOnly ? { ...saved, webSearch: false } : saved;
+  const character = trial ? cleanCharacter(trial) : characterId ? await store.getCharacter(characterId).catch(() => null) : null;
+  if (trial) textOnly = true;
+  const settings = { ...saved, ...(textOnly && { webSearch: false }), ...(trial && await hasModel(character.modelFile) && { modelFile: character.modelFile }) };
+  settings.temperature = temperatureFor(settings);
   const { modelPath, contextSize } = await whenSelected(() => selectModel(settings));
   const { paths: roots } = textOnly ? { paths: [] } : await store.getFolders({ chatId, projectId });
   for (const root of roots) await fs.access(root).catch(() => { throw new Error(`作業フォルダが見つかりません。画面上部の「フォルダ」から外すか、元の場所に戻してください。（${root}）`); });
@@ -260,8 +267,8 @@ async function generate({ id, messages, chatId, projectId, summary, textOnly }) 
     const tools = roots.length ? new FileTools({ roots }) : null;
     const folders = tools && { names: tools.folders.map(({ name }) => name), files: await tools.overview() };
     return await engine.call("generate", {
-      id, messages, settings: { ...visible(settings), contextSize }, modelPath, folders, project, summary,
-      imageTopic: textOnly ? "answer" : guideToImage ? "guide" : previousImage(messages) && "answer",
+      id, messages, settings: { ...visible(settings), contextSize }, modelPath, textTools: Boolean(findInCatalog(settings.modelFile)?.textTools), folders, project, character, summary,
+      imageTopic: trial ? null : textOnly ? "answer" : guideToImage ? "guide" : previousImage(messages) && "answer",
       memory: { texts: memories.map((m) => m.text), canEdit: canEditMemory, off: memoryAsked && !settings.memory },
       web: web && { today: new Date().toLocaleDateString("ja-JP", { year: "numeric", month: "long", day: "numeric", weekday: "long" }),
         weak: Boolean(findInCatalog(settings.modelFile)?.weakAtSearch), fallback: fallbackRequest(messages),
@@ -272,6 +279,8 @@ async function generate({ id, messages, chatId, projectId, summary, textOnly }) 
     endRun();
   }
 }
+
+const hasModel = async (file) => (await store.listModels()).some((m) => m.file === file);
 
 /** 前の画像の指示（previous）に、頼まれた直し（content）を反映した、新しい指示を作る。 */
 async function planImage({ id, previous, content }) {
@@ -404,7 +413,7 @@ async function exclusively(task) {
 
 const api = {
   getState: async () => ({
-    settings: visible(await store.getSettings()), chats: await store.listChats(), projects: await store.listProjects(),
+    settings: visible(await store.getSettings()), chats: await store.listChats(), projects: await store.listProjects(), characters: await store.listCharacters(),
     models: await store.listModels(), catalog: CATALOG, version: app.getVersion(),
   }),
   getHardware: async () => {
@@ -444,6 +453,9 @@ const api = {
     return { failed: picked.filter((f) => f.error) };
   },
   removeProjectFile: ({ id, name }) => store.removeProjectFile(id, name),
+  listCharacters: () => store.listCharacters(),
+  saveCharacter: (character) => store.saveCharacter(character),
+  deleteCharacter: (id) => store.deleteCharacter(id),
   listMemories: () => store.listMemories(),
   addMemory: async (text) => { await store.addMemory(text); },
   updateMemory: (item) => store.updateMemory(item),

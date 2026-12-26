@@ -1,4 +1,5 @@
 // おすすめモデル。sizeGB は配布ページ記載のおおよそのサイズ。weakAtSearch は、検索の機能を自分では呼び出せないモデル。
+// textTools は、ツールを文章の形で呼び出させるモデル（dolphin.js）。temperature は、そのモデルだけのおすすめの値。warning は、使う前に確認してもらう注意書き。
 export const CATALOG = [
   {
     id: "gemma4-e2b", name: "Gemma 4 E2B", tier: "軽量", sizeGB: 2.6, license: "Apache 2.0",
@@ -48,6 +49,15 @@ export const CATALOG = [
     uri: "hf:ArliAI/Mistral-Nemo-12B-ArliAI-RPMax-v1.2-GGUF:Q4_K_M",
     description: "言い回しの繰り返しを減らした、物語や役になりきる会話向け。英語が中心で、日本語も使える。VRAM 12GB以上のPC向けで、8GBでは遅くなる",
   },
+  {
+    // 個人が変換したファイルなので、中身を確かめた版に固定する
+    id: "venice", weakAtSearch: true, name: "Dolphin Mistral 24B Venice Edition", tier: "制限が弱い", sizeGB: 12.8, license: "Apache 2.0",
+    licenseUrl: "https://huggingface.co/dphn/Dolphin-Mistral-24B-Venice-Edition",
+    uri: "hf:douganger/Dolphin-Mistral-24B-Venice-Edition-1.2-GGUF/Dolphin-Mistral-24B-Venice-Edition-IQ4_XS.gguf#7e247c4f18b38efa0af65983ae7d65cc8a39e371",
+    temperature: 0.15, textTools: true,
+    warning: "このモデルは制限が弱く、不正確な内容や有害な内容も、断らずに答えることがあります。答えをそのまま信じず、使い方には注意してください。",
+    description: "Venice AIで使われてきたモデルのバージョン1.2。断ることが少なく、性格や口調の指示に従いやすい。VRAM 16GBのPC向け。Intel ArcのノートPCなど、VRAMがそれより少ないPCには重く、とても遅いか、動かないことがある",
+  },
 ];
 
 const bareName = (file) => file?.replace(/\.gguf$/i, "").replace(/^hf_[^_]+_/, "") ?? "";
@@ -59,6 +69,12 @@ export const findInCatalog = (file) => CATALOG.find(({ uri }) => bareName(file).
 export function shortModelName(file) {
   const name = bareName(file);
   return findInCatalog(file)?.name ?? name.replace(/[-._](UD-)?(I?Q\d\w*|BF16|F16)$/i, "");
+}
+
+/** 使うモデルでの、回答のランダムさ。おすすめの値を持つモデルでは、ほかのモデルとは別に覚える。 */
+export function temperatureFor({ temperature, modelTemperatures, modelFile }) {
+  const model = findInCatalog(modelFile);
+  return model?.temperature === undefined ? temperature : modelTemperatures[model.id] ?? model.temperature;
 }
 
 const GB = 1024 ** 3;

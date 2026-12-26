@@ -1,0 +1,92 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { CATALOG, findInCatalog, temperatureFor } from "../src/main/catalog.js";
+import { characterPrompt, cleanCharacter, leftCharacterPrompt, stripName } from "../src/main/character.js";
+import { DolphinToolChatWrapper } from "../src/main/dolphin.js";
+import { toPrompt } from "../src/main/history.js";
+import { Store } from "../src/main/store.js";
+
+const open = async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "lc-"));
+  t.after(() => fs.rm(root, { recursive: true }));
+  const store = new Store(root);
+  await store.init();
+  return { store, root };
+};
+const icon = "data:image/webp;base64,AAAA";
+
+test("キャラクターの内容を確かめ、知らない項目は除く", () => {
+  const character = cleanCharacter({ name: " ミ\nナ ", speech: "一行目\r\n二行目 ", icon, extra: 1, id: "x" });
+  assert.deepEqual(character, { name: "ミ ナ", personality: "", speech: "一行目\n二行目", style: "", examples: "", greeting: "", icon, modelFile: null });
+  assert.throws(() => cleanCharacter({ name: " " }), /名前/);
+  assert.throws(() => cleanCharacter({ name: "あ", greeting: "あ".repeat(501) }), /最初のあいさつ.*500/);
+  for (const bad of ["https://example.com/a.png", "data:image/svg+xml;base64,AAAA", "data:image/png;base64,AA\"onerror=", `data:image/png;base64,${"A".repeat(300_000)}`]) {
+    assert.throws(() => cleanCharacter({ name: "あ", icon: bad }), /アイコン/);
+  }
+});
+
+test("キャラクターを保存し、書き換え、削除できる。壊れたファイルは出さない", async (t) => {
+  const { store, root } = await open(t);
+  await store.saveCharacter({ id: "a-1", name: "ミナ", icon });
+  await new Promise((resolve) => { setTimeout(resolve, 5); });
+  await store.saveCharacter({ id: "b-1", name: "ゲンさん" });
+  const { createdAt } = await store.getCharacter("a-1");
+  await store.saveCharacter({ id: "a-1", name: "ミナ2", createdAt: 1 });
+  await fs.writeFile(path.join(root, "characters", "broken.json"), "{");
+  const list = await new Store(root).listCharacters();
+  assert.deepEqual(list.map((c) => [c.id, c.name, c.icon]), [["a-1", "ミナ2", null], ["b-1", "ゲンさん", null]]);
+  assert.equal(list[0].createdAt, createdAt);
+  assert.throws(() => store.saveCharacter({ id: "../x", name: "あ" }), /ID/);
+  assert.throws(() => store.saveCharacter({ id: "c-1", name: "" }), /名前/);
+  await store.saveChat({ id: "chat-1", title: "題", updatedAt: 1, characterId: "a-1", messages: [] });
+  await store.deleteCharacter("a-1");
+  assert.deepEqual((await store.listCharacters()).map((c) => c.id), ["b-1"]);
+  assert.equal((await store.listChats())[0].characterId, "a-1"); // 会話は残る
+});
+
+test("書いた項目だけを指示に入れ、最初のあいさつは履歴ではなく指示で伝える", () => {
+  const messages = [{ role: "assistant", content: "いらっしゃい", greeting: true, speaker: "ミナ" }, { role: "user", content: "やあ" }];
+  const text = characterPrompt(cleanCharacter({ name: "ミナ", speech: "語尾は「だよ」" }), messages);
+  assert.match(text, /「ミナ」として話します[\s\S]*【口調】\n語尾は「だよ」[\s\S]*【最初のあいさつ】[\s\S]*いらっしゃい/);
+  assert.doesNotMatch(text, /【性格と設定】|【会話例】|【返答の仕方】/);
+  assert.doesNotMatch(characterPrompt(cleanCharacter({ name: "ゲンさん" }), messages), /いらっしゃい/);
+  assert.deepEqual(toPrompt(messages, "指示"), { history: [{ type: "system", text: "指示" }], prompt: "やあ" });
+  // 「なし」に戻したときだけ、前の口調をやめさせる
+  assert.match(leftCharacterPrompt(messages), /役は終わりました/);
+  assert.equal(leftCharacterPrompt([{ role: "assistant", content: "はい" }]), "");
+});
+
+test("返事の初めに付いた、名前の見出しを除く", () => {
+  for (const text of ["ミナ: やあ", "「ミナ」：やあ", " 【ミナ】: やあ", "**ミナ**: やあ", "**ミナ:** やあ", "やあ"]) assert.equal(stripName(text, "ミナ"), "やあ");
+  for (const text of ["ミナだよ: よろしく", "ミナだよ", "", "明日: 晴れ"]) assert.equal(stripName(text, "ミナ"), text);
+  assert.equal(stripName("ミナ: やあ", undefined), "ミナ: やあ");
+});
+
+test("おすすめの値を持つモデルは、回答のランダムさを別に覚える", () => {
+  const venice = CATALOG.find((m) => m.id === "venice");
+  const [, , repo, file] = venice.uri.split(/[/:#]/);
+  const modelFile = `hf_douganger_${repo}_7e247c4f_${file}`;
+  assert.equal(findInCatalog(modelFile), venice);
+  assert.ok(venice.warning && venice.textTools);
+  const settings = { temperature: 0.7, modelTemperatures: {}, modelFile };
+  assert.equal(temperatureFor(settings), 0.15);
+  assert.equal(temperatureFor({ ...settings, modelTemperatures: { venice: 0 } }), 0);
+  assert.equal(temperatureFor({ ...settings, modelFile: "my-model.gguf" }), 0.7);
+  assert.equal(temperatureFor({ ...settings, modelFile: null }), 0.7);
+});
+
+test("Venice系モデルには、ツールを指示の中で説明し、結果をユーザー側の発言として渡す", () => {
+  const wrapper = new DolphinToolChatWrapper();
+  const chatHistory = [
+    { type: "system", text: "指示" }, { type: "user", text: "読んで" },
+    { type: "model", response: [{ type: "functionCall", name: "read_file", params: { path: "a.txt" }, result: { content: "中身" } }, "中身です"] },
+  ];
+  const text = (options) => wrapper.generateContextState({ chatHistory, ...options }).contextText.toString();
+  const withTools = text({ availableFunctions: { read_file: { description: "読む", params: { type: "object", properties: {} } } } });
+  assert.match(withTools, /^BOS\[SYSTEM_PROMPT\]指示[\s\S]*"name":"read_file"[\s\S]*\[\/SYSTEM_PROMPT\]\[INST\]読んで\[\/INST\]/);
+  assert.match(withTools, /<tool_call>\{"name": "read_file", "arguments": \{"path": "a\.txt"\}\}<\/tool_call>EOS\[INST\]<tool_response>\{"content": "中身"\}<\/tool_response>\[\/INST\]中身です$/);
+  assert.doesNotMatch(text({}), /使えるツール/);
+});

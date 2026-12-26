@@ -1,6 +1,8 @@
 // 推論とダウンロードを担当する別プロセス。ここが落ちてもアプリ本体は落ちない。
 import os from "node:os";
 import { getLlama, createModelDownloader, resolveChatWrapper, InsufficientMemoryError, LlamaChatSession, LlamaLogLevel } from "node-llama-cpp";
+import { characterPrompt, leftCharacterPrompt } from "./character.js";
+import { DolphinToolChatWrapper } from "./dolphin.js";
 import { Gemma4ToolChatWrapper, cleanQuery } from "./gemma4.js";
 import { attachedFiles, toPrompt } from "./history.js";
 import { CHAT_IMAGE_PROMPT, PLAN_SCHEMA, imageRecord, isEcho } from "./image-plan.js";
@@ -184,7 +186,7 @@ async function summarizeMessages({ model, context, sequence }, { messages, previ
   return summary;
 }
 
-async function generate({ id, messages, settings, modelPath, folders, project, web, memory, imageTopic, summary }) {
+async function generate({ id, messages, settings, modelPath, textTools, folders, project, character, web, memory, imageTopic, summary }) {
   if (generating) throw new Error("別の回答を生成中です");
   const controller = new AbortController();
   generating = { id, controller };
@@ -250,6 +252,7 @@ async function generate({ id, messages, settings, modelPath, folders, project, w
         memory?.canEdit && MEMORY_EDIT_PROMPT,
         memory?.off && MEMORY_OFF_PROMPT,
         summaryText && summaryPrompt(summaryText),
+        character ? characterPrompt(character, messages) : leftCharacterPrompt(messages),
         { guide: IMAGE_GUIDE_PROMPT, answer: IMAGE_ANSWER_PROMPT }[imageTopic],
         imageRecord(messages),
       ].filter(Boolean).join("\n\n");
@@ -266,6 +269,7 @@ async function generate({ id, messages, settings, modelPath, folders, project, w
         },
       });
       if (useTools && chatWrapper.wrapperName === "Gemma 4") chatWrapper = new Gemma4ToolChatWrapper({ reasoning: thinking });
+      if (useTools && textTools) chatWrapper = new DolphinToolChatWrapper();
       // Web検索だけなら、回答を早く始められるよう短くする。Gemma 4の12B以上は、考えなくても正しく検索できる
       const webOnly = !folders && !projectTools;
       const toolThoughtTokens = !webOnly ? 1024 : chatWrapper.wrapperName === "Gemma 4" && model.size > LARGE_MODEL_BYTES ? 0 : 512;

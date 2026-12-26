@@ -76,7 +76,7 @@ test("チャットと設定を保存し、不正なパスを拒否する", async
   await store.init();
   await store.saveChat({ id: "a-1", title: "題", updatedAt: 1, messages: [{ role: "user", content: "Hello" }] });
   await fs.writeFile(path.join(store.chatsDir, "broken.json"), "{");
-  assert.deepEqual(await store.listChats(), [{ id: "a-1", title: "題", updatedAt: 1, projectId: null, kind: "chat", text: "hello" }]);
+  assert.deepEqual(await store.listChats(), [{ id: "a-1", title: "題", updatedAt: 1, projectId: null, characterId: null, kind: "chat", text: "hello" }]);
   await Promise.all([store.saveSettings({ temperature: 1 }), store.saveSettings({ theme: "dark", unknown: 1 })]);
   const settings = await store.getSettings();
   assert.equal(settings.temperature, 1);
