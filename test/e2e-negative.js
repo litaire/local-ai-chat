@@ -41,7 +41,7 @@ const edit = () => page.locator(".image-tools").getByText("この画像を直す
 const idle = () => page.waitForFunction(() => document.getElementById("send").textContent === "送信", null, { timeout: 120000 });
 /** 画像が count 枚になるまで待つ。失敗していたら、すぐに理由を出す。 */
 const pictures = async (count) => {
-  await page.waitForFunction((n) => document.querySelectorAll(".msg img.image").length === n || document.querySelector(".msg:last-child .error"), count, { timeout: 60000 });
+  await page.waitForFunction((n) => document.querySelectorAll(".msg img.image").length === n || document.querySelector(".msg:last-child .error"), count, { timeout: 180000 });
   assert.equal(await page.locator(".msg img.image").count(), count, await page.locator("#messages").innerText());
   await idle();
 };

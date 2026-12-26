@@ -83,7 +83,7 @@ await shot("shortcuts");
 await page.keyboard.press("Control+n"); // ダイアログの後ろでは動かない
 assert.equal(await page.locator("#messages .msg").count(), 2);
 await page.keyboard.press("Escape");
-await page.keyboard.press("Control+f");
+await page.keyboard.press("Control+Shift+F");
 assert.equal(await page.evaluate(() => document.activeElement.id), "search");
 await page.keyboard.press("Control+n");
 assert.equal(await page.locator("#messages .msg").count(), 0);
