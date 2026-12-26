@@ -155,3 +155,17 @@ progress { width: 100%; accent-color: var(--accent); }
 .trial-input { display: flex; gap: 8px; margin: 8px 0; align-items: end; } .trial-input textarea { flex: 1; min-width: 0; resize: none; } .trial-input button { white-space: nowrap; }
 #trial-reset { align-self: start; padding: 2px 10px; font-size: 13px; }
 @media (max-width: 820px) { .character-editor { grid-template-columns: minmax(0, 1fr); overflow-y: auto; } #character-form { overflow: visible; } #trial-messages { min-height: 240px; } }
+#browser-panel { display: none; }
+body.browsing[data-screen="chat"] { grid-template-columns: 260px minmax(0, 1fr) var(--browser-width, 48vw); }
+body.browsing[data-screen="chat"] #browser-panel { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--line); background: var(--side); }
+#browser-divider { position: absolute; inset: 0 auto 0 -4px; width: 7px; cursor: col-resize; touch-action: none; } #browser-divider:hover { background: var(--accent); }
+.browser-bar { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--line); } .browser-bar button { padding: 2px 10px; white-space: nowrap; font-size: 13px; }
+#browser-tabs { display: flex; flex: 1; min-width: 0; gap: 4px; } .browser-tab { display: flex; min-width: 0; max-width: 190px; border-radius: 8px; } .browser-tab.active { background: var(--bg); box-shadow: 0 1px 3px rgb(0 0 0 / .2); }
+.browser-tab button, #browser-new-tab, #browser-hide, #browser-form button { border: 0; } .browser-tab button:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; } .browser-tab button:last-child { padding-left: 0; }
+#browser-address { flex: 1; min-width: 0; padding: 3px 10px; font-size: 13px; }
+#browser-status { flex: 1; min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
+#browser-panel[data-control="ai"] #browser-control { background: light-dark(#fdebdc, #4a2d14); } #browser-panel[data-control="user"] #browser-control { background: light-dark(#e0f1ec, #1d3a32); }
+#browser-message { font-size: 13px; overflow-wrap: anywhere; }
+#browser-view { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--bg); } #browser-picture { position: absolute; inset: 0; width: 100%; height: 100%; } #browser-empty { padding: 20vh 32px 0; text-align: center; font-size: 13px; }
+body.browsing[data-screen="chat"] #confirm-dialog.beside { width: min(520px, calc(100vw - var(--browser-width, 48vw) - 24px)); margin-left: 12px; }
+@media (max-width: 1100px) { body.browsing[data-screen="chat"] { grid-template-columns: minmax(0, 1fr) var(--browser-width, 52vw); } body.browsing[data-screen="chat"] #sidebar { display: none; } }

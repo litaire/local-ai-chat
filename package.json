@@ -11,7 +11,7 @@
   "scripts": {
     "bundle": "esbuild src/renderer/app.js --bundle --minify --format=iife --outfile=src/renderer/bundle.js",
     "start": "npm run bundle && electron .",
-    "test": "node --test test/unit.test.js test/files.test.js test/web.test.js test/web-request.test.js test/project.test.js test/update.test.js test/fetch-file.test.js test/image.test.js test/documents.test.js test/memory.test.js test/summary.test.js test/character.test.js",
+    "test": "node --test test/unit.test.js test/files.test.js test/web.test.js test/web-request.test.js test/project.test.js test/update.test.js test/fetch-file.test.js test/image.test.js test/documents.test.js test/memory.test.js test/summary.test.js test/character.test.js test/browser.test.js",
     "test:e2e": "npm run bundle && node test/e2e.js",
     "dist": "bash scripts/build-win.sh"
   },

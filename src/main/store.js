@@ -28,6 +28,7 @@ export const DEFAULT_SETTINGS = {
   imageChange: DEFAULT_CHANGE, // 前回の「変化の大きさ」（%）
   webSearch: false,
   webExplained: false,
+  browserExplained: false,
   searchKey: null, // 暗号化したAPIキー
   theme: "system",
   chatOrder: [], // 並べ替えたチャットのID。上から順
@@ -52,6 +53,7 @@ export class Store {
     this.settingsFile = path.join(root, "settings.json");
     this.foldersFile = path.join(root, "folders.json");
     this.memoryFile = path.join(root, "memory.json");
+    this.browserFile = path.join(root, "browser.json");
   }
 
   async init() {
@@ -164,6 +166,11 @@ export class Store {
       const images = imagesOf(await this.getChat(id).catch(() => null));
       await fs.rm(file, { force: true });
       await this.#removeImages(images);
+      const browser = await this.#browserChats();
+      if (id in browser) {
+        delete browser[id];
+        await writeAtomic(this.browserFile, JSON.stringify(browser));
+      }
       const folders = await this.#chatFolders();
       if (!(id in folders)) return;
       delete folders[id];
@@ -201,6 +208,34 @@ export class Store {
     const folders = await this.#chatFolders();
     const own = Boolean(chatId && Object.hasOwn(folders, chatId));
     return { paths: own ? toPaths(folders[chatId]) : projectPaths, own, projectPaths };
+  }
+
+  /** チャットごとの、ブラウザ操作を使うか（on）と、AIに使うことを許可したサイト（sites）。作業フォルダと同じ理由で、会話とは別のファイルに分ける。 */
+  async #browserChats() {
+    return fs.readFile(this.browserFile, "utf8").then(JSON.parse).catch(() => ({}));
+  }
+
+  async getBrowser(id) {
+    const { on = false, sites = [] } = (await this.#browserChats())[id] ?? {};
+    return { on, sites };
+  }
+
+  #changeBrowser(id, change) {
+    this.#chatPath(id); // IDの検証
+    return this.#enqueue(async () => {
+      const chats = await this.#browserChats();
+      const { on = false, sites = [] } = chats[id] ?? {};
+      chats[id] = change({ on, sites });
+      await writeAtomic(this.browserFile, JSON.stringify(chats));
+    });
+  }
+
+  setBrowser(id, on) {
+    return this.#changeBrowser(id, ({ sites }) => ({ on, sites }));
+  }
+
+  allowSite(id, site) {
+    return this.#changeBrowser(id, ({ on, sites }) => ({ on, sites: [...new Set([...sites, site])] }));
   }
 
   /** 一覧には参考ファイルの本文を含めない。 */

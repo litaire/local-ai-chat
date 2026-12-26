@@ -11,6 +11,8 @@ import { DocumentReader } from "./document-reader.js";
 import { isDocument } from "./documents.js";
 import { Engine } from "./engine.js";
 import { FileTools, MAX_DOCUMENT_BYTES, rejectOverlap, rejectRoot } from "./files.js";
+import { BrowserPane } from "./browser.js";
+import { BrowserTools, siteOf, toRecord } from "./browser-tools.js";
 import { cleanCharacter } from "./character.js";
 import { chooseGpu } from "./gpu.js";
 import { attachedFiles } from "./history.js";
@@ -42,6 +44,7 @@ const imageMaker = new ImageMaker({
   fetch: (url, options) => net.fetch(url, options), modelsDir: path.join(app.getPath("userData"), "image-models"), imagesDir: store.imagesDir,
   exe: path.join(process.env.LOCALCHAT_SD_DIR ?? path.join(process.resourcesPath, "sd"), process.platform === "win32" ? "sd-cli.exe" : "sd-cli"),
 });
+const browser = new BrowserPane({ window: () => window, notify: (event) => notify(event) });
 let imageRun = null; // { id, controller } 画像の作成中だけ存在する
 const notify = (event) => window?.webContents.send("engine-event", event);
 
@@ -58,6 +61,7 @@ function askUser(request) {
   return new Promise((resolve) => {
     const requestId = randomUUID();
     confirming = { requestId, resolve };
+    confirming.answered = new Promise((done) => { confirming.done = done; });
     notify({ type: "confirm", requestId, request });
   });
 }
@@ -66,17 +70,69 @@ const setFolders = ({ chatId, projectId }, paths) => (chatId ? store.setChatFold
 
 function answerConfirm({ requestId, allow }) {
   if (confirming?.requestId !== requestId) return;
-  const { resolve } = confirming;
+  const { resolve, done } = confirming;
   confirming = null;
   resolve(allow === true);
+  done();
 }
 
 function endRun() {
   activeRun?.controller.abort();
+  if (activeRun?.browser) {
+    activeRun.browser.resume();
+    browser.end();
+    notify({ type: "browser-control", control: null });
+  }
   activeRun = null;
   if (!confirming) return;
   notify({ type: "confirm-closed", requestId: confirming.requestId });
   answerConfirm({ requestId: confirming.requestId, allow: false });
+}
+
+/** 本人に確認する。断られた後もモデルが頼み続けることがあるため、2回断られたらその回答では確認を出さない。 */
+const confirmer = (run) => async (request) => {
+  if (activeRun !== run || run.denied >= 2) return false;
+  while (confirming) await confirming.answered; // ダウンロードなど、別の確認が出ている
+  if (activeRun !== run) return false;
+  const allowed = await askUser(request);
+  if (!allowed) run.denied++;
+  return allowed && activeRun === run; // 停止した後に許可が届いても実行しない
+};
+
+/** 1回の回答での、AIによるブラウザの操作。browser_ のツールが初めて呼ばれるまでは、本人が自由に使える。 */
+function browserRun(run, { chatId, sites, urls, checkText }) {
+  const allowed = new Set(sites);
+  let started = false;
+  let release = null; // 本人の操作の終わりを知らせる
+  const begin = () => {
+    started = true;
+    browser.begin({ signal: run.controller.signal, confirm: run.confirm, allows: (url) => allowed.has(siteOf(url)) });
+    notify({ type: "browser-control", control: "ai", count: tools.count });
+  };
+  const tools = new BrowserTools({
+    pane: browser, urls, sites: allowed, confirm: run.confirm, checkText,
+    allowSite: (site) => store.allowSite(chatId, site),
+    handoff: async (reason) => takeOver(reason),
+    onAction: (count) => notify({ type: "browser-control", control: "ai", count }),
+  });
+  function takeOver(reason) {
+    if (tools.takeover) return;
+    tools.takeover = new Promise((resolve) => { release = resolve; });
+    browser.end();
+    notify({ type: "browser-control", control: "user", reason: reason ?? null });
+  }
+  function resume() {
+    tools.takeover = null;
+    if (activeRun === run && !run.controller.signal.aborted) begin();
+    release?.();
+  }
+  return {
+    takeOver, resume, label: () => tools.label,
+    run: (name, params, readLimit) => {
+      if (!started) begin();
+      return tools.run(name, params, readLimit);
+    },
+  };
 }
 
 const readDocument = (name, buffer) => documents.read(name, buffer);
@@ -86,14 +142,10 @@ async function handleToolCall({ id, toolId, name, params, readLimit }) {
   let result = { error: "停止されました" };
   if (run?.id === id) {
     notify({ type: "tool-start", id, name, params });
-    const confirm = async (request) => {
-      // 断られた後もモデルが頼み続けることがあるため、2回断られたらその回答では確認を出さない
-      if (activeRun !== run || run.denied >= 2) return false;
-      const allowed = await askUser(request);
-      if (!allowed) run.denied++;
-      return allowed && activeRun === run; // 停止した後に許可が届いても実行しない
-    };
-    if (name.startsWith("web_")) {
+    const { confirm } = run;
+    if (name.startsWith("browser_")) {
+      result = run.browser ? await run.browser.run(name, params, readLimit) : { error: "ブラウザ操作は無効です" };
+    } else if (name.startsWith("web_")) {
       result = run.web
         ? await (run.web.tools ??= new WebTools({
           fetch: (url, options) => net.fetch(url, options), signal: run.controller.signal,
@@ -109,7 +161,7 @@ async function handleToolCall({ id, toolId, name, params, readLimit }) {
         ? await new FileTools({ roots: run.roots, readLimit, trash: (target) => shell.trashItem(target), readDocument, confirm }).run(name, params)
         : { error: "作業フォルダが選ばれていません" };
     }
-    notify({ type: "tool", id, name, params, result });
+    notify({ type: "tool", id, name, params, result: name.startsWith("browser_") ? toRecord(result, run?.browser?.label()) : result });
   }
   await engine.call("toolResult", { toolId, result });
 }
@@ -217,7 +269,10 @@ function createWindow() {
   });
   window.webContents.setWindowOpenHandler(({ url }) => { openExternal(url); return { action: "deny" }; });
   window.webContents.on("will-navigate", (event, url) => { event.preventDefault(); openExternal(url); });
-  window.on("closed", () => { window = null; });
+  window.on("closed", () => {
+    browser.dispose();
+    window = null;
+  });
   window.loadFile(path.join(here, "../renderer/index.html"));
 }
 
@@ -259,10 +314,21 @@ async function generate({ id, messages, chatId, projectId, characterId, summary,
     }
     : null;
   const guideToImage = asksForImage(messages.at(-1));
+  const { on: browserOn, sites } = !textOnly && chatId ? await store.getBrowser(chatId) : {};
+  const useBrowser = Boolean(browserOn && findInCatalog(settings.modelFile)?.browser);
   const memories = settings.memory ? await store.listMemories() : [];
   const memoryAsked = mentionsMemory(messages);
   const canEditMemory = settings.memory && memoryAsked && !textOnly;
-  if (roots.length || web || projectFiles.length || canEditMemory) activeRun = { id, roots, web, projectFiles, memories, canEditMemory, denied: 0, controller: new AbortController() };
+  if (roots.length || web || projectFiles.length || canEditMemory || useBrowser) {
+    activeRun = { id, roots, web, projectFiles, memories, canEditMemory, denied: 0, controller: new AbortController() };
+    activeRun.confirm = confirmer(activeRun);
+    if (useBrowser) {
+      activeRun.browser = browserRun(activeRun, {
+        chatId, sites, urls: web?.urls ?? knownUrls([...messages, { role: "user", content: project?.instructions ?? "" }]),
+        checkText: hasLocalData(messages, roots.length || projectFiles.length || summary?.usedFiles),
+      });
+    }
+  }
   try {
     const tools = roots.length ? new FileTools({ roots }) : null;
     const folders = tools && { names: tools.folders.map(({ name }) => name), files: await tools.overview() };
@@ -270,10 +336,11 @@ async function generate({ id, messages, chatId, projectId, characterId, summary,
       id, messages, settings: { ...visible(settings), contextSize }, modelPath, textTools: Boolean(findInCatalog(settings.modelFile)?.textTools), folders, project, character, summary,
       imageTopic: trial ? null : textOnly ? "answer" : guideToImage ? "guide" : previousImage(messages) && "answer",
       memory: { texts: memories.map((m) => m.text), canEdit: canEditMemory, off: memoryAsked && !settings.memory },
+      browser: useBrowser && { url: browser.current().url?.split(/[?#]/)[0] ?? null },
       web: web && { today: new Date().toLocaleDateString("ja-JP", { year: "numeric", month: "long", day: "numeric", weekday: "long" }),
         weak: Boolean(findInCatalog(settings.modelFile)?.weakAtSearch), fallback: fallbackRequest(messages),
         // 頼まれた検索は、モデルに任せずアプリが必ず行う
-        search: guideToImage ? null : searchRequest(messages, { hasFiles: roots.length > 0 || projectFiles.length > 0 }) },
+        search: guideToImage || useBrowser ? null : searchRequest(messages, { hasFiles: roots.length > 0 || projectFiles.length > 0 }) },
     });
   } finally {
     endRun();
@@ -520,6 +587,15 @@ const api = {
     return engine.call("stop", { id });
   },
   answerConfirm,
+  getBrowser: async (chatId) => ({ on: (await store.getBrowser(chatId)).on, state: browser.state() }),
+  setBrowser: ({ chatId, on }) => store.setBrowser(chatId, on === true),
+  setBrowserBounds: (bounds) => browser.setBounds(bounds),
+  browserCommand: (command) => browser.command(command),
+  browserTakeOver: () => activeRun?.browser?.takeOver(),
+  browserResume: () => activeRun?.browser?.resume(),
+  browserPicture: () => browser.picture(),
+  clearBrowser: () => browser.clear(),
+  showBrowserDownload: () => browser.showDownload(),
   getFolders: (target) => store.getFolders(target),
   /** chatId があればそのチャットに、なければプロジェクトに、選んだフォルダを加える。チャットは、プロジェクトの分を引き継いだ上に加える。 */
   addFolder: async ({ chatId, projectId }) => {

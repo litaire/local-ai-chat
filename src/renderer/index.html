@@ -32,6 +32,8 @@
     <select id="model-select" class="chat-only" aria-label="使用するモデル"></select>
     <label class="switch chat-only"><input type="checkbox" id="thinking"> じっくり考える</label>
     <label class="switch chat-only"><input type="checkbox" id="web"> Web検索</label>
+    <label class="switch chat-only" title="AIが、アプリの中のブラウザでサイトを開いて操作します。チャットごとに選べます"><input type="checkbox" id="browser"> ブラウザ操作</label>
+    <button id="browser-show" class="chat-only" hidden>ブラウザを表示</button>
     <span id="folder" class="chat-only"></span>
     <label class="switch image-only">モデル<select id="image-model-select"></select></label>
     <button id="get-image-model" class="image-only">画像のモデルを入れる</button>
@@ -47,6 +49,7 @@
       <button id="carry-back" class="image-only" title="画像に頼んだ条件をまとめて、新しいチャットに引き継ぎます">チャットに引き継ぐ</button>
     </div>
     <div id="web-advice" class="advice chat-only" hidden></div>
+    <div id="browser-advice" class="advice chat-only" hidden></div>
     <div id="character-advice" class="advice chat-only" hidden></div>
     <div id="attachments" class="chat-only"></div>
     <div id="image-source" class="image-only" hidden>
@@ -65,6 +68,22 @@
     <p class="note chat-only">AIの回答は間違うことがあります。会話はこのPCに保存され、Web検索を使うと検索語が検索サービスに送られます。</p>
   </footer>
 </main>
+<section id="browser-panel" aria-label="ブラウザ">
+  <div id="browser-divider" title="ドラッグで幅を変えます"></div>
+  <div class="browser-bar"><div id="browser-tabs"></div><button id="browser-hide" title="ブラウザを隠す" aria-label="ブラウザを隠す">✕</button></div>
+  <form id="browser-form" class="browser-bar">
+    <button type="button" id="browser-back" title="戻る" aria-label="戻る">←</button>
+    <button type="button" id="browser-forward" title="進む" aria-label="進む">→</button>
+    <button type="button" id="browser-reload"></button>
+    <input id="browser-address" placeholder="URLを入力" aria-label="URL" autocomplete="off" spellcheck="false">
+  </form>
+  <div id="browser-control" class="browser-bar" hidden>
+    <span id="browser-status" role="status"></span>
+    <button id="browser-take">自分で操作する</button><button id="browser-resume" class="primary">AIに戻す</button><button id="browser-stop">中止</button>
+  </div>
+  <div id="browser-message" class="browser-bar" role="status" hidden></div>
+  <div id="browser-view"><p id="browser-empty" class="note"></p><img id="browser-picture" alt="" hidden></div>
+</section>
 <div id="item-menu" popover></div>
 <dialog id="gallery-dialog" closedby="any">
   <div class="dialog-head"><h2>作った画像</h2><button data-close aria-label="閉じる">✕</button></div>
@@ -129,6 +148,7 @@
   <label>Web検索のAPIキー（Tavily、省略可）<input id="set-key" type="password" autocomplete="off"></label>
   <p class="note">キーなしでも使えますが、回数に制限があります。<a href="https://app.tavily.com" target="_blank">app.tavily.com</a> で登録すると、無料で月1,000回分まで使えます。</p>
   <label class="switch" id="remove-key-row"><input type="checkbox" id="remove-key"> 登録済みのキーを削除する</label>
+  <div class="row"><button id="clear-browser">ブラウザのログイン情報と閲覧の記録を消す</button><span id="clear-browser-result" class="note" role="status"></span></div>
   <label>テーマ<select id="set-theme"><option value="system">PCの設定に合わせる</option><option value="light">ライト</option><option value="dark">ダーク</option></select></label>
   <p id="version" class="note"></p>
   <div class="row end"><button id="open-update">アプリの更新</button><button id="save-settings" class="primary">保存</button></div>

@@ -5,7 +5,9 @@ import { currentSummary } from "../main/summary.js";
 import { findInCatalog, shortModelName, temperatureFor } from "../main/catalog.js";
 import { CHARACTER_LIMITS, stripName } from "../main/character.js";
 import { asksForImage, imageIntent } from "../main/image-request.js";
+import { MAX_ACTIONS } from "../main/browser-tools.js";
 import { avatar, shrinkIcon } from "./avatar.js";
+import { bindBrowser, isBrowserShown, onBrowserEvent, showBrowser } from "./browser-panel.js";
 import { renderMarkdown, copyText } from "./markdown.js";
 import { moveChatOrder, sortChats } from "./order.js";
 
@@ -26,6 +28,8 @@ let carried = null;          // チャットから「画像」に引き継いだ
 let draftId = null;          // まだ送信していない新しいチャットのID。先にフォルダを設定できるよう決めておく
 let attachments = [];
 let messageNodes = [];       // 表示中のメッセージの要素。並びは chat.messages と同じ
+let browserOn = false;       // 表示中のチャットで、ブラウザ操作を使うか
+const hiddenBrowsers = new Set(); // ブラウザを隠したチャットのID
 let running = null;          // { id, chat, message, node, total, made } 生成中の回答か画像
 let draggedChat = null;      // 並べ替えのためにドラッグしているチャットのID
 const downloading = new Map(); // モデルID -> { totalSize, downloadedSize }
@@ -323,6 +327,7 @@ async function changeProjectFiles(action) {
 
 function renderProjectBar() {
   renderFolder();
+  renderBrowser();
   const project = findProject(projectId);
   const used = [project?.instructions.trim() && "指示", project?.files.length && `参考ファイル${project.files.length}件`].filter(Boolean).join("と");
   $("project-bar").replaceChildren(project ? el("button", { title: "プロジェクトの設定を開く", textContent: `プロジェクト: ${project.name}${used ? `（${used}を使用）` : ""}`, onclick: () => newChat(project.id) }) : "");
@@ -1276,6 +1281,8 @@ api.onEngineEvent((event) => {
     setStatus("ファイルを読み取っています…");
   } else if (event.type === "update") {
     $("update-progress").value = event.progress;
+  } else if (event.type.startsWith("browser-")) {
+    onBrowserEvent(event);
   } else if (event.type === "confirm") {
     showConfirm(event);
   } else if (event.type === "confirm-closed") {
@@ -1324,7 +1331,7 @@ function updateStep(run, { step, steps }) {
 
 /* ---------- ファイル操作 ---------- */
 /** 検索中や読み取り中であることを、返事が出るまで示す。 */
-const describeStage = ({ stage, name, params }) => ({ web_search: `「${params?.query}」をWebで検索しています…`, web_read: "見つかったページを読んでいます…" }[name]
+const describeStage = ({ stage, name, params }) => (name?.startsWith("browser_") ? { browser_open: "ページを開いています…", browser_handoff: "あなたの操作を待っています…" }[name] ?? "ブラウザを操作しています…" : { web_search: `「${params?.query}」をWebで検索しています…`, web_read: "見つかったページを読んでいます…" }[name]
   ?? (stage === "search-plan" ? "検索する言葉を決めています…" : undefined));
 
 function describeTool({ name, params = {}, result }) {
@@ -1335,6 +1342,9 @@ function describeTool({ name, params = {}, result }) {
     move_file: `移動: ${params.from} → ${params.to}`, delete_file: `ごみ箱へ移動: ${target}`,
     project_search: `参考ファイルを検索: ${params.query}`, project_read: `参考ファイルを読む: ${params.name}`,
     memory_save: `覚えた: ${result?.saved ?? params.text}`, memory_delete: `忘れた: ${result?.deleted ?? params.number}`,
+    browser_open: `ページを開く: ${params.url}`, browser_read: `ページを読む: ${result?.title ?? ""}${params.part > 1 ? `（${params.part}番目の部分）` : ""}`,
+    browser_click: `押す: ${result?.target ?? `[${params.number}]`}`, browser_type: `入力: ${result?.target ? `${result.target}に` : ""}「${params.text}」${params.enter ? "（Enterで送信）" : ""}`,
+    browser_back: "前のページに戻る", browser_tab: `タブを切り替え: ${params.number}`, browser_handoff: `操作を代わってもらう: ${params.reason}`,
     web_search: `Web検索: ${params.query}`, web_read: `ページを読む: ${params.url}`,
   }[name] ?? name;
   return result?.error ? `${label}（未実行: ${result.error}）` : label;
@@ -1366,6 +1376,20 @@ function answerConfirm(allow) {
   if ($("confirm-dialog").open) $("confirm-dialog").close();
 }
 
+/** ブラウザの操作の確認。ページを見ながら決められるよう、チャットの側に出す。 */
+function browserConfirm({ action, site, url, label, button, fields = [], text, enter, name, size }, row) {
+  const mine = "PC内のファイルを扱う会話なので、外に出したくない内容が含まれていないか確認してください。";
+  return {
+    "browser-site": ["このサイトをAIに使わせますか？", ...row("サイト", site), ...row("開くページ", url), el("p", { textContent: "許可すると、このチャットでは、AIがこのサイトを読んで操作できます。ログイン中なら、本人の画面が見えます。" })],
+    "browser-url": ["このURLを開きますか？", ...row("URL", url), el("p", { textContent: "AIが作ったURLです。会話の内容など、サイトに送りたくないものが含まれていないか確認してください。" })],
+    "browser-type": ["この文字をサイトに入力しますか？", ...row("サイト", site), ...row("入力欄", label), ...row("入力する文字", text), el("p", { textContent: mine })],
+    "browser-send": [enter ? "Enterを押して送信しますか？" : "このボタンを押しますか？", ...row("サイト", site), ...row(enter ? "入力欄" : "押す場所", label), ...(enter && button ? row("送信のボタン", button) : []),
+      ...fields.flatMap((field) => row(`入力されている内容: ${field.label || "名前なし"}`, field.value)), el("p", { textContent: "送信、投稿、登録などが行われることがあります。" })],
+    "browser-download": ["ファイルをダウンロードしますか？", ...row("ファイル", `${name}${size ? `（${(size / 1e6).toFixed(1)}MB）` : ""}`), ...row("サイト", site), ...row("URL", url),
+      el("p", { textContent: `「ダウンロード」フォルダに保存します。${/\.(?:exe|msi|bat|cmd|ps1|vbs|js|scr|lnk|jar|com|reg|hta|iso|img)$/i.test(name) ? "プログラムとして動く種類のファイルです。信用できる配布元か確認してください。" : ""}` })],
+  }[action];
+}
+
 function showConfirm({ requestId, request }) {
   const { action, path, to, content, before, after, isFolder, count, query, folder } = request;
   confirmId = requestId;
@@ -1374,7 +1398,12 @@ function showConfirm({ requestId, request }) {
     move: "移動または名前を変更しますか？", web: "この言葉でWeb検索しますか？", delete: isFolder ? "フォルダをごみ箱に移しますか？" : "ファイルをごみ箱に移しますか？",
   }[action];
   const row = (label, value, className = "") => [el("p", { className: "label", textContent: label }), el("pre", { className, textContent: value || "（空）" })];
-  $("confirm-body").replaceChildren(
+  const browsing = browserConfirm(request, row);
+  $("confirm-dialog").classList.toggle("beside", Boolean(browsing) && isBrowserShown());
+  if (browsing) {
+    $("confirm-title").textContent = browsing[0];
+    $("confirm-body").replaceChildren(...browsing.slice(1));
+  } else $("confirm-body").replaceChildren(
     ...(action === "web"
       ? [...row("検索サービスに送る言葉", query), el("p", { textContent: "PC内のファイルを扱う会話なので、外に出したくない内容が含まれていないか確認してください。" })]
       : [...row("作業フォルダ", folder), ...row(action === "move" ? "今の場所" : "対象", path)]),
@@ -1418,6 +1447,60 @@ async function renderFolder() {
   $("inherit-folders").onclick = () => changeFolder(() => api.inheritFolders(target));
 }
 
+/* ---------- ブラウザ操作 ---------- */
+/** 表示中のチャットで、ブラウザ操作を使うかを確かめて画面に出す。 */
+async function renderBrowser() {
+  const { chatId } = folderTarget();
+  const { on, state } = await api.getBrowser(chatId);
+  if (folderTarget().chatId !== chatId) return; // 待つ間に別のチャットへ移った
+  browserOn = on;
+  $("browser").checked = on;
+  onBrowserEvent({ type: "browser-state", state });
+  arrangeBrowser();
+}
+
+function arrangeBrowser() {
+  const hidden = hiddenBrowsers.has(folderTarget().chatId);
+  showBrowser(browserOn && !hidden && screen === "chat");
+  $("browser-show").hidden = !browserOn || !hidden;
+  renderBrowserAdvice();
+}
+
+function hideBrowser(hidden) {
+  const { chatId } = folderTarget();
+  if (hidden) hiddenBrowsers.add(chatId);
+  else hiddenBrowsers.delete(chatId);
+  arrangeBrowser();
+}
+
+async function toggleBrowser(event) {
+  const box = event.target;
+  const { chatId } = folderTarget();
+  if (box.checked && !settings.browserExplained) {
+    const agreed = await ask("ブラウザ操作を使うと、AIがアプリの中のブラウザでサイトを開き、読んだり操作したりします。\n\n・初めてのサイトを開くとき、送信や投稿、ダウンロードの前には、毎回確認が出ます\n・パスワードやカード情報の入力と、購入の確定は、ご自身で行います\n・いつでも中止したり、自分で操作を代わったりできます\n・AIは間違えることがあるので、確認の内容をよく見てください\n\n普段お使いのChromeなどとは別のブラウザで、ログイン情報も共有しません。");
+    if (!agreed) {
+      box.checked = false;
+      return;
+    }
+    settings = await api.saveSettings({ browserExplained: true });
+  }
+  await api.setBrowser({ chatId, on: box.checked });
+  hiddenBrowsers.delete(chatId);
+  await renderBrowser();
+}
+
+/** 対応していないモデルでは操作できないので、対応しているモデルをすすめる。 */
+function renderBrowserAdvice() {
+  const unable = browserOn && settings.modelFile && !findInCatalog(settings.modelFile)?.browser;
+  $("browser-advice").hidden = !unable;
+  if (!unable) return;
+  const able = catalog.filter((m) => m.browser);
+  const better = ["gemma4-12b", ...able.map((m) => m.id)].map((id) => models.find((m) => findInCatalog(m.file)?.id === id)).find(Boolean);
+  const name = better ? shortModelName(better.file) : "Gemma 4 12B";
+  $("browser-advice").replaceChildren(el("span", { textContent: `${shortModelName(settings.modelFile)}は、ブラウザ操作に対応していません。` }),
+    el("button", { textContent: better ? `${name}に切り替える` : `${name}を入れる`, onclick: () => (better ? selectModel(better.file) : openModels("chat")) }));
+}
+
 async function changeFolder(action) {
   try {
     await action();
@@ -1459,6 +1542,7 @@ function renderModelSelect() {
   select.value = settings.modelFile ?? "";
   select.disabled = !models.length;
   renderWebAdvice();
+  renderBrowserAdvice();
   renderCharacterAdvice();
 }
 
@@ -2102,6 +2186,13 @@ function bindEvents() {
   $("model-select").onchange = (e) => selectModel(e.target.value);
   $("thinking").onchange = async (e) => { settings = await api.saveSettings({ thinking: e.target.checked }); };
   $("web").onchange = toggleWeb;
+  $("browser").onchange = toggleBrowser;
+  $("browser-show").onclick = () => hideBrowser(false);
+  bindBrowser({ maxActions: MAX_ACTIONS, onStop: stopRunning, onHide: () => hideBrowser(true), onControl: () => { if (chat === running?.chat && !isBrowserShown()) hideBrowser(false); } });
+  $("clear-browser").onclick = async () => {
+    const report = (text) => { $("clear-browser-result").textContent = text; };
+    await api.clearBrowser().then(() => report("消しました"), (error) => report(error.message));
+  };
   $("image-model-select").onchange = (e) => selectImageModel(e.target.value);
   $("messages").addEventListener("click", guardLink);
   $("messages").addEventListener("auxclick", guardLink);
