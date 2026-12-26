@@ -7,6 +7,10 @@ const methods = [
   "listProjects", "createProject", "updateProject", "deleteProject", "addProjectFiles", "removeProjectFile",
   "listCharacters", "saveCharacter", "deleteCharacter",
   "listMemories", "addMemory", "updateMemory", "deleteMemory", "clearMemories",
+  "getBrowser", "setBrowser", "setBrowserBounds", "browserCommand", "browserTakeOver", "browserResume", "browserPicture", "clearBrowser", "showBrowserDownload",
+  "listFavorites", "saveFavorite", "deleteFavorite",
+  "createBackup", "openBackup", "applyBackup", "closeBackup", "cancelBackup", "undoRestore", "showBackup", "takeRestored",
+  "inspectStorage", "removeStrayImages", "removeLeftovers", "removePrevious", "notifyDone",
   "checkUpdate", "downloadUpdate", "cancelUpdate", "applyUpdate",
   "planImage", "mergeRequests", "readIntent", "summarizeChat", "makeImage", "getImage", "listImages", "getThumbnail", "saveImage", "showImage", "listImageModels", "downloadImageModel", "cancelImageDownload", "deleteImageModel",
 ];

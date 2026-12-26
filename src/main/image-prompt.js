@@ -5,11 +5,12 @@ const MINOR = /子供|子ども|こども|幼|児童|少女|少年|未成年|小
 const SUGGESTIVE = /セクシー|下着|色っぽい|官能|妖艶|脱がせ|脱い|脱ぐ|脱げ|全裸|半裸|胸を(?:出|見|露)|露出(?!補正|アンダー|オーバー)|\b(?:sexy|seductive|sensual|lewd|provocative|lingerie|underwear|panties|pantyshot|panty|bottomless|cleavage|areola\w*|pussy|cum|ahegao|fellatio|spread legs|undressing|rating[: _]*(?:explicit|questionable)|explicit|questionable)\b/;
 const ADULT_AGE = /(?:18|19)(?:歳|[ -]?(?:years?[ -]old|yo)\b)/g;
 
-/** 受け付けない指示なら理由を返す。未成年の性的な画像は、どのモデルでも受け付けない。strict なら、性的な画像をすべて受け付けない。 */
-export function rejectPrompt(prompt, strict = false) {
-  const text = prompt.normalize("NFKC").toLowerCase();
+/** 受け付けない指示なら理由を返す。未成年の性的な画像は、どのモデルでも受け付けない。strict なら、性的な画像をすべて受け付けない。about は、描くキャラクターの設定で、年齢の確認だけに使う。 */
+export function rejectPrompt(prompt, strict = false, about = "") {
+  const normalize = (value) => value.normalize("NFKC").toLowerCase();
+  const text = normalize(prompt);
   const sexual = SEXUAL.test(text);
-  if ((sexual || SUGGESTIVE.test(text)) && MINOR.test(text.replace(ADULT_AGE, ""))) return "この内容の画像は作れません";
+  if ((sexual || SUGGESTIVE.test(text)) && MINOR.test(`${text}\n${normalize(about)}`.replace(ADULT_AGE, ""))) return "この内容の画像は作れません";
   return sexual && strict ? "このモデルは、使用条件に合わせて、性的な画像の指示を受け付けません" : null;
 }
 

@@ -1,6 +1,7 @@
 // 推論とダウンロードを担当する別プロセス。ここが落ちてもアプリ本体は落ちない。
 import os from "node:os";
 import { getLlama, createModelDownloader, resolveChatWrapper, InsufficientMemoryError, LlamaChatSession, LlamaLogLevel } from "node-llama-cpp";
+import { shrinkPages } from "./browser-tools.js";
 import { characterPrompt, leftCharacterPrompt } from "./character.js";
 import { DolphinToolChatWrapper } from "./dolphin.js";
 import { Gemma4ToolChatWrapper, cleanQuery } from "./gemma4.js";
@@ -10,7 +11,7 @@ import { projectFilesPrompt, projectInstructions } from "./project.js";
 import { IMAGE_ANSWER_PROMPT, IMAGE_GUIDE_PROMPT } from "./image-request.js";
 import { MEMORY_EDIT_PROMPT, MEMORY_OFF_PROMPT, memoryPrompt } from "./memory.js";
 import { COMPACT_AT, COMPACT_TO, SUMMARY_PROMPT, SUMMARY_SCHEMA, compactUntil, formatSummary, listRequests, splitTranscript, summaryPrompt, summaryQuestion, transcript } from "./summary.js";
-import { FILE_TOOLS, MEMORY_TOOLS, PROJECT_TOOLS, WEB_TOOLS, filePrompt, webPrompt } from "./tool-defs.js";
+import { BROWSER_TOOLS, FILE_TOOLS, MEMORY_TOOLS, PROJECT_TOOLS, WEB_TOOLS, browserPrompt, filePrompt, webPrompt } from "./tool-defs.js";
 import { ASK_PLACE, NOTHING_FOUND, SEARCH_PLAN_SCHEMA, chooseQuery, onlyAnnounces, searchFailed, searchPlanPrompt, searchPlanQuestion, withResults } from "./web-request.js";
 
 const port = process.parentPort;
@@ -22,8 +23,10 @@ let loaded = null; // { key, model, context, sequence, info }
 let loading = null; // 読み込み中の Promise
 let generating = null; // { id, controller }
 const MAX_TOOL_CALLS = 25;
+const MAX_BROWSER_CALLS = 45; // ブラウザの操作そのものの上限は、browser-tools.js で数える
+const THOUGHT_END = "<channel|>";
 const LARGE_MODEL_BYTES = 6e9;
-const MAX_SEARCH_TEMPERATURE = 0.3; // 検索結果の数字や名前を取り違えないようにする
+const MAX_SEARCH_TEMPERATURE = 0.3; // 検索結果の数字や名前、ブラウザの操作を取り違えないようにする
 const toolCalls = new Map(); // toolId -> 結果を受け取る関数
 let nextToolId = 1;
 const downloads = new Map(); // id -> AbortController
@@ -103,10 +106,10 @@ async function loadModel({ modelPath, contextSize, gpu }, signal) {
 }
 
 /** ファイル操作とWeb検索を本体側に依頼し、結果だけを受け取る関数を作る。 */
-function toolRequester(id, signal, readLimit, onTool) {
+function toolRequester(id, signal, readLimit, maxCalls, onTool) {
   let count = 0;
   return (name, params) => new Promise((resolve) => {
-    if (++count > MAX_TOOL_CALLS) return resolve({ error: "1回の回答で使える操作の上限に達しました。ここまでの結果をまとめてください" });
+    if (++count > maxCalls) return resolve({ error: "1回の回答で使える操作の上限に達しました。ここまでの結果をまとめてください" });
     const toolId = nextToolId++;
     const startedAt = performance.now();
     const finish = (result) => {
@@ -186,7 +189,7 @@ async function summarizeMessages({ model, context, sequence }, { messages, previ
   return summary;
 }
 
-async function generate({ id, messages, settings, modelPath, textTools, folders, project, character, web, memory, imageTopic, summary }) {
+async function generate({ id, messages, settings, modelPath, textTools, folders, project, character, web, browser, memory, imageTopic, summary }) {
   if (generating) throw new Error("別の回答を生成中です");
   const controller = new AbortController();
   generating = { id, controller };
@@ -225,12 +228,12 @@ async function generate({ id, messages, settings, modelPath, textTools, folders,
     let toolMs = 0;
     let lastTokenAt = 0;
     let webUsed = false;
-    const ask = toolRequester(id, controller.signal, Math.floor(context.contextSize * 0.25), (ms) => {
+    const ask = toolRequester(id, controller.signal, Math.floor(context.contextSize * 0.25), browser ? MAX_BROWSER_CALLS : MAX_TOOL_CALLS, (ms) => {
       lastTokenAt = 0;
       toolMs += ms;
     });
     const request = (name, params) => {
-      if (name.startsWith("web_")) webUsed = true;
+      if (/^(?:web|browser)_/.test(name)) webUsed = true;
       return ask(name, params);
     };
 
@@ -239,7 +242,7 @@ async function generate({ id, messages, settings, modelPath, textTools, folders,
       const prompt = found?.results ? withResults(question, found) : question;
       // 検索を任せられないモデルには、結果だけを渡して答えさせる
       const webTools = web && !(found?.results && web.weak);
-      const useTools = Boolean(folders || webTools || memory?.canEdit || projectTools);
+      const useTools = Boolean(folders || webTools || browser || memory?.canEdit || projectTools);
       // 考える過程がないと、モデルがツールを呼び出さずに済ませてしまうことが多い
       const thinking = settings.thinking || useTools;
       const system = [
@@ -249,6 +252,7 @@ async function generate({ id, messages, settings, modelPath, textTools, folders,
         projectFiles.length && (projectTools ? projectFilesPrompt(projectFiles, { full: false }) : fullFiles),
         folders && filePrompt(folders.names, folders.files),
         web && (webTools ? webPrompt(web.today) : `今日は${web.today}です。`),
+        browser && browserPrompt({ url: browser.url, canSearch: Boolean(webTools) }),
         memory?.canEdit && MEMORY_EDIT_PROMPT,
         memory?.off && MEMORY_OFF_PROMPT,
         summaryText && summaryPrompt(summaryText),
@@ -272,9 +276,10 @@ async function generate({ id, messages, settings, modelPath, textTools, folders,
       if (useTools && textTools) chatWrapper = new DolphinToolChatWrapper();
       // Web検索だけなら、回答を早く始められるよう短くする。Gemma 4の12B以上は、考えなくても正しく検索できる
       const webOnly = !folders && !projectTools;
-      const toolThoughtTokens = !webOnly ? 1024 : chatWrapper.wrapperName === "Gemma 4" && model.size > LARGE_MODEL_BYTES ? 0 : 512;
+      // ブラウザ操作では、考えないと、していない操作を「した」と答えることがある
+      const toolThoughtTokens = !webOnly ? 1024 : !browser && chatWrapper.wrapperName === "Gemma 4" && model.size > LARGE_MODEL_BYTES ? 0 : 512;
       session?.dispose({ disposeSequence: false });
-      session = new LlamaChatSession({ contextSequence: sequence, chatWrapper });
+      session = new LlamaChatSession({ contextSequence: sequence, chatWrapper, ...(browser && { contextShift: { strategy: shrinkPages } }) });
       session.setChatHistory(history);
       send({ type: "status", id, status: "generating" });
       const promptedAt = performance.now();
@@ -286,10 +291,10 @@ async function generate({ id, messages, settings, modelPath, textTools, folders,
       const result = await session.promptWithMeta(prompt, {
         signal: controller.signal,
         stopOnAbortSignal: true,
-        temperature: found?.results ? Math.min(settings.temperature, MAX_SEARCH_TEMPERATURE) : settings.temperature,
+        temperature: found?.results || browser ? Math.min(settings.temperature, MAX_SEARCH_TEMPERATURE) : settings.temperature,
         maxTokens: settings.maxTokens,
         ...(useTools && {
-          functions: buildFunctions({ ...(folders && FILE_TOOLS), ...(projectTools && PROJECT_TOOLS), ...(webTools && WEB_TOOLS), ...(memory?.canEdit && MEMORY_TOOLS) }, request),
+          functions: buildFunctions({ ...(folders && FILE_TOOLS), ...(projectTools && PROJECT_TOOLS), ...(webTools && WEB_TOOLS), ...(browser && BROWSER_TOOLS), ...(memory?.canEdit && MEMORY_TOOLS) }, request),
           documentFunctionParams: true,
           maxParallelFunctionCalls: 1,
         }),
@@ -306,7 +311,17 @@ async function generate({ id, messages, settings, modelPath, textTools, folders,
           }
           lastTokenAt = now;
           if (!chunk.text) return;
-          if (chunk.type !== "segment") text += chunk.text;
+          if (chunk.type !== "segment") {
+            text += chunk.text;
+            // Gemma 4は、操作の後に、考えた内容を返事として書き始めることがある。終わりの記号が出たら、それまでの分を取り消す
+            const leaked = text.lastIndexOf(THOUGHT_END);
+            if (leaked >= 0) {
+              text = text.slice(leaked + THOUGHT_END.length);
+              send({ type: "retry", id });
+              if (text) send({ type: "chunk", id, kind: "text", text });
+              return;
+            }
+          }
           send({ type: "chunk", id, kind: chunk.type === "segment" ? "thought" : "text", text: chunk.text });
         },
       });

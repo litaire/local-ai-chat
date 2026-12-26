@@ -1,5 +1,6 @@
 // おすすめモデル。sizeGB は配布ページ記載のおおよそのサイズ。weakAtSearch は、検索の機能を自分では呼び出せないモデル。
-// textTools は、ツールを文章の形で呼び出させるモデル（dolphin.js）。temperature は、そのモデルだけのおすすめの値。warning は、使う前に確認してもらう注意書き。
+// textTools は、ツールを文章の形で呼び出させるモデル（dolphin.js）。browser は、ブラウザ操作がうまく動くことを確かめたモデル。
+// temperature は、そのモデルだけのおすすめの値。warning は、使う前に確認してもらう注意書き。
 export const CATALOG = [
   {
     id: "gemma4-e2b", name: "Gemma 4 E2B", tier: "軽量", sizeGB: 2.6, license: "Apache 2.0",
@@ -12,17 +13,17 @@ export const CATALOG = [
     description: "VRAM 6GB前後のPC向け。小さめでも賢い",
   },
   {
-    id: "gemma4-e4b", name: "Gemma 4 E4B", tier: "標準", sizeGB: 4.2, license: "Apache 2.0",
+    id: "gemma4-e4b", browser: true, name: "Gemma 4 E4B", tier: "標準", sizeGB: 4.2, license: "Apache 2.0",
     uri: "hf:unsloth/gemma-4-E4B-it-qat-GGUF:UD-Q4_K_XL",
     description: "VRAM 8GB、またはメモリ16GBのPC向け。日本語が自然",
   },
   {
-    id: "qwen35-9b", name: "Qwen3.5 9B", tier: "高性能", sizeGB: 6.2, license: "Apache 2.0",
+    id: "qwen35-9b", browser: true, name: "Qwen3.5 9B", tier: "高性能", sizeGB: 6.2, license: "Apache 2.0",
     uri: "hf:bartowski/Qwen_Qwen3.5-9B-GGUF:Q4_K_M",
     description: "VRAM 10GB以上のPC向け。文章もコードも得意",
   },
   {
-    id: "gemma4-12b", name: "Gemma 4 12B", tier: "高性能", sizeGB: 6.7, license: "Apache 2.0",
+    id: "gemma4-12b", browser: true, name: "Gemma 4 12B", tier: "高性能", sizeGB: 6.7, license: "Apache 2.0",
     uri: "hf:unsloth/gemma-4-12b-it-qat-GGUF:UD-Q4_K_XL",
     description: "VRAM 12GB以上のPC向け。日本語の品質と速度のバランスがよい",
   },

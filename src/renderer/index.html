@@ -9,8 +9,8 @@
 <body>
 <aside id="sidebar">
   <div id="screens" role="tablist" aria-label="画面の切り替え"><button id="screen-chat" role="tab">チャット</button><button id="screen-image" role="tab">画像</button></div>
-  <button id="new-chat" class="primary">＋ 新しいチャット</button>
-  <input id="search" type="search" placeholder="履歴を検索" aria-label="履歴を検索">
+  <button id="new-chat" class="primary" title="Ctrl+N">＋ 新しいチャット</button>
+  <input id="search" type="search" placeholder="履歴を検索" title="Ctrl+F" aria-label="履歴を検索">
   <button id="open-gallery" class="image-only">作った画像の一覧</button>
   <div id="history">
     <div class="side-head chat-only"><span>プロジェクト</span><button id="new-project" title="新しいプロジェクト" aria-label="新しいプロジェクト">＋</button></div>
@@ -28,10 +28,12 @@
 </aside>
 <main>
   <header>
-    <button id="character" class="chat-only" title="このチャットで話すキャラクターを選びます"></button>
+    <button id="character"></button>
     <select id="model-select" class="chat-only" aria-label="使用するモデル"></select>
     <label class="switch chat-only"><input type="checkbox" id="thinking"> じっくり考える</label>
     <label class="switch chat-only"><input type="checkbox" id="web"> Web検索</label>
+    <label class="switch chat-only" title="AIが、アプリの中のブラウザでサイトを開いて操作します。チャットごとに選べます"><input type="checkbox" id="browser"> ブラウザ操作</label>
+    <button id="browser-show" class="chat-only" hidden>ブラウザを表示</button>
     <span id="folder" class="chat-only"></span>
     <label class="switch image-only">モデル<select id="image-model-select"></select></label>
     <button id="get-image-model" class="image-only">画像のモデルを入れる</button>
@@ -39,6 +41,7 @@
   </header>
   <section id="messages"></section>
   <footer>
+    <button id="to-bottom" hidden title="一番下へ（Ctrl+End）" aria-label="一番下へ">↓</button>
     <div id="context-bar">
       <div id="project-bar" class="chat-only"></div>
       <button id="carry-chat" class="chat-only" title="ここまでを要約して、新しいチャットに引き継ぎます">この続きから新しいチャット</button>
@@ -47,6 +50,7 @@
       <button id="carry-back" class="image-only" title="画像に頼んだ条件をまとめて、新しいチャットに引き継ぎます">チャットに引き継ぐ</button>
     </div>
     <div id="web-advice" class="advice chat-only" hidden></div>
+    <div id="browser-advice" class="advice chat-only" hidden></div>
     <div id="character-advice" class="advice chat-only" hidden></div>
     <div id="attachments" class="chat-only"></div>
     <div id="image-source" class="image-only" hidden>
@@ -55,6 +59,7 @@
       <button id="source-clear" title="前の画像を使わず、新しい画像を作ります">元にしない</button>
     </div>
     <div id="composer">
+      <button id="favorites" class="image-only" title="よく使う指示のお気に入り" aria-label="指示のお気に入り">☆</button>
       <button id="attach" class="chat-only" title="ファイルを添付（テキスト、PDF、Word、Excel）" aria-label="ファイルを添付">＋</button>
       <textarea id="input" rows="1"></textarea>
       <select id="image-size" class="image-only" aria-label="画像の形"><option value="square">正方形</option><option value="wide">横長</option><option value="tall">縦長</option></select>
@@ -65,9 +70,26 @@
     <p class="note chat-only">AIの回答は間違うことがあります。会話はこのPCに保存され、Web検索を使うと検索語が検索サービスに送られます。</p>
   </footer>
 </main>
+<section id="browser-panel" aria-label="ブラウザ">
+  <div id="browser-divider" title="ドラッグで幅を変えます"></div>
+  <div class="browser-bar"><div id="browser-tabs"></div><button id="browser-hide" title="ブラウザを隠す" aria-label="ブラウザを隠す">✕</button></div>
+  <form id="browser-form" class="browser-bar">
+    <button type="button" id="browser-back" title="戻る" aria-label="戻る">←</button>
+    <button type="button" id="browser-forward" title="進む" aria-label="進む">→</button>
+    <button type="button" id="browser-reload"></button>
+    <input id="browser-address" placeholder="URLを入力" aria-label="URL" autocomplete="off" spellcheck="false">
+  </form>
+  <div id="browser-control" class="browser-bar" hidden>
+    <span id="browser-status" role="status"></span>
+    <button id="browser-take">自分で操作する</button><button id="browser-resume" class="primary">AIに戻す</button><button id="browser-stop">中止</button>
+  </div>
+  <div id="browser-message" class="browser-bar" role="status" hidden></div>
+  <div id="browser-view"><p id="browser-empty" class="note"></p><img id="browser-picture" alt="" hidden></div>
+</section>
 <div id="item-menu" popover></div>
 <dialog id="gallery-dialog" closedby="any">
   <div class="dialog-head"><h2>作った画像</h2><button data-close aria-label="閉じる">✕</button></div>
+  <div class="gallery-bar"><button id="gallery-select">選んで消す</button><span id="gallery-count" role="status"></span><button id="gallery-all" hidden>すべて選ぶ</button><button id="gallery-remove" class="danger" hidden>選んだ画像を消す</button></div>
   <div id="gallery"></div>
 </dialog>
 <dialog id="viewer-dialog" closedby="any">
@@ -129,7 +151,10 @@
   <label>Web検索のAPIキー（Tavily、省略可）<input id="set-key" type="password" autocomplete="off"></label>
   <p class="note">キーなしでも使えますが、回数に制限があります。<a href="https://app.tavily.com" target="_blank">app.tavily.com</a> で登録すると、無料で月1,000回分まで使えます。</p>
   <label class="switch" id="remove-key-row"><input type="checkbox" id="remove-key"> 登録済みのキーを削除する</label>
+  <div class="row"><button id="clear-browser">ブラウザのログイン情報と閲覧の記録を消す</button><span id="clear-browser-result" class="note" role="status"></span></div>
   <label>テーマ<select id="set-theme"><option value="system">PCの設定に合わせる</option><option value="light">ライト</option><option value="dark">ダーク</option></select></label>
+  <label class="switch"><input type="checkbox" id="set-notify"> 別のアプリを使っている間に、画像や長い返答ができたら、Windowsの通知で知らせる</label>
+  <div class="row wrap"><button type="button" id="open-backup">バックアップと復元</button><button type="button" id="open-storage">容量の管理</button><button type="button" id="open-shortcuts">ショートカットキー</button></div>
   <p id="version" class="note"></p>
   <div class="row end"><button id="open-update">アプリの更新</button><button id="save-settings" class="primary">保存</button></div>
 </dialog>
@@ -152,6 +177,7 @@
       <label>性格と設定<textarea id="character-personality" rows="4" placeholder="例: 港町で喫茶店を営む24歳。明るくて世話好き。猫を飼っている"></textarea></label>
       <label>口調<textarea id="character-speech" rows="3" placeholder="例: 一人称は「あたし」。相手を「きみ」と呼ぶ。語尾は「〜だよ」「〜かな」。敬語は使わない"></textarea></label>
       <label>返答の仕方<textarea id="character-style" rows="3" placeholder="例: 2〜4文で短く答える。相手を気づかう一言を入れる。箇条書きは使わない"></textarea></label>
+      <label>見た目（省略可。「画像」で選ぶと、この見た目で描きます）<textarea id="character-appearance" rows="3" placeholder="例: 24歳の女性。肩までの栗色の髪、緑の瞳。白いシャツに紺のエプロン。水彩画風"></textarea></label>
       <label>会話例（省略可）<textarea id="character-examples" rows="4" placeholder="例:&#10;ユーザー: 今日は疲れたな&#10;ミナ: おつかれさま！あたしがココアいれてあげるね"></textarea></label>
       <label>最初のあいさつ（省略可）<textarea id="character-greeting" rows="2" placeholder="例: いらっしゃい！今日はどんな一日だった？"></textarea></label>
       <label>おすすめのモデル（省略可）<select id="character-model"></select></label>
@@ -182,6 +208,42 @@
   <div id="folder-list"></div>
   <p id="folder-error" class="error" role="status"></p>
   <div class="row"><button id="add-folder" class="primary">フォルダを追加</button><button id="inherit-folders">プロジェクトの設定に戻す</button></div>
+</dialog>
+<dialog id="favorites-dialog" closedby="any">
+  <div class="dialog-head"><h2>指示のお気に入り</h2><button data-close aria-label="閉じる">✕</button></div>
+  <p class="note">よく使う画像の指示を保存して、入力欄にすぐ入れられます。作った画像の「…」からも加えられます。</p>
+  <div class="row"><button id="add-favorite" class="primary">入力欄の指示を加える</button></div>
+  <p id="favorite-error" class="error" role="alert"></p>
+  <div id="favorite-list"></div>
+</dialog>
+<dialog id="shortcuts-dialog" closedby="any">
+  <div class="dialog-head"><h2>ショートカットキー</h2><button data-close aria-label="閉じる">✕</button></div>
+  <dl id="shortcut-list"></dl>
+</dialog>
+<dialog id="backup-dialog">
+  <div class="dialog-head"><h2>バックアップと復元</h2><button id="backup-close" aria-label="閉じる">✕</button></div>
+  <p id="backup-status" role="status"></p>
+  <progress id="backup-progress" max="1" hidden></progress>
+  <div id="backup-home">
+    <h3>バックアップ</h3>
+    <p class="note">会話、画像、プロジェクト、キャラクター、覚えたこと、お気に入り、設定を、1つのファイルにまとめます。モデルとWeb検索のAPIキーは入りません。ファイルは暗号化されないので、保管場所に気をつけてください。</p>
+    <div class="row"><button id="backup-create" class="primary">バックアップを作る</button><button id="backup-show" hidden>保存先のフォルダを開く</button></div>
+    <h3>復元・別のPCへの引っ越し</h3>
+    <p class="note">作ったファイルを選びます。中身を確かめてから、今のデータに加えるか、入れ替えるかを選べます。</p>
+    <div class="row"><button id="backup-open">バックアップを選ぶ</button><button id="backup-undo" hidden>入れ替える前のデータに戻す</button></div>
+  </div>
+  <div id="backup-choice" hidden>
+    <label class="choice"><input type="radio" name="backup-mode" value="merge" checked><span><b>今のデータに加える</b><small>今の会話や設定は残ります。同じ会話があれば、新しいほうを使います。</small></span></label>
+    <label class="choice"><input type="radio" name="backup-mode" value="replace"><span><b>今のデータと入れ替える</b><small>設定も含めて、バックアップのときの状態にします。今のデータは、後で戻せるよう1回分だけ残します。</small></span></label>
+    <div class="row end"><button id="backup-back">やめる</button><button id="backup-apply" class="primary">復元する</button></div>
+  </div>
+  <div class="row end"><button id="backup-cancel" hidden>中止</button></div>
+</dialog>
+<dialog id="storage-dialog" closedby="any">
+  <div class="dialog-head"><h2>容量の管理</h2><button data-close aria-label="閉じる">✕</button></div>
+  <p id="storage-total"></p>
+  <p id="storage-status" class="error" role="status"></p>
+  <div id="storage-list"></div>
 </dialog>
 <dialog id="update-dialog" closedby="any">
   <div class="dialog-head"><h2>アプリの更新</h2><button data-close aria-label="閉じる">✕</button></div>

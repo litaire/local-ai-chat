@@ -155,3 +155,27 @@ progress { width: 100%; accent-color: var(--accent); }
 .trial-input { display: flex; gap: 8px; margin: 8px 0; align-items: end; } .trial-input textarea { flex: 1; min-width: 0; resize: none; } .trial-input button { white-space: nowrap; }
 #trial-reset { align-self: start; padding: 2px 10px; font-size: 13px; }
 @media (max-width: 820px) { .character-editor { grid-template-columns: minmax(0, 1fr); overflow-y: auto; } #character-form { overflow: visible; } #trial-messages { min-height: 240px; } }
+#browser-panel { display: none; }
+body.browsing[data-screen="chat"] { grid-template-columns: 260px minmax(0, 1fr) var(--browser-width, 48vw); }
+body.browsing[data-screen="chat"] #browser-panel { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--line); background: var(--side); }
+#browser-divider { position: absolute; inset: 0 auto 0 -4px; width: 7px; cursor: col-resize; touch-action: none; } #browser-divider:hover { background: var(--accent); }
+.browser-bar { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--line); } .browser-bar button { padding: 2px 10px; white-space: nowrap; font-size: 13px; }
+#browser-tabs { display: flex; flex: 1; min-width: 0; gap: 4px; } .browser-tab { display: flex; min-width: 0; max-width: 190px; border-radius: 8px; } .browser-tab.active { background: var(--bg); box-shadow: 0 1px 3px rgb(0 0 0 / .2); }
+.browser-tab button, #browser-new-tab, #browser-hide, #browser-form button { border: 0; } .browser-tab button:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; } .browser-tab button:last-child { padding-left: 0; }
+#browser-address { flex: 1; min-width: 0; padding: 3px 10px; font-size: 13px; }
+#browser-status { flex: 1; min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
+#browser-panel[data-control="ai"] #browser-control { background: light-dark(#fdebdc, #4a2d14); } #browser-panel[data-control="user"] #browser-control { background: light-dark(#e0f1ec, #1d3a32); }
+#browser-message { font-size: 13px; overflow-wrap: anywhere; }
+#browser-view { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--bg); } #browser-picture { position: absolute; inset: 0; width: 100%; height: 100%; } #browser-empty { padding: 20vh 32px 0; text-align: center; font-size: 13px; }
+body.browsing[data-screen="chat"] #confirm-dialog.beside { width: min(520px, calc(100vw - var(--browser-width, 48vw) - 24px)); margin-left: 12px; }
+@media (max-width: 1100px) { body.browsing[data-screen="chat"] { grid-template-columns: minmax(0, 1fr) var(--browser-width, 52vw); } body.browsing[data-screen="chat"] #sidebar { display: none; } }
+footer { position: relative; } #to-bottom { position: absolute; right: 28px; bottom: calc(100% + 10px); z-index: 1; width: 38px; height: 38px; padding: 0; border-radius: 50%; font-size: 18px; line-height: 1; background: var(--bg); box-shadow: 0 2px 10px rgb(0 0 0 / .25); } #to-bottom:hover { background: var(--soft); }
+.row.wrap { flex-wrap: wrap; } #settings-dialog .switch { white-space: normal; }
+.gallery-bar { position: sticky; top: -20px; z-index: 1; display: flex; align-items: center; gap: 10px; margin-top: 4px; padding: 8px 0; background: var(--bg); } #gallery-remove { margin-left: auto; }
+#gallery [aria-pressed] img { opacity: .55; } #gallery [aria-pressed="true"] { outline: 3px solid var(--accent); outline-offset: -3px; border-radius: 10px; } #gallery [aria-pressed="true"] img { opacity: 1; }
+#favorite-error:empty, #storage-status:empty, #backup-status:empty { display: none; }
+.favorite small { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; } .favorite :is(input, textarea) { display: block; width: 100%; } .favorite textarea { margin-top: 6px; resize: vertical; }
+#shortcut-list { display: grid; grid-template-columns: auto 1fr; gap: 10px 20px; margin: 14px 0 0; align-items: center; } #shortcut-list dd { margin: 0; }
+kbd { font: inherit; font-size: 13px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 6px; padding: 1px 8px; background: var(--soft); margin-inline: 2px; }
+#backup-status { white-space: pre-line; overflow-wrap: anywhere; } .choice { display: flex; gap: 10px; align-items: baseline; margin-top: 12px; } .choice small { display: block; color: var(--muted); }
+#storage-list .size { white-space: nowrap; font-variant-numeric: tabular-nums; }

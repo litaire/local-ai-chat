@@ -59,7 +59,7 @@ export function knownUrls(messages) {
 
 /** この会話に、PC内のファイルの内容や名前が含まれるか。usedFiles は、作業フォルダや参考ファイルを使って作られた回答に付く。 */
 export function hasLocalData(messages, usesFiles) {
-  return Boolean(usesFiles) || messages.some((m) => m.usedFiles || m.attachments?.length || m.tools?.some((t) => !t.name.startsWith("web_")));
+  return Boolean(usesFiles) || messages.some((m) => m.usedFiles || m.attachments?.length || m.tools?.some((t) => !/^(?:web|browser)_/.test(t.name)));
 }
 
 /**

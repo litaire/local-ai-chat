@@ -1,8 +1,8 @@
 // キャラクター（性格、口調、返答の仕方）の内容と、AIへの指示。
 
 /** 登録できる文章の項目と、文字数の上限。毎回すべてAIに渡すため、会話に使える長さを圧迫しない量に抑える。 */
-export const CHARACTER_LIMITS = { name: 40, personality: 2000, speech: 1000, style: 1000, examples: 2000, greeting: 500 };
-const LABELS = { name: "名前", personality: "性格と設定", speech: "口調", style: "返答の仕方", examples: "会話例", greeting: "最初のあいさつ" };
+export const CHARACTER_LIMITS = { name: 40, personality: 2000, speech: 1000, style: 1000, appearance: 500, examples: 2000, greeting: 500 };
+const LABELS = { name: "名前", personality: "性格と設定", speech: "口調", style: "返答の仕方", appearance: "見た目", examples: "会話例", greeting: "最初のあいさつ" };
 const ICON = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/;
 const MAX_ICON = 300_000;
 
@@ -23,11 +23,12 @@ export function cleanCharacter(value) {
 const greetingOf = (messages, name) => messages.find((m) => m.greeting && m.speaker === name)?.content;
 
 /** キャラクターとして話させる指示。ファイル変更前の確認などはアプリの処理なので、ここに何が書かれていても変わらない。 */
-export function characterPrompt({ name, personality, speech, style, examples }, messages) {
+export function characterPrompt({ name, personality, speech, style, appearance, examples }, messages) {
   const greeting = greetingOf(messages, name);
   return [
     `あなたは、これから「${name}」として話します。`,
     personality && `【性格と設定】\n${personality}`,
+    appearance && `【見た目】\n${appearance}`,
     speech && `【口調】\n${speech}`,
     style && `【返答の仕方】\n${style}`,
     examples && `【会話例】口調の手本です。実際にあった会話ではありません。\n${examples}`,
@@ -54,3 +55,15 @@ export function stripName(text, name) {
   const rest = start.slice(open.length + name.length).match(/^(?:\*\*|[」】』])?\s*[:：]\s*(?:\*\*)?\s*([\s\S]*)$/);
   return rest ? rest[1] : text;
 }
+
+/**
+ * 「画像」で、キャラクターの見た目を頼む文章。指示の先頭に入れ、頼まれたことの1つとして残すので、続けて直すときも条件をまとめるときも引き継がれる。
+ * change なら、前の画像の人物をこの見た目に変える。名前は、content に出てくるときだけ伝える（絵の中に文字として描かれるのを防ぐため）。
+ */
+export function lookRequest({ name, appearance }, content, { change = false } = {}) {
+  const who = content.includes(name) ? `主役は${name}。` : "";
+  return `${who}${change ? "主役を次の見た目に変える" : "主役の見た目"}: ${appearance}`;
+}
+
+/** 画像に残す、呼び出したキャラクターの記録。about は見た目に書かれていない年齢などで、指示の制限の確認だけに使う。 */
+export const drawnCharacter = ({ id, name, personality }, before) => ({ id, name, about: [before?.about, personality].filter(Boolean).join("\n") });

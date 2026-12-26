@@ -2,17 +2,18 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { cleanCharacter } from "./character.js";
+import { checkFavoriteCount, cleanFavorite } from "./favorites.js";
 import { DEFAULT_CHANGE } from "./image-change.js";
 import { chatKind } from "./image-plan.js";
 import { checkMemorySize, cleanMemory } from "./memory.js";
 
 const MAX_PROJECT_FILES = 50;
-const ID_PATTERN = /^[a-zA-Z0-9-]{1,64}$/;
-const IMAGE_PATTERN = /^[0-9a-f-]{36}\.png$/;
+export const ID_PATTERN = /^[a-zA-Z0-9-]{1,64}$/;
+export const IMAGE_PATTERN = /^[0-9a-f-]{36}\.png$/;
 const toPaths = (value) => (Array.isArray(value) ? value : value ? [value] : []);
 /** 0.11.0までのプロジェクトは、作業フォルダを folder に1つだけ持つ。 */
 const withFolders = ({ folder, folders = toPaths(folder), ...project }) => ({ ...project, folders });
-const imagesOf = (chat) => (chat?.messages ?? []).map((m) => m.image?.file).filter((file) => IMAGE_PATTERN.test(file));
+export const imagesOf = (chat) => (chat?.messages ?? []).map((m) => m.image?.file).filter((file) => IMAGE_PATTERN.test(file));
 
 export const DEFAULT_SETTINGS = {
   modelFile: null,
@@ -28,13 +29,15 @@ export const DEFAULT_SETTINGS = {
   imageChange: DEFAULT_CHANGE, // 前回の「変化の大きさ」（%）
   webSearch: false,
   webExplained: false,
+  browserExplained: false,
   searchKey: null, // 暗号化したAPIキー
+  notify: true, // 画像や長い返答ができたら、Windowsの通知で知らせる
   theme: "system",
   chatOrder: [], // 並べ替えたチャットのID。上から順
   openProjects: [], // 左の一覧で開いておくプロジェクトのID
 };
 
-async function writeAtomic(file, data) {
+export async function writeAtomic(file, data) {
   const tmp = `${file}.tmp`;
   await fs.writeFile(tmp, data, "utf8");
   await fs.rename(tmp, file);
@@ -44,6 +47,7 @@ export class Store {
   #queue = Promise.resolve();
 
   constructor(root) {
+    this.root = root;
     this.chatsDir = path.join(root, "chats");
     this.projectsDir = path.join(root, "projects");
     this.charactersDir = path.join(root, "characters");
@@ -52,6 +56,8 @@ export class Store {
     this.settingsFile = path.join(root, "settings.json");
     this.foldersFile = path.join(root, "folders.json");
     this.memoryFile = path.join(root, "memory.json");
+    this.browserFile = path.join(root, "browser.json");
+    this.favoritesFile = path.join(root, "favorites.json");
   }
 
   async init() {
@@ -66,7 +72,7 @@ export class Store {
   async #migrateFolder() {
     const raw = await fs.readFile(this.settingsFile, "utf8").then(JSON.parse).catch(() => ({}));
     if (!raw.workFolder) return;
-    const folders = await this.#chatFolders();
+    const folders = await this.chatFolders();
     for (const { id } of await this.listChats()) folders[id] ??= raw.workFolder;
     await writeAtomic(this.foldersFile, JSON.stringify(folders));
     await this.saveSettings({}); // 使わなくなった項目は保存し直すと消える
@@ -78,6 +84,9 @@ export class Store {
     this.#queue = run.catch(() => {});
     return run;
   }
+
+  /** ほかの読み書きが終わってから task を行い、その間はほかの書き込みを待たせる。 */
+  exclusively(task) { return this.#enqueue(task); }
 
   #idPath(dir, id) {
     if (typeof id !== "string" || !ID_PATTERN.test(id)) throw new Error("不正なIDです");
@@ -128,8 +137,9 @@ export class Store {
 
   /** 作った画像を、新しい順に並べる。index は、チャットの中で何番目のメッセージか。 */
   async listImages() {
+    const sizes = new Map(await Promise.all((await fs.readdir(this.imagesDir).catch(() => [])).map(async (name) => [name, await fs.stat(path.join(this.imagesDir, name)).then((stat) => stat.size, () => 0)])));
     const images = await this.#mapChats((chat) => chat.messages.flatMap(({ image, createdAt }, index) => (IMAGE_PATTERN.test(image?.file)
-      ? [{ file: image.file, width: image.width, height: image.height, prompt: image.prompt ?? "", createdAt: createdAt ?? 0, chatId: chat.id, title: chat.title, index }]
+      ? [{ file: image.file, width: image.width, height: image.height, prompt: image.prompt ?? "", createdAt: createdAt ?? 0, chatId: chat.id, title: chat.title, index, size: sizes.get(image.file) ?? 0 }]
       : [])));
     return images.flat().sort((a, b) => b.createdAt - a.createdAt);
   }
@@ -164,7 +174,12 @@ export class Store {
       const images = imagesOf(await this.getChat(id).catch(() => null));
       await fs.rm(file, { force: true });
       await this.#removeImages(images);
-      const folders = await this.#chatFolders();
+      const browser = await this.#browserChats();
+      if (id in browser) {
+        delete browser[id];
+        await writeAtomic(this.browserFile, JSON.stringify(browser));
+      }
+      const folders = await this.chatFolders();
       if (!(id in folders)) return;
       delete folders[id];
       await writeAtomic(this.foldersFile, JSON.stringify(folders));
@@ -176,7 +191,7 @@ export class Store {
    * 0.11.0までは、配列ではなく、パス1つか null だった。
    * チャットの本文は画面側が丸ごと保存するため、画面側から書き換えられないよう別のファイルに分ける。
    */
-  async #chatFolders() {
+  async chatFolders() {
     return fs.readFile(this.foldersFile, "utf8").then(JSON.parse).catch(() => ({}));
   }
 
@@ -184,7 +199,7 @@ export class Store {
   setChatFolders(id, paths) {
     this.#chatPath(id); // IDの検証
     return this.#enqueue(async () => {
-      const folders = await this.#chatFolders();
+      const folders = await this.chatFolders();
       if (paths === undefined) delete folders[id];
       else folders[id] = paths;
       await writeAtomic(this.foldersFile, JSON.stringify(folders));
@@ -198,9 +213,37 @@ export class Store {
   /** 実際に使う作業フォルダと、それがどこで設定されたか。 */
   async getFolders({ chatId, projectId }) {
     const projectPaths = projectId ? (await this.getProject(projectId)).folders : [];
-    const folders = await this.#chatFolders();
+    const folders = await this.chatFolders();
     const own = Boolean(chatId && Object.hasOwn(folders, chatId));
     return { paths: own ? toPaths(folders[chatId]) : projectPaths, own, projectPaths };
+  }
+
+  /** チャットごとの、ブラウザ操作を使うか（on）と、AIに使うことを許可したサイト（sites）。作業フォルダと同じ理由で、会話とは別のファイルに分ける。 */
+  async #browserChats() {
+    return fs.readFile(this.browserFile, "utf8").then(JSON.parse).catch(() => ({}));
+  }
+
+  async getBrowser(id) {
+    const { on = false, sites = [] } = (await this.#browserChats())[id] ?? {};
+    return { on, sites };
+  }
+
+  #changeBrowser(id, change) {
+    this.#chatPath(id); // IDの検証
+    return this.#enqueue(async () => {
+      const chats = await this.#browserChats();
+      const { on = false, sites = [] } = chats[id] ?? {};
+      chats[id] = change({ on, sites });
+      await writeAtomic(this.browserFile, JSON.stringify(chats));
+    });
+  }
+
+  setBrowser(id, on) {
+    return this.#changeBrowser(id, ({ sites }) => ({ on, sites }));
+  }
+
+  allowSite(id, site) {
+    return this.#changeBrowser(id, ({ on, sites }) => ({ on, sites: [...new Set([...sites, site])] }));
   }
 
   /** 一覧には参考ファイルの本文を含めない。 */
@@ -335,6 +378,32 @@ export class Store {
 
   clearMemories() {
     return this.#changeMemories(() => []);
+  }
+
+  /** よく使う画像の指示。新しい順。[{ id, name, text }] */
+  async listFavorites() {
+    return fs.readFile(this.favoritesFile, "utf8").then(JSON.parse).catch(() => []);
+  }
+
+  #changeFavorites(change) {
+    return this.#enqueue(async () => {
+      const items = change(await this.listFavorites());
+      checkFavoriteCount(items);
+      await writeAtomic(this.favoritesFile, JSON.stringify(items, null, 2));
+    });
+  }
+
+  /** id を省くと新しく加える。同じ指示がすでにあれば、増やさない。 */
+  saveFavorite({ id, ...value }) {
+    const favorite = cleanFavorite(value);
+    return this.#changeFavorites((items) => {
+      if (id) return items.map((item) => (item.id === id ? { id, ...favorite } : item));
+      return items.some(({ text }) => text === favorite.text) ? items : [{ id: randomUUID(), ...favorite }, ...items];
+    });
+  }
+
+  deleteFavorite(id) {
+    return this.#changeFavorites((items) => items.filter((item) => item.id !== id));
   }
 
   modelPath(file) {

@@ -1,16 +1,19 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, safeStorage, shell, utilityProcess, Menu } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, Notification, safeStorage, shell, utilityProcess, Menu } from "electron";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { Backup, recoverReplace } from "./backup.js";
 import { CATALOG, findInCatalog, recommendModel, temperatureFor } from "./catalog.js";
 import { decodeText } from "./decode.js";
 import { DocumentReader } from "./document-reader.js";
 import { isDocument } from "./documents.js";
 import { Engine } from "./engine.js";
 import { FileTools, MAX_DOCUMENT_BYTES, rejectOverlap, rejectRoot } from "./files.js";
+import { BrowserPane } from "./browser.js";
+import { BrowserTools, siteOf, toRecord } from "./browser-tools.js";
 import { cleanCharacter } from "./character.js";
 import { chooseGpu } from "./gpu.js";
 import { attachedFiles } from "./history.js";
@@ -20,6 +23,7 @@ import { TAG_PROMPT, TRANSLATE_PROMPT, cleanTranslation, needsEnglish, rejectPro
 import { INTENT_PROMPT, INTENT_SCHEMA, asksForImage } from "./image-request.js";
 import { mentionsMemory, runMemoryTool } from "./memory.js";
 import { runProjectTool } from "./project.js";
+import { Storage } from "./storage.js";
 import { Store } from "./store.js";
 import { Updater, isNewer } from "./update.js";
 import { fallbackRequest, searchRequest } from "./web-request.js";
@@ -42,6 +46,14 @@ const imageMaker = new ImageMaker({
   fetch: (url, options) => net.fetch(url, options), modelsDir: path.join(app.getPath("userData"), "image-models"), imagesDir: store.imagesDir,
   exe: path.join(process.env.LOCALCHAT_SD_DIR ?? path.join(process.resourcesPath, "sd"), process.platform === "win32" ? "sd-cli.exe" : "sd-cli"),
 });
+const browser = new BrowserPane({ window: () => window, notify: (event) => notify(event) });
+const backup = new Backup(store, { version: app.getVersion(), checkFolder: async (folder, others) => folder === await fs.realpath(folder).catch(() => null) && (await fs.stat(folder)).isDirectory() && !folderProblem(folder, others) });
+const storage = new Storage({ store, imageMaker, previousDir: backup.previous });
+let backupRun = null; // バックアップの作成か読み込みを止めるための AbortController
+let backupFile = null; // 最後に作ったバックアップの場所
+let restored = null; // 復元の結果。画面を作り直した後に知らせる
+let modelDownloads = 0; // 受け取っている途中の、会話用のモデルの数
+let notification = null; // 表示中のWindowsの通知。押したことを受け取れるよう残しておく
 let imageRun = null; // { id, controller } 画像の作成中だけ存在する
 const notify = (event) => window?.webContents.send("engine-event", event);
 
@@ -58,25 +70,84 @@ function askUser(request) {
   return new Promise((resolve) => {
     const requestId = randomUUID();
     confirming = { requestId, resolve };
+    confirming.answered = new Promise((done) => { confirming.done = done; });
     notify({ type: "confirm", requestId, request });
   });
+}
+
+/** 作業フォルダとして使えない理由。使えるなら null。others は、一緒に使うほかの作業フォルダ。 */
+function folderProblem(root, others) {
+  const { SystemRoot, ProgramFiles, ProgramData } = process.env;
+  return rejectRoot(root, [SystemRoot, ProgramFiles, process.env["ProgramFiles(x86)"], ProgramData, app.getPath("userData"), path.dirname(app.getPath("exe"))]) ?? rejectOverlap(root, others);
 }
 
 const setFolders = ({ chatId, projectId }, paths) => (chatId ? store.setChatFolders(chatId, paths) : store.setProjectFolders(projectId, paths));
 
 function answerConfirm({ requestId, allow }) {
   if (confirming?.requestId !== requestId) return;
-  const { resolve } = confirming;
+  const { resolve, done } = confirming;
   confirming = null;
   resolve(allow === true);
+  done();
 }
 
 function endRun() {
   activeRun?.controller.abort();
+  if (activeRun?.browser) {
+    activeRun.browser.resume();
+    browser.end();
+    notify({ type: "browser-control", control: null });
+  }
   activeRun = null;
   if (!confirming) return;
   notify({ type: "confirm-closed", requestId: confirming.requestId });
   answerConfirm({ requestId: confirming.requestId, allow: false });
+}
+
+/** 本人に確認する。断られた後もモデルが頼み続けることがあるため、2回断られたらその回答では確認を出さない。 */
+const confirmer = (run) => async (request) => {
+  if (activeRun !== run || run.denied >= 2) return false;
+  while (confirming) await confirming.answered; // ダウンロードなど、別の確認が出ている
+  if (activeRun !== run) return false;
+  const allowed = await askUser(request);
+  if (!allowed) run.denied++;
+  return allowed && activeRun === run; // 停止した後に許可が届いても実行しない
+};
+
+/** 1回の回答での、AIによるブラウザの操作。browser_ のツールが初めて呼ばれるまでは、本人が自由に使える。 */
+function browserRun(run, { chatId, sites, urls, checkText }) {
+  const allowed = new Set(sites);
+  let started = false;
+  let release = null; // 本人の操作の終わりを知らせる
+  const begin = () => {
+    started = true;
+    browser.begin({ signal: run.controller.signal, confirm: run.confirm, allows: (url) => allowed.has(siteOf(url)) });
+    notify({ type: "browser-control", control: "ai", count: tools.count });
+  };
+  const tools = new BrowserTools({
+    pane: browser, urls, sites: allowed, confirm: run.confirm, checkText,
+    allowSite: (site) => store.allowSite(chatId, site),
+    handoff: async (reason) => takeOver(reason),
+    onAction: (count) => notify({ type: "browser-control", control: "ai", count }),
+  });
+  function takeOver(reason) {
+    if (tools.takeover) return;
+    tools.takeover = new Promise((resolve) => { release = resolve; });
+    browser.end();
+    notify({ type: "browser-control", control: "user", reason: reason ?? null });
+  }
+  function resume() {
+    tools.takeover = null;
+    if (activeRun === run && !run.controller.signal.aborted) begin();
+    release?.();
+  }
+  return {
+    takeOver, resume, label: () => tools.label,
+    run: (name, params, readLimit) => {
+      if (!started) begin();
+      return tools.run(name, params, readLimit);
+    },
+  };
 }
 
 const readDocument = (name, buffer) => documents.read(name, buffer);
@@ -86,14 +157,10 @@ async function handleToolCall({ id, toolId, name, params, readLimit }) {
   let result = { error: "停止されました" };
   if (run?.id === id) {
     notify({ type: "tool-start", id, name, params });
-    const confirm = async (request) => {
-      // 断られた後もモデルが頼み続けることがあるため、2回断られたらその回答では確認を出さない
-      if (activeRun !== run || run.denied >= 2) return false;
-      const allowed = await askUser(request);
-      if (!allowed) run.denied++;
-      return allowed && activeRun === run; // 停止した後に許可が届いても実行しない
-    };
-    if (name.startsWith("web_")) {
+    const { confirm } = run;
+    if (name.startsWith("browser_")) {
+      result = run.browser ? await run.browser.run(name, params, readLimit) : { error: "ブラウザ操作は無効です" };
+    } else if (name.startsWith("web_")) {
       result = run.web
         ? await (run.web.tools ??= new WebTools({
           fetch: (url, options) => net.fetch(url, options), signal: run.controller.signal,
@@ -109,7 +176,7 @@ async function handleToolCall({ id, toolId, name, params, readLimit }) {
         ? await new FileTools({ roots: run.roots, readLimit, trash: (target) => shell.trashItem(target), readDocument, confirm }).run(name, params)
         : { error: "作業フォルダが選ばれていません" };
     }
-    notify({ type: "tool", id, name, params, result });
+    notify({ type: "tool", id, name, params, result: name.startsWith("browser_") ? toRecord(result, run?.browser?.label()) : result });
   }
   await engine.call("toolResult", { toolId, result });
 }
@@ -217,7 +284,10 @@ function createWindow() {
   });
   window.webContents.setWindowOpenHandler(({ url }) => { openExternal(url); return { action: "deny" }; });
   window.webContents.on("will-navigate", (event, url) => { event.preventDefault(); openExternal(url); });
-  window.on("closed", () => { window = null; });
+  window.on("closed", () => {
+    browser.dispose();
+    window = null;
+  });
   window.loadFile(path.join(here, "../renderer/index.html"));
 }
 
@@ -259,10 +329,21 @@ async function generate({ id, messages, chatId, projectId, characterId, summary,
     }
     : null;
   const guideToImage = asksForImage(messages.at(-1));
+  const { on: browserOn, sites } = !textOnly && chatId ? await store.getBrowser(chatId) : {};
+  const useBrowser = Boolean(browserOn && findInCatalog(settings.modelFile)?.browser);
   const memories = settings.memory ? await store.listMemories() : [];
   const memoryAsked = mentionsMemory(messages);
   const canEditMemory = settings.memory && memoryAsked && !textOnly;
-  if (roots.length || web || projectFiles.length || canEditMemory) activeRun = { id, roots, web, projectFiles, memories, canEditMemory, denied: 0, controller: new AbortController() };
+  if (roots.length || web || projectFiles.length || canEditMemory || useBrowser) {
+    activeRun = { id, roots, web, projectFiles, memories, canEditMemory, denied: 0, controller: new AbortController() };
+    activeRun.confirm = confirmer(activeRun);
+    if (useBrowser) {
+      activeRun.browser = browserRun(activeRun, {
+        chatId, sites, urls: web?.urls ?? knownUrls([...messages, { role: "user", content: project?.instructions ?? "" }]),
+        checkText: hasLocalData(messages, roots.length || projectFiles.length || summary?.usedFiles),
+      });
+    }
+  }
   try {
     const tools = roots.length ? new FileTools({ roots }) : null;
     const folders = tools && { names: tools.folders.map(({ name }) => name), files: await tools.overview() };
@@ -270,10 +351,11 @@ async function generate({ id, messages, chatId, projectId, characterId, summary,
       id, messages, settings: { ...visible(settings), contextSize }, modelPath, textTools: Boolean(findInCatalog(settings.modelFile)?.textTools), folders, project, character, summary,
       imageTopic: trial ? null : textOnly ? "answer" : guideToImage ? "guide" : previousImage(messages) && "answer",
       memory: { texts: memories.map((m) => m.text), canEdit: canEditMemory, off: memoryAsked && !settings.memory },
+      browser: useBrowser && { url: browser.current().url?.split(/[?#]/)[0] ?? null },
       web: web && { today: new Date().toLocaleDateString("ja-JP", { year: "numeric", month: "long", day: "numeric", weekday: "long" }),
         weak: Boolean(findInCatalog(settings.modelFile)?.weakAtSearch), fallback: fallbackRequest(messages),
         // 頼まれた検索は、モデルに任せずアプリが必ず行う
-        search: guideToImage ? null : searchRequest(messages, { hasFiles: roots.length > 0 || projectFiles.length > 0 }) },
+        search: guideToImage || useBrowser ? null : searchRequest(messages, { hasFiles: roots.length > 0 || projectFiles.length > 0 }) },
     });
   } finally {
     endRun();
@@ -354,9 +436,9 @@ async function translate(prompt, { tags, previous, settings, signal }) {
 /**
  * requests は、この画像に至るまでにユーザーが頼んだ文章。少しずつ頼まれても見落とさないよう、まとめて確かめる。
  * previous は、直す前の画像の { prompt, english }。seed を省くと、毎回違う絵になる。
- * base（{ file, change }）があれば、その画像を元に描き直す。
+ * base（{ file, change }）があれば、その画像を元に描き直す。about は、描くキャラクターの設定で、制限の確認だけに使う。
  */
-async function makeImage({ id, modelId, prompt, size, requests = [], previous, english = null, seed, base }) {
+async function makeImage({ id, modelId, prompt, size, requests = [], previous, english = null, seed, base, about }) {
   const controller = new AbortController();
   imageRun = { id, controller };
   try {
@@ -365,7 +447,7 @@ async function makeImage({ id, modelId, prompt, size, requests = [], previous, e
     const model = imageMaker.find(modelId);
     if (!await imageMaker.isInstalled(modelId)) throw new Error("画像を作るモデルがありません。「モデル」からダウンロードしてください。");
     const check = () => {
-      const refused = rejectPrompt([...requests, prompt, english ?? ""].join("\n"), model.filter);
+      const refused = rejectPrompt([...requests, prompt, english ?? ""].join("\n"), model.filter, about);
       if (refused) throw new Error(refused);
     };
     check();
@@ -398,6 +480,47 @@ async function makeImage({ id, modelId, prompt, size, requests = [], previous, e
   } finally {
     imageRun = null;
   }
+}
+
+/** 時間のかかるバックアップの処理。進み具合を画面に出し、途中で止められるようにする。 */
+function runBackup(task) {
+  return exclusively(async () => {
+    backupRun = new AbortController();
+    let lastSent = 0;
+    try {
+      return await task({ signal: backupRun.signal, onProgress: (progress) => {
+        if (Date.now() - lastSent < 100) return;
+        lastSent = Date.now();
+        notify({ type: "backup", progress });
+      } });
+    } finally {
+      backupRun = null;
+    }
+  });
+}
+
+/** 入れ替えたデータで画面を作り直す。 */
+async function reloadAll() {
+  nativeTheme.themeSource = (await store.getSettings()).theme;
+  setImmediate(() => window?.webContents.reload()); // 先に、画面へ結果を返す
+}
+
+function focusWindow() {
+  if (window?.isMinimized()) window.restore();
+  window?.show();
+  window?.focus();
+}
+
+/** 別のアプリを使っている間に終わったことを、Windowsの通知で知らせる。押すと、その会話を開く。 */
+async function notifyDone({ title, body, chatId }) {
+  if (!window || window.isFocused() || !Notification.isSupported() || !(await store.getSettings()).notify) return;
+  notification?.close();
+  notification = new Notification({ title: String(title), body: String(body) });
+  notification.on("click", () => {
+    focusWindow();
+    notify({ type: "open-chat", chatId });
+  });
+  notification.show();
 }
 
 /** 回答と画像は、GPUを取り合わないよう1つずつ作る。 */
@@ -461,6 +584,48 @@ const api = {
   updateMemory: (item) => store.updateMemory(item),
   deleteMemory: (id) => store.deleteMemory(id),
   clearMemories: () => store.clearMemories(),
+  listFavorites: () => store.listFavorites(),
+  saveFavorite: (favorite) => store.saveFavorite(favorite),
+  deleteFavorite: (id) => store.deleteFavorite(id),
+  notifyDone,
+  createBackup: () => runBackup(async (options) => {
+    const { filePath } = await dialog.showSaveDialog(window, {
+      title: "バックアップを保存", defaultPath: path.join(app.getPath("documents"), `ローカルAIチャット バックアップ ${new Date().toLocaleDateString("sv-SE")}.tar`), filters: [{ name: "バックアップ", extensions: ["tar"] }],
+    });
+    if (!filePath) return { cancelled: true };
+    const result = await backup.create(filePath, options);
+    if (!result.cancelled) backupFile = filePath;
+    return result;
+  }),
+  openBackup: () => runBackup(async (options) => {
+    const { filePaths } = await dialog.showOpenDialog(window, { title: "バックアップを選ぶ", filters: [{ name: "バックアップ", extensions: ["tar"] }], properties: ["openFile"] });
+    return filePaths.length ? backup.open(filePaths[0], options) : { cancelled: true };
+  }),
+  applyBackup: (mode) => exclusively(async () => {
+    restored = { mode, ...await (mode === "replace" ? backup.replace() : backup.merge()) };
+    await reloadAll();
+  }),
+  closeBackup: () => backup.close(),
+  cancelBackup: () => { backupRun?.abort(); },
+  undoRestore: () => exclusively(async () => {
+    await backup.undo();
+    restored = { mode: "undo" };
+    await reloadAll();
+  }),
+  showBackup: () => { if (backupFile) shell.showItemInFolder(backupFile); },
+  /** 復元の結果を、1回だけ返す。 */
+  takeRestored: () => {
+    const result = restored;
+    restored = null;
+    return result;
+  },
+  inspectStorage: async () => ({ ...await storage.inspect(), previousTime: await backup.previousTime() }),
+  removeStrayImages: () => exclusively(() => storage.removeStrayImages()),
+  removeLeftovers: () => exclusively(() => {
+    if (modelDownloads || imageMaker.downloading) throw new Error("ダウンロードが終わってから消してください");
+    return storage.removeLeftovers();
+  }),
+  removePrevious: () => exclusively(() => backup.removePrevious()),
   listModels: () => store.listModels(),
   /** 入力が始まった時点でモデルを読み込んでおき、送信後の待ち時間を減らす。 */
   prepare: () => whenSelected(async () => {
@@ -520,6 +685,15 @@ const api = {
     return engine.call("stop", { id });
   },
   answerConfirm,
+  getBrowser: async (chatId) => ({ on: (await store.getBrowser(chatId)).on, state: browser.state() }),
+  setBrowser: ({ chatId, on }) => store.setBrowser(chatId, on === true),
+  setBrowserBounds: (bounds) => browser.setBounds(bounds),
+  browserCommand: (command) => browser.command(command),
+  browserTakeOver: () => activeRun?.browser?.takeOver(),
+  browserResume: () => activeRun?.browser?.resume(),
+  browserPicture: () => browser.picture(),
+  clearBrowser: () => browser.clear(),
+  showBrowserDownload: () => browser.showDownload(),
   getFolders: (target) => store.getFolders(target),
   /** chatId があればそのチャットに、なければプロジェクトに、選んだフォルダを加える。チャットは、プロジェクトの分を引き継いだ上に加える。 */
   addFolder: async ({ chatId, projectId }) => {
@@ -530,8 +704,7 @@ const api = {
     });
     if (!filePaths.length) return;
     const root = await fs.realpath(filePaths[0]);
-    const { SystemRoot, ProgramFiles, ProgramData } = process.env;
-    const reason = rejectRoot(root, [SystemRoot, ProgramFiles, process.env["ProgramFiles(x86)"], ProgramData, app.getPath("userData"), path.dirname(app.getPath("exe"))]) ?? rejectOverlap(root, paths);
+    const reason = folderProblem(root, paths);
     if (reason) throw new Error(reason);
     await setFolders({ chatId, projectId }, [...paths, root]);
   },
@@ -544,7 +717,8 @@ const api = {
   downloadModel: async (id) => {
     const item = CATALOG.find((m) => m.id === id);
     if (!item) throw new Error("不明なモデルです");
-    const result = await downloader.call("download", { id, uri: item.uri, dirPath: store.modelsDir });
+    modelDownloads++;
+    const result = await downloader.call("download", { id, uri: item.uri, dirPath: store.modelsDir }).finally(() => { modelDownloads--; });
     return result.cancelled ? result : { file: path.basename(result.file) };
   },
   cancelDownload: (id) => downloader.call("cancelDownload", { id }),
@@ -594,10 +768,7 @@ for (const [name, handler] of Object.entries(api)) {
   });
 }
 
-app.on("second-instance", () => {
-  if (window?.isMinimized()) window.restore();
-  window?.focus();
-});
+app.on("second-instance", focusWindow);
 app.on("window-all-closed", () => app.quit());
 app.on("before-quit", () => {
   imageRun?.controller.abort();
@@ -624,6 +795,8 @@ async function checkVcRuntime() {
 
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
+  app.setAppUserModelId("jp.localaichat.app"); // インストーラーが作るショートカットと同じ値。Windowsの通知に必要
+  await recoverReplace(app.getPath("userData")).catch(() => {});
   await store.init();
   nativeTheme.themeSource = (await store.getSettings()).theme;
   createWindow();
