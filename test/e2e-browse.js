@@ -128,6 +128,7 @@ const visibleInside = async (ids) => {
   }
   assert.ok(await page.evaluate(() => { const i = document.getElementById("input"); return i.offsetHeight === i.clientHeight && i.offsetWidth === i.clientWidth; })); // スクロールバーが出ない
 };
+await page.locator(".image-tools").getByText("この画像を直す").last().click(); // 直す画像の欄が出ても収まる
 await visibleInside(["send", "input", "image-size", "image-count", "image-change", "source-clear", "get-image-model"]);
 await shot("browse-small-image");
 await page.click("#screen-chat");

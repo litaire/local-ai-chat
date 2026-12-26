@@ -1,4 +1,7 @@
 // チャットの横に出すブラウザの、タブ、アドレス欄、操作の状態。ページそのものは本体側（browser.js）が、場所を合わせて重ねる。
+import { bindFindBar } from "./find.js";
+import { shortcutFor } from "./shortcuts.js";
+
 const $ = (id) => document.getElementById(id);
 const api = window.api;
 
@@ -8,6 +11,8 @@ let shown = false;
 let covered = false;
 let options;
 let messageTimer;
+let finder;
+let findingIn = null; // 検索しているページ（タブとURL）
 
 const button = (props) => Object.assign(document.createElement("button"), props);
 
@@ -20,6 +25,26 @@ export function showMessage(text, saved = false) {
   $("browser-message").replaceChildren(text, ...(saved ? [button({ textContent: "フォルダを開く", onclick: () => api.showBrowserDownload() })] : []));
   $("browser-message").hidden = !text;
   if (text) messageTimer = setTimeout(() => showMessage(""), 12000);
+}
+
+/* ---------- ページの中の検索 ---------- */
+const pageKey = () => JSON.stringify([state.tabs.findIndex((tab) => tab.active), state.url]);
+
+function openPageFind() {
+  if (!shown || !state.url || state.failed) return;
+  findingIn = pageKey();
+  finder.open();
+  finder.show(0, 0);
+  if (finder.input.value) command("find", { text: finder.input.value, first: true, step: 1 });
+}
+
+/** 閉じていたら false。 */
+export function closePageFind() {
+  if (findingIn === null) return false;
+  findingIn = null;
+  $("browser-find").hidden = true;
+  api.browserCommand({ name: "find-end" }).catch(() => {}); // AIの操作が始まるときは、本体側で終わらせている
+  return true;
 }
 
 /** ページを出す場所を本体に伝える。ダイアログはページの下に隠れてしまうため、開いている間はページを絵に置き換える。 */
@@ -53,6 +78,7 @@ async function coverChanged() {
 
 function render() {
   const busy = control?.control === "ai";
+  if (findingIn !== null && (busy || !shown || findingIn !== pageKey())) closePageFind(); // ほかのページに移ったら終わる
   $("browser-tabs").replaceChildren(...state.tabs.map((tab, index) => {
     const item = document.createElement("span");
     item.className = `browser-tab${tab.active ? " active" : ""}`;
@@ -83,7 +109,10 @@ function render() {
 export function onBrowserEvent(event) {
   if (event.type === "browser-state") state = event.state;
   else if (event.type === "browser-control") control = event.control ? { ...control, ...event, reason: event.reason ?? null } : null;
-  else if (event.type === "browser-stop") return options.onStop();
+  else if (event.type === "browser-stop") return options.onEscape();
+  else if (event.type === "browser-find-open") return openPageFind();
+  else if (event.type === "browser-find-close") return void closePageFind();
+  else if (event.type === "browser-found") return findingIn === null ? undefined : finder.show(event.current, event.total);
   else if (event.type === "browser-message") return showMessage(event.text, event.saved);
   render();
   if (control) options.onControl();
@@ -112,9 +141,20 @@ function bindDivider() {
   divider.onpointerup = divider.onpointercancel = () => { divider.onpointermove = null; };
 }
 
-/** maxActions は操作回数の上限、onStop は中止、onControl はAIが操作を始めたとき、onHide は閉じるボタン。 */
+/** maxActions は操作回数の上限、onStop は中止、onEscape はAIの操作中にページでEscを押したとき、onControl はAIが操作を始めたとき、onHide は閉じるボタン。 */
 export function bindBrowser(given) {
   options = given;
+  finder = bindFindBar($("browser-find"), {
+    search: (text) => command("find", { text, first: true, step: 1 }),
+    move: (step) => command("find", { text: finder.input.value, first: false, step }),
+    close: closePageFind,
+  });
+  // アドレス欄などを使っているときも、ページの中を探す
+  $("browser-panel").addEventListener("keydown", (event) => {
+    if (shortcutFor(event) !== "find") return;
+    event.preventDefault();
+    openPageFind();
+  });
   $("browser-form").onsubmit = (event) => {
     event.preventDefault();
     const text = $("browser-address").value.trim();

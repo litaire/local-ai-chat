@@ -293,7 +293,7 @@ export class Backup {
       added.chats++;
     }
     for (const { text } of await readJson(path.join(incoming, "memory.json"), [])) await store.addMemory(text).catch(() => { left++; });
-    for (const { name, text } of (await readJson(path.join(incoming, "favorites.json"), [])).reverse()) await store.saveFavorite({ name, text }).catch(() => { left++; });
+    for (const { id: _id, ...favorite } of (await readJson(path.join(incoming, "favorites.json"), [])).reverse()) await store.saveFavorite(favorite).catch(() => { left++; });
     await this.close();
     return { added, missingFolders, left };
   }

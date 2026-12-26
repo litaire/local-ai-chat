@@ -228,6 +228,48 @@ await page.click("#settings-dialog [data-close]");
 await page.waitForSelector("#browser-picture", { state: "hidden" });
 assert.equal(await visible(), true);
 
+// ページの中の検索。ページを押した後の Ctrl+F と、アドレス欄での Ctrl+F はページを、チャットの側では会話を探す
+const pageKey = (keyCode, modifiers = []) => app.evaluate(({ webContents }, event) => {
+  const target = webContents.getAllWebContents().find((c) => c.getURL().startsWith(event.url));
+  target.focus();
+  for (const type of ["keyDown", "keyUp"]) target.sendInputEvent({ type, keyCode: event.keyCode, modifiers: event.modifiers });
+}, { url: LIBRARY, keyCode, modifiers });
+const found = (pattern) => page.waitForFunction((source) => new RegExp(source).test(document.querySelector("#browser-find output").textContent), pattern);
+await page.fill("#browser-address", LIBRARY);
+await page.press("#browser-address", "Enter");
+await page.waitForFunction((url) => document.getElementById("browser-address").value.startsWith(url), LIBRARY);
+await page.waitForTimeout(500);
+await pageKey("F", ["control"]);
+await page.waitForSelector("#browser-find:not([hidden])");
+assert.ok(await page.evaluate(() => document.activeElement.closest("#browser-find") !== null));
+assert.ok(await page.evaluate(() => document.getElementById("find").hidden));
+await page.fill("#browser-find input", "図書");
+await found("^1 / [2-9]");
+await page.press("#browser-find input", "Enter");
+await found("^2 / ");
+await shot("find-page");
+await page.press("#browser-find input", "Shift+Enter");
+await found("^1 / ");
+await page.fill("#browser-find input", "どこにもない言葉");
+await found("^0件$");
+await pageKey("Escape");
+await page.waitForSelector("#browser-find", { state: "hidden" });
+await page.focus("#browser-address");
+await page.keyboard.press("Control+f");
+await page.waitForSelector("#browser-find:not([hidden])");
+await page.keyboard.press("Escape");
+await page.waitForSelector("#browser-find", { state: "hidden" });
+await page.focus("#input");
+await page.keyboard.press("Control+f");
+await page.waitForSelector("#find:not([hidden])");
+await page.keyboard.press("Escape");
+// ほかのページへ移ると、検索は終わる
+await pageKey("F", ["control"]);
+await page.waitForSelector("#browser-find:not([hidden])");
+await page.fill("#browser-address", SHOP);
+await page.press("#browser-address", "Enter");
+await page.waitForSelector("#browser-find", { state: "hidden" });
+
 // 「画像」や、オンにしていないチャットでは出さない。対応していないモデルでは、ツールを渡さずに案内する
 await page.click("#screen-image");
 await page.waitForFunction(() => !document.body.classList.contains("browsing"));

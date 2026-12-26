@@ -7,6 +7,7 @@ import { fetchFile } from "./fetch-file.js";
 import { NEW_IMAGE, changeOptions, isChange } from "./image-change.js";
 import { IMAGE_MODELS } from "./image-models.js";
 import { rejectPrompt } from "./image-prompt.js";
+import { MAX_NEGATIVE } from "./negative.js";
 
 export const IMAGE_SIZES = { square: [1024, 1024], wide: [1344, 768], tall: [768, 1344] };
 const MAX_PROMPT = 4000;
@@ -36,10 +37,10 @@ export class ImageMaker {
 
   /** 画面に出す一覧。remaining は、共用のファイルなど、すでにある分を除いてこれから受け取る大きさ。 */
   async list() {
-    return Promise.all(this.models.map(async ({ id, name, description, license, licenseUrl, terms, files }) => {
+    return Promise.all(this.models.map(async ({ id, name, description, license, licenseUrl, terms, files, negative }) => {
       const has = await Promise.all(files.map((file) => this.#has(file)));
       return {
-        id, name, description, license, licenseUrl, terms, installed: has.every(Boolean),
+        id, name, description, license, licenseUrl, terms, negative, installed: has.every(Boolean),
         size: files.reduce((sum, file) => sum + file.size, 0), remaining: files.reduce((sum, file, i) => sum + (has[i] ? 0 : file.size), 0),
       };
     }));
@@ -91,17 +92,18 @@ export class ImageMaker {
     }
   }
 
-  /** 画像を1枚作り、保存したファイル名などを返す。base（{ file, change }）があれば、その画像を元に描き直す。change は変化の大きさ（%）。device は使うGPUの番号で、null なら sd-cli が専用GPUを優先して選ぶ。 */
-  async make({ modelId, prompt, size, seed = randomInt(2 ** 31), base, gpu, device, signal, onStep }) {
+  /** 画像を1枚作り、保存したファイル名などを返す。base（{ file, change }）があれば、その画像を元に描き直す。change は変化の大きさ（%）。device は使うGPUの番号で、null なら sd-cli が専用GPUを優先して選ぶ。negative は、英語などに直した「入れたくないもの」。 */
+  async make({ modelId, prompt, negative = "", size, seed = randomInt(2 ** 31), base, gpu, device, signal, onStep }) {
     const text = String(prompt ?? "").trim();
     if (!text) throw new Error("作りたい画像の説明を入力してください");
     if (text.length > MAX_PROMPT) throw new Error(`説明は${MAX_PROMPT}文字までです`);
+    if (negative.length > MAX_NEGATIVE * 2) throw new Error("「入れたくないもの」が長すぎます");
     if (!Number.isInteger(seed) || seed < 0) throw new Error("不正なシードです");
     if (base && (!isChange(base.change) || base.change === NEW_IMAGE)) throw new Error("変化の大きさが正しくありません");
     if (!Object.hasOwn(IMAGE_SIZES, size)) throw new Error("不正な画像の大きさです");
     const model = this.find(modelId);
     const { files, options, filter, quality } = model;
-    const refused = rejectPrompt(text, filter);
+    const refused = rejectPrompt(text, filter, "", negative);
     if (refused) throw new Error(refused);
     if (!await this.isInstalled(modelId)) throw new Error("画像を作るモデルがありません。「モデル」からダウンロードしてください。");
     const [width, height] = IMAGE_SIZES[size];
@@ -111,7 +113,7 @@ export class ImageMaker {
     const { steps, strength } = base ? changeOptions(base.change, model) : model;
     const args = [
       ...files.flatMap((item) => [item.flag, this.#path(item)]),
-      "--prompt", quality ? `${text}, ${quality}` : text, ...options, "--steps", String(steps),
+      "--prompt", quality ? `${text}, ${quality}` : text, ...options, ...(model.negative !== null && negative ? ["--negative-prompt", negative] : []), "--steps", String(steps),
       "-W", String(width), "-H", String(height), "--seed", String(seed),
       ...(base ? ["--init-img", base.file, "--strength", String(strength)] : []),
       "--disable-image-metadata", "-o", output, ...(gpu === "cpu" ? ["--backend", "cpu"] : []),

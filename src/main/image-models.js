@@ -26,6 +26,7 @@ const SDXL_VAE = {
 /**
  * 画像を作るモデル。files の flag は、sd-cli に渡すときの引数。同じ name のファイルは、モデルの間で共用する。
  * english は英語の指示だけに対応するもの。tags は、そのうちDanbooruのタグの形が向くもの。quality は、指示の後に付ける言葉。terms は、ダウンロードの前に同意を求める使用条件。filter は、性的な画像の指示を受け付けないもの。
+ * negative は、「入れたくないもの」の標準の内容。null は、CFGが1.0のため sd-cli がネガティブプロンプトを計算しないもので、指示の文への言い換えで代える。
  * changeRange は、「変化の大きさ」の5%と95%にあたるノイズの割合（image-change.js）。
  */
 export const IMAGE_MODELS = [
@@ -33,6 +34,7 @@ export const IMAGE_MODELS = [
     id: "z-image", name: "Z-Image Turbo", license: "Apache 2.0", licenseUrl: "https://huggingface.co/Tongyi-MAI/Z-Image-Turbo", steps: 8, changeRange: [0.65, 0.94],
     description: "速く、軽いモデル。画像の中の日本語の文字が得意です。VRAM 8GB以上がおすすめです",
     options: ["--cfg-scale", "1.0"],
+    negative: null,
     files: [
       {
         flag: "--diffusion-model", name: "z_image_turbo-Q4_K.gguf", size: 3864250304, sha256: "14b375ab4f226bc5378f68f37e899ef3c2242b8541e61e2bc1aff40976086fbd",
@@ -54,6 +56,7 @@ export const IMAGE_MODELS = [
     terms: "Krea 2は、Krea社の使用条件に同意すると使えます。主な内容は次のとおりです。\n・仕事での利用は、年間の売上が100万ドル未満の場合だけ無料\n・違法な内容や、Kreaの利用規約で禁止された内容を作らない\n・不適切な内容を防ぐ仕組みを使う（このアプリでは、性的な画像の指示を受け付けません）\n\n全文は、モデル画面の「Krea 2 Community License」から読めます。同意してダウンロードしますか？",
     filter: true,
     options: ["--cfg-scale", "1.0"],
+    negative: null,
     files: [
       {
         flag: "--diffusion-model", name: "krea2_turbo-Q4_K_M.gguf", size: 7486289184, sha256: "bc12f539de7a7a6ddf9bac17ec6e5bfecd42c3517190f491131d8464a1034b40",
@@ -73,6 +76,7 @@ export const IMAGE_MODELS = [
     id: "moss-image", name: "MOSS-Image SFT", license: "Apache 2.0", licenseUrl: "https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT", steps: 20, changeRange: [0.65, 0.94],
     description: "指示に沿うよう仕上げた標準版。日本語の指示も、画像の中の日本語の文字も使えます。1枚に、Z-Image Turboの数倍の時間がかかります。VRAM 8GB以上がおすすめです",
     options: ["--cfg-scale", "3.0"],
+    negative: "",
     files: [
       {
         flag: "--diffusion-model", name: "MOSS-Image-SFT-Q4_K.gguf", size: 3327400800, sha256: "902dbb0364d8b313cd91792b3cfe7c87b987386f0c5414986f3f1027b82b2225",
@@ -85,6 +89,7 @@ export const IMAGE_MODELS = [
     id: "moss-image-base", name: "MOSS-Image Base", license: "Apache 2.0", licenseUrl: "https://huggingface.co/OpenMOSS-Team/MOSS-Image-Base", steps: 20, changeRange: [0.65, 0.94],
     description: "仕上げの学習をする前の版で、作り込みの少ない画風。SFTと一部のファイルを共用します。VRAM 8GB以上がおすすめです",
     options: ["--cfg-scale", "3.0"],
+    negative: "",
     files: [
       {
         flag: "--diffusion-model", name: "MOSS-Image-Base-Q4_K.gguf", size: 3327400800, sha256: "bf696d92122756ddcc6518d8ef9ffd648fa1de0931571432e0c43837d7f1371b",
@@ -97,7 +102,8 @@ export const IMAGE_MODELS = [
     id: "sdxl", name: "Stable Diffusion XL", license: "CreativeML Open RAIL++-M", licenseUrl: "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/blob/main/LICENSE.md", steps: 25, changeRange: [0.55, 0.95],
     description: "2023年からの定番モデル。英語の指示だけに対応するため、日本語は会話用のモデルで英語に直してから描きます。文字は苦手です。VRAM 8GB以上がおすすめです",
     english: true,
-    options: ["--cfg-scale", "7.0", "--sampling-method", "euler_a", "--negative-prompt", "blurry, low quality, deformed, watermark"],
+    options: ["--cfg-scale", "7.0", "--sampling-method", "euler_a"],
+    negative: "blurry, low quality, deformed, watermark",
     files: [
       {
         flag: "--model", name: "sd_xl_base_1.0.safetensors", size: 6938078334, sha256: "31e35c80fc4829d14f90153f4c74cd59c90b779f6afe05a74cd6120b893f7e5b",
@@ -110,7 +116,8 @@ export const IMAGE_MODELS = [
     id: "animagine-xl", name: "Animagine XL 4.0", license: "CreativeML Open RAIL++-M", licenseUrl: "https://huggingface.co/cagliostrolab/animagine-xl-4.0", steps: 28, changeRange: [0.55, 0.95],
     description: `アニメ風のイラスト向け。イラスト用の3つの中では、使用条件がゆるく、迷ったらこれがおすすめです。${ILLUSTRATION_NOTE}`,
     english: true, tags: true, quality: "safe, masterpiece, high score, great score, absurdres",
-    options: ["--cfg-scale", "5.0", "--sampling-method", "euler_a", "--negative-prompt", "nsfw, lowres, bad anatomy, bad hands, text, error, missing finger, extra digits, fewer digits, cropped, worst quality, low quality, low score, bad score, average score, signature, watermark, username, blurry"],
+    options: ["--cfg-scale", "5.0", "--sampling-method", "euler_a"],
+    negative: "nsfw, lowres, bad anatomy, bad hands, text, error, missing finger, extra digits, fewer digits, cropped, worst quality, low quality, low score, bad score, average score, signature, watermark, username, blurry",
     files: [
       {
         flag: "--model", name: "animagine-xl-4.0-opt.safetensors", size: 6938350040, sha256: "6327eca98bfb6538dd7a4edce22484a1bbc57a8cff6b11d075d40da1afb847ac",
@@ -123,7 +130,8 @@ export const IMAGE_MODELS = [
     id: "illustrious-xl", name: "Illustrious XL 2.0", license: "CreativeML Open RAIL-M", licenseUrl: "https://huggingface.co/OnomaAIResearch/Illustrious-XL-v2.0", steps: 28, changeRange: [0.55, 0.95],
     description: `多くのイラスト用モデルの元になっているモデル。素材に近い仕上がりで、画風は指示しだいです。${ILLUSTRATION_NOTE}`,
     english: true, tags: true, quality: "masterpiece, best quality, absurdres, newest",
-    options: ["--cfg-scale", "6.0", "--sampling-method", "euler_a", "--negative-prompt", "nsfw, worst quality, low quality, lowres, bad anatomy, bad hands, extra digits, text, signature, watermark, username, blurry"],
+    options: ["--cfg-scale", "6.0", "--sampling-method", "euler_a"],
+    negative: "nsfw, worst quality, low quality, lowres, bad anatomy, bad hands, extra digits, text, signature, watermark, username, blurry",
     files: [
       {
         flag: "--model", name: "Illustrious-XL-v2.0.safetensors", size: 6938040674, sha256: "c2a1a3eaa13d4c107dc7e00c3fe830cab427aa026362740ea094745b3422a331",
@@ -137,7 +145,8 @@ export const IMAGE_MODELS = [
     description: `Illustriousを元に、さらに多くのイラストで学習したモデル。作った画像も含めて、商用には使えません。${ILLUSTRATION_NOTE}`,
     terms: "NoobAI XLは、配布元の使用条件に同意すると使えます。主な内容は次のとおりです。\n・モデルも、作った画像も、商用利用や収益化はできない\n・嫌がらせ、偽情報、違法な目的に使わない\n・倫理に反する内容や、人を不快にさせる内容を作らない\n・モデルを改造して配るときは、同じ条件で公開する\n\n全文は、モデル画面の「Fair AI Public License 1.0-SD」から読めます。同意してダウンロードしますか？",
     english: true, tags: true, quality: "masterpiece, best quality, newest, absurdres, highres, safe",
-    options: ["--cfg-scale", "5.5", "--sampling-method", "euler_a", "--negative-prompt", "nsfw, worst quality, old, early, low quality, lowres, text, signature, username, logo, bad hands, mutated hands"],
+    options: ["--cfg-scale", "5.5", "--sampling-method", "euler_a"],
+    negative: "nsfw, worst quality, old, early, low quality, lowres, text, signature, username, logo, bad hands, mutated hands",
     files: [
       {
         flag: "--model", name: "NoobAI-XL-v1.1.safetensors", size: 7105349958, sha256: "6681e8e4b134c81f16533acedb0d406d7e5e366e1624b4105178c64d00b05d51",

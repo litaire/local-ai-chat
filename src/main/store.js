@@ -27,6 +27,7 @@ export const DEFAULT_SETTINGS = {
   memory: true,
   imageModel: "z-image",
   imageChange: DEFAULT_CHANGE, // 前回の「変化の大きさ」（%）
+  negatives: {}, // 本人が変えた「入れたくないもの」。{ 画像モデルのID: 内容 }。ないモデルでは標準を使う
   webSearch: false,
   webExplained: false,
   browserExplained: false,
@@ -380,7 +381,7 @@ export class Store {
     return this.#changeMemories(() => []);
   }
 
-  /** よく使う画像の指示。新しい順。[{ id, name, text }] */
+  /** よく使う画像の指示。新しい順。[{ id, name, text, negative, modelId }]。negative（入れたくないもの）と modelId は、標準から変えたときだけ */
   async listFavorites() {
     return fs.readFile(this.favoritesFile, "utf8").then(JSON.parse).catch(() => []);
   }
@@ -393,12 +394,12 @@ export class Store {
     });
   }
 
-  /** id を省くと新しく加える。同じ指示がすでにあれば、増やさない。 */
+  /** id を省くと新しく加える。同じ指示と「入れたくないもの」がすでにあれば、増やさない。 */
   saveFavorite({ id, ...value }) {
     const favorite = cleanFavorite(value);
     return this.#changeFavorites((items) => {
       if (id) return items.map((item) => (item.id === id ? { id, ...favorite } : item));
-      return items.some(({ text }) => text === favorite.text) ? items : [{ id: randomUUID(), ...favorite }, ...items];
+      return items.some(({ text, negative }) => text === favorite.text && negative === favorite.negative) ? items : [{ id: randomUUID(), ...favorite }, ...items];
     });
   }
 
