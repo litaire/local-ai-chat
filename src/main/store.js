@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { DEFAULT_CHANGE } from "./image-change.js";
+import { chatKind } from "./image-plan.js";
 import { checkMemorySize, cleanMemory } from "./memory.js";
 
 const MAX_PROJECT_FILES = 50;
@@ -20,6 +22,7 @@ export const DEFAULT_SETTINGS = {
   thinking: false,
   memory: true,
   imageModel: "z-image",
+  imageChange: DEFAULT_CHANGE, // 前回の「変化の大きさ」（%）
   webSearch: false,
   webExplained: false,
   searchKey: null, // 暗号化したAPIキー
@@ -112,7 +115,7 @@ export class Store {
 
   async listChats() {
     const chats = await this.#mapChats((chat) => ({
-      id: chat.id, title: chat.title, updatedAt: chat.updatedAt, projectId: chat.projectId ?? null,
+      id: chat.id, title: chat.title, updatedAt: chat.updatedAt, projectId: chat.projectId ?? null, kind: chatKind(chat),
       text: chat.messages.map((m) => m.content).join("\n").toLowerCase(),
     }));
     return chats.sort((a, b) => b.updatedAt - a.updatedAt);

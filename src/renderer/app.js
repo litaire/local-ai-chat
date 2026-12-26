@@ -1,23 +1,26 @@
-import { previousImage } from "../main/image-plan.js";
+import { NEW_IMAGE, describeChange } from "../main/image-change.js";
+import { chatKind, previousImage } from "../main/image-plan.js";
 import { shortModelName } from "../main/catalog.js";
-import { asksForImage, canMakeImage } from "../main/image-request.js";
+import { asksForImage } from "../main/image-request.js";
 import { renderMarkdown, copyText } from "./markdown.js";
 import { moveChatOrder, sortChats } from "./order.js";
 
 const $ = (id) => document.getElementById(id);
 const api = window.api;
 const GB = 1e9;
-const TEXT_PLACEHOLDER = $("input").placeholder;
 
 let settings, chats, projects, models, catalog;
 let hardware = null;
 let imageModels = [];         // 画像を作るモデル。{ id, name, size, remaining, installed, … }
-let chat = null;             // 表示中のチャット
+let screen = "chat";          // 表示中の画面。chat か image
+const views = {};            // もう一方の画面で最後に開いていたもの。{ chat, projectId, draftId, source, text }
+let source = null;           // 「画像」で、次に頼むときに元にする画像
+let chat = null;             // 表示中のチャット。「画像」では、続けて作った画像のまとまり
 let projectId = null;        // 表示中のチャット、またはプロジェクト画面のプロジェクト
 let draftId = null;          // まだ送信していない新しいチャットのID。先にフォルダを設定できるよう決めておく
 let attachments = [];
 let messageNodes = [];       // 表示中のメッセージの要素。並びは chat.messages と同じ
-let running = null;          // { id, chat, message, node } 生成中の回答
+let running = null;          // { id, chat, message, node, total, made } 生成中の回答か画像
 let draggedChat = null;      // 並べ替えのためにドラッグしているチャットのID
 const downloading = new Map(); // モデルID -> { totalSize, downloadedSize }
 
@@ -86,7 +89,7 @@ function openMenu(actions, x, y) {
 function chatItem(c) {
   const item = listItem({
     name: c.title, active: c.id === chat?.id, open: () => openChat(c.id),
-    actions: [...(projects.length ? [["プロジェクトへ移動", () => moveChat(c)]] : []), ["名前を変更", () => renameChat(c)], ["削除", () => removeChat(c)]],
+    actions: [...(projects.length && c.kind === "chat" ? [["プロジェクトへ移動", () => moveChat(c)]] : []), ["名前を変更", () => renameChat(c)], ["削除", () => removeChat(c)]],
   });
   item.dataset.chat = c.id;
   item.draggable = !$("search").value.trim(); // 検索中は一部しか見えないので、並べ替えない
@@ -95,7 +98,10 @@ function chatItem(c) {
 
 /* ---------- チャットの並べ替え ---------- */
 const CHAT_DRAG = "application/x-local-chat";
-const groupOf = (id) => findProject(chats.find((c) => c.id === id)?.projectId)?.id ?? null;
+const groupOf = (id) => {
+  const found = chats.find((c) => c.id === id);
+  return findProject(found?.projectId)?.id ?? found?.kind ?? null;
+};
 
 function clearDropMark() {
   document.querySelectorAll(".drop-before, .drop-after").forEach((n) => n.classList.remove("drop-before", "drop-after"));
@@ -149,7 +155,7 @@ async function setProjectOpen(id, open) {
 
 function renderChats() {
   const query = $("search").value.trim().toLowerCase();
-  const visible = chats.filter((c) => !query || c.title.toLowerCase().includes(query) || c.text.includes(query));
+  const visible = chats.filter((c) => c.kind === screen).filter((c) => !query || c.title.toLowerCase().includes(query) || c.text.includes(query));
   $("project-list").replaceChildren(...projects.flatMap((p) => {
     const inside = visible.filter((c) => c.projectId === p.id);
     if (query && !inside.length && !p.name.toLowerCase().includes(query)) return [];
@@ -174,11 +180,44 @@ async function refreshChats() {
 
 const loadChat = (id) => (running?.chat.id === id ? running.chat : api.getChat(id));
 
+/** 左上の「チャット」と「画像」のどちらかに合わせて、画面の部品を切り替える。何を開くかは、呼び出し側が決める。 */
+function setScreen(name) {
+  if (screen !== name) {
+    const input = $("input");
+    views[screen] = { chat, projectId, draftId, source, text: input.value };
+    input.value = views[name]?.text ?? "";
+    screen = name;
+    resizeInput();
+  }
+  const drawing = name === "image";
+  document.body.dataset.screen = name;
+  for (const tab of ["chat", "image"]) $(`screen-${tab}`).ariaSelected = String(tab === name);
+  $("new-chat").textContent = drawing ? "＋ 新しい画像" : "＋ 新しいチャット";
+  $("chat-list-title").textContent = drawing ? "画像の履歴" : "チャット";
+  renderSource();
+}
+
+/** 左上のボタンで画面を切り替え、その画面で最後に開いていたものに戻る。 */
+async function switchScreen(name) {
+  if (screen === name) return;
+  const view = views[name];
+  setScreen(name);
+  if (view?.chat && chats.some((c) => c.id === view.chat.id)) {
+    await openChat(view.chat.id);
+    if (running?.chat !== chat && view.source) setSource(view.source);
+  } else newChat(findProject(view?.projectId)?.id, view?.draftId);
+}
+
 async function openChat(id) {
-  chat = await loadChat(id);
+  const next = await loadChat(id);
+  setScreen(chatKind(next));
+  chat = next;
   projectId = findProject(chat.projectId)?.id ?? null;
   if (projectId) setProjectOpen(projectId, true);
-  $("image-size").value = chat.messages.findLast((m) => m.image)?.imageSize ?? "square"; // 続けて直せるよう、最後の画像の形に合わせる
+  if (screen === "image") {
+    $("image-size").value = chat.messages.findLast((m) => m.image)?.imageSize ?? "square"; // 続けて直せるよう、最後の画像の形に合わせる
+    setSource(previousImage(chat.messages));
+  }
   renderProjectBar();
   renderChats();
   renderMessages();
@@ -186,9 +225,10 @@ async function openChat(id) {
 }
 
 /** 新しい会話の画面を出す。プロジェクトを指定すると、その設定画面を兼ねる。 */
-function newChat(inProject = null) {
+function newChat(inProject = null, id = crypto.randomUUID()) {
   chat = null;
-  draftId = crypto.randomUUID();
+  draftId = id;
+  setSource(null);
   projectId = inProject;
   if (projectId) setProjectOpen(projectId, true);
   renderProjectBar();
@@ -210,6 +250,7 @@ async function moveChat({ id, title, projectId: from }) {
   const to = await ask(`「${title}」の移動先`, findProject(from)?.id ?? "", [["", "プロジェクトに入れない"], ...projects.map((p) => [p.id, p.name])]);
   if (to === null) return;
   const target = chat?.id === id ? chat : await loadChat(id);
+  target.kind = chatKind(target); // 移動しても、出る画面は変えない
   if (to) target.projectId = to;
   else delete target.projectId;
   await api.saveChat(target);
@@ -354,7 +395,7 @@ function updateAssistant(node, message, index) {
   if (!body) node.append(body = el("div", { className: "body" }));
   if (message.imageSize) return updateImage(node, body, message, live, index);
   if (message.content) renderMarkdown(body, message.content, { highlight: !live });
-  else body.textContent = live ? (message.planning ? "依頼の内容を確認しています…" : message.thought ? "考えています…" : "…") : "";
+  else body.textContent = live ? (message.thought ? "考えています…" : "…") : "";
   if (live) return;
   const sources = webSources(message);
   if (sources.length) {
@@ -369,93 +410,219 @@ function updateAssistant(node, message, index) {
   node.append(el("div", { className: "actions" }, timeLabel(message),
     message.content ? copy : null,
     index === chat.messages.length - 1 ? el("button", { textContent: "再生成", onclick: () => regenerate(index) }) : null,
-    index === chat.messages.length - 1 && asksForImage(chat.messages[index - 1]) ? el("button", { className: "suggest", textContent: "この内容で画像を作る", onclick: () => answerWithImage(index) }) : null,
+    index === chat.messages.length - 1 && asksForImage(chat.messages[index - 1]) ? el("button", { className: "suggest", textContent: "この内容で画像を作る", onclick: () => askForImage(chat.messages[index - 1].content) }) : null,
     el("span", { textContent: info, title: describeStats(message.stats) })));
+}
+
+/** 作成中の画像の、進み具合と中止ボタン。 */
+function showProgress(body, message) {
+  if (!body.querySelector(".making")) {
+    body.replaceChildren(el("div", { className: "making" }, el("p"), el("progress", { max: 1 }),
+      el("button", { textContent: "中止", onclick: stopRunning })));
+  }
+  const { step, steps, stage, remainingMs } = message;
+  const finishing = step && step === steps;
+  const text = finishing ? "仕上げています…" : step ? `画像を作っています… ${step}/${steps}`
+    : { plan: "前の指示と合わせています…", translate: "指示を英語に直しています…", load: "画像のモデルを読み込んでいます…" }[stage] ?? "画像を作る準備をしています…";
+  body.querySelector("p").textContent = [
+    running.total > 1 && `${running.made + 1}枚目 / ${running.total}枚`, text,
+    !finishing && remainingMs && `あと約${Math.max(1, Math.round(remainingMs / 1000))}秒`,
+  ].filter(Boolean).join("・");
+  const bar = body.querySelector("progress");
+  if (step) bar.value = step / steps;
+  else bar.removeAttribute("value"); // 量がわからない間は、動いていることだけを示す
+}
+
+/** 作った条件。同じ条件で作り直すときの手がかりになる。 */
+function conditionsNode({ prompt, english, modelId, seed, base, change, width, height }, model) {
+  const rows = [
+    ["指示", prompt], ["英語にした指示", english], ["モデル", findImageModel(modelId)?.name ?? model], ["シード値", seed],
+    ["変化の大きさ", base && (change === undefined ? "記録なし（元の画像を使用）" : `${change}%・${describeChange(change)}`)], ["大きさ", `${width}×${height}`],
+  ].filter(([, value]) => value !== undefined && value !== null && value !== false && value !== "");
+  return el("details", { className: "image-prompt" }, el("summary", { textContent: "作った条件" }),
+    el("dl", {}, ...rows.flatMap(([name, value]) => [el("dt", { textContent: name }), el("dd", { textContent: String(value) })])));
 }
 
 /** 作った画像を出す。作成中は進み具合を出す。 */
 function updateImage(node, body, message, live, index) {
-  if (live) {
-    body.textContent = message.step ? `画像を作っています… ${message.step}/${message.steps}` : message.translating ? "指示を英語に直して、画像を作る準備をしています…" : "画像を作る準備をしています…";
-    return;
-  }
+  if (live) return showProgress(body, message);
   const { image } = message;
   body.textContent = "";
   if (image) {
-    const save = () => saveImage(image.file);
-    const reveal = () => api.showImage(image.file).catch((error) => setStatus(error.message));
     const chatId = chat.id;
+    const save = () => saveImage(image.file);
     const enlarge = () => openViewer({ ...image, createdAt: message.createdAt, chatId });
+    const proceed = () => continueFrom(chatId, image.file);
     const redraw = () => openRedraw(chatId, image.file);
-    const remove = () => removeImage(chatId, image.file);
+    const compare = () => openCompare(chatId, image.file);
+    const others = [
+      ["同じ条件で作る", () => openRedraw(chatId, image.file, { same: true })],
+      ["保存先のフォルダを開く", () => api.showImage(image.file).catch((error) => setStatus(error.message))],
+      ["画像を消す", () => removeImage(chatId, image.file)],
+    ];
     const picture = el("img", { className: "image", alt: "作成した画像", title: "クリックで拡大", role: "button", tabIndex: 0, onclick: enlarge, onkeydown: (event) => {
       if (event.key === "Enter") enlarge();
     }, oncontextmenu: (event) => {
       event.preventDefault();
-      openMenu([["拡大", enlarge], ["画像を保存", save], ["作り直す", redraw], ["保存先のフォルダを開く", reveal], ["画像を消す", remove]], event.clientX, event.clientY);
+      openMenu([["拡大", enlarge], ["画像を保存", save], ["この画像から続ける", proceed], ["作り直す", redraw], ...(image.base ? [["元の画像と見比べる", compare]] : []), ...others], event.clientX, event.clientY);
     } });
     // 読み込む前から場所を確保し、縦長でも画面に収まる大きさにする
     picture.style.aspectRatio = `${image.width} / ${image.height}`;
     picture.style.width = `min(100%, ${70 * image.width / image.height}vh)`;
     api.getImage(image.file).then((src) => { picture.src = src; }, () => picture.replaceWith(el("p", { className: "error", textContent: "画像のファイルが見つかりません" })));
+    const more = el("button", { className: "more", textContent: "…", title: "ほかの操作", ariaLabel: "画像のほかの操作", onclick: () => {
+      const { left, bottom } = more.getBoundingClientRect();
+      openMenu(others, left, bottom);
+    } });
     body.append(picture, el("div", { className: "image-tools" },
       el("button", { className: "primary", textContent: "画像を保存", onclick: save }),
+      el("button", { textContent: "この画像から続ける", onclick: proceed }),
       el("button", { textContent: "作り直す", onclick: redraw }),
-      el("button", { textContent: "保存先のフォルダを開く", onclick: reveal }),
-      el("button", { textContent: "画像を消す", onclick: remove })));
-    if (image.prompt) {
-      body.append(el("details", { className: "image-prompt" }, el("summary", { textContent: "画像の指示" }), el("p", { textContent: image.prompt }),
-        image.english ? el("p", { textContent: `英語にした指示: ${image.english}` }) : null));
-    }
+      image.base ? el("button", { textContent: "元の画像と見比べる", onclick: compare }) : null, more));
+    if (image.prompt) body.append(conditionsNode(image, message.model));
   }
   if (message.removed) body.append(el("p", { className: "note", textContent: "画像を消しました" }));
   node.querySelectorAll(".error, .actions").forEach((n) => n.remove());
   if (message.error) node.append(el("p", { className: "error", textContent: message.error }));
   const info = [shortModelName(message.model), image && `${image.width}×${image.height}`, image && `${Math.round(image.ms / 1000)}秒`, message.stopped && "停止しました"].filter(Boolean).join("・");
+  const again = image ? "もう1枚作る" : message.redo?.count > 1 || message.batch ? "残りを作る" : "再生成";
   node.append(el("div", { className: "actions" }, timeLabel(message),
-    ...(index === chat.messages.length - 1 ? [
-      el("button", { textContent: image ? "もう1枚作る" : "再生成", onclick: () => regenerate(index) }),
-      // 「必ず画像にする」がオフのまま、画像の依頼と見分けられたとき
-      message.planned ? el("button", { textContent: "文章で答える", onclick: () => answerWithText(index) }) : null,
-    ].filter(Boolean) : []),
+    screen === "image" && index === chat.messages.length - 1 ? el("button", { textContent: again, onclick: () => regenerate(index) }) : null,
     el("span", { textContent: info })));
 }
 
-/** 同じ指示と同じ元の画像で、別の絵を作るときの内容。モデルを変えたら、英語の指示は作り直す。 */
-const sameDrawing = ({ prompt, requests, base, english, modelId }) => ({
-  plan: { action: "new", prompt }, requests, base, ...(modelId === currentImageModel().id && { english }),
-});
-
 const findImage = (target, file) => target.messages.findIndex((m) => m.image?.file === file);
 
-/** 会話か「作った画像」の画像を、同じ指示か、書き直した指示で作り直す。結果は元の会話の最後に並べる。 */
-async function openRedraw(chatId, file) {
+/** 画像の記録と、それがある会話。指示の記録がない以前の画像は、頼んだ文章で補う。見つからなければ null。 */
+async function findRecord(chatId, file) {
+  const target = chat?.id === chatId ? chat : await loadChat(chatId).catch(() => null);
+  const index = target ? findImage(target, file) : -1;
+  return index < 0 ? null : { target, message: target.messages[index], image: previousImage(target.messages.slice(0, index + 1)) };
+}
+
+/** 元の画像（file）の記録。同じ会話になければ、ほかの会話から探す。 */
+async function findSource(target, file) {
+  const chatId = findImage(target, file) >= 0 ? target.id : (await api.listImages()).find((i) => i.file === file)?.chatId;
+  return chatId ? findRecord(chatId, file) : null;
+}
+
+const closeImageDialogs = () => ["redraw-dialog", "compare-dialog", "viewer-dialog", "gallery-dialog"].forEach((id) => $(id).close());
+
+/** 画像を作る場所へ移る。文章のチャットにある画像からは、「画像」で新しく始める。 */
+async function goToDrawing(target) {
+  if (chat === target && screen === "image") return;
+  if (chatKind(target) === "image") return openChat(target.id);
+  setScreen("image");
+  newChat();
+}
+
+/* ---------- 元にする画像と、変化の大きさ ---------- */
+function setSource(image) {
+  source = image;
+  renderSource();
+}
+
+function renderSource() {
+  $("image-source").hidden = !source || screen !== "image";
+  $("input").placeholder = screen === "chat" ? "メッセージを入力（Enterで送信、Shift+Enterで改行）" : source ? "直したいところを入力（例: 背景を夜にして）" : "作りたい画像の説明を入力（例: 夕焼けの海辺を歩く柴犬）";
+  const picture = $("source-image");
+  if (!source || picture.dataset.file === source.file) return;
+  const { file } = source;
+  picture.dataset.file = file;
+  picture.removeAttribute("src");
+  api.getThumbnail(file).then((src) => { if (picture.dataset.file === file) picture.src = src; }, () => {});
+}
+
+const CHANGE_INPUTS = ["image-change", "redraw-change"];
+
+function setChange(id, value) {
+  $(id).value = value;
+  $(`${id}-text`).textContent = `${value}%・${describeChange(Number(value))}`;
+}
+
+/** 次に起動したときも同じ値から始められるよう、残しておく。 */
+async function rememberChange(value) {
+  if (settings.imageChange === value) return;
+  setChange("image-change", value);
+  settings = await api.saveSettings({ imageChange: value });
+}
+
+/** 選んだ画像を元にして、直したいところを入力できるようにする。chatId は、その画像がある会話。 */
+async function continueFrom(chatId, file) {
+  const record = await findRecord(chatId, file);
+  if (!record) return;
+  closeImageDialogs();
+  await goToDrawing(record.target);
+  $("image-size").value = record.message.imageSize ?? "square";
+  setSource(record.image);
+  $("input").focus();
+}
+
+/**
+ * 画像を、同じ指示か、書き直した指示で作り直す。same なら、その画像を作ったときの条件（元の画像、モデル、シード値、変化の大きさ）を入れておく。
+ * 結果は元のまとまりの最後に並べる。
+ */
+async function openRedraw(chatId, file, { same = false } = {}) {
   if (running) return ask("今の生成が終わってから、作り直してください。");
   if (!currentImageModel()) return openModels("image");
-  const target = chat?.id === chatId ? chat : await loadChat(chatId);
-  const index = findImage(target, file);
-  if (index < 0) return;
-  const image = previousImage(target.messages.slice(0, index + 1));
-  const area = $("redraw-prompt");
-  const edited = () => area.value.trim() !== image.prompt.trim();
-  const showStrength = () => { $("redraw-strength").parentElement.hidden = !edited(); };
-  area.value = image.prompt;
-  area.oninput = showStrength;
-  showStrength();
-  $("redraw-size").value = target.messages[index].imageSize ?? "square";
-  $("redraw-count").value = $("image-count").value;
-  $("redraw-strength").value = $("image-strength").value;
-  $("redraw-model").textContent = `${currentImageModel().name} で作り、元の会話の最後に並べます。元の画像は残ります。`;
+  const record = await findRecord(chatId, file);
+  if (!record) return;
+  const { target, message, image } = record;
+  const base = same ? image.base && (await findSource(target, image.base))?.image : image;
+  const madeWith = imageModels.find((m) => m.id === image.modelId && m.installed);
+  $("redraw-title").textContent = same ? "同じ条件で作る" : "画像を作り直す";
+  $("redraw-prompt").value = image.prompt;
+  $("redraw-size").value = message.imageSize ?? "square";
+  $("redraw-count").value = same ? "1" : $("image-count").value;
+  $("redraw-model").value = (same && madeWith ? madeWith : currentImageModel()).id;
+  $("redraw-seed").value = same ? image.seed ?? "" : "";
+  $("redraw-change-box").hidden = !base;
+  setChange("redraw-change", (same ? image.change : undefined) ?? settings.imageChange);
+  $("redraw-note").textContent = [
+    same && image.base && !base && "元の画像は消されているため、指示だけで新しく作ります。",
+    same && image.modelId && !madeWith && "作ったときのモデルが入っていないため、別のモデルで作ります。",
+    same && image.seed !== undefined && "シード値も同じなので、何も変えなければほぼ同じ絵になります。",
+    "元の画像は残ります。",
+  ].filter(Boolean).join("");
   $("redraw-form").onsubmit = async (event) => {
     event.preventDefault();
-    const prompt = area.value.trim();
+    const prompt = $("redraw-prompt").value.trim();
     if (!prompt || running) return;
-    const drawing = edited() ? { plan: { action: "adjust", prompt }, requests: [prompt], previous: image } : sameDrawing(image);
-    for (const id of ["redraw-dialog", "viewer-dialog", "gallery-dialog"]) $(id).close();
-    if (chat !== target) await openChat(chatId);
-    await respond({ ...drawing, size: $("redraw-size").value, strength: $("redraw-strength").value, count: Number($("redraw-count").value) });
+    const modelId = $("redraw-model").value;
+    const change = Number($("redraw-change").value);
+    const seed = $("redraw-seed").value;
+    const edited = prompt !== image.prompt.trim();
+    const drawing = {
+      prompt, modelId, size: $("redraw-size").value, count: Number($("redraw-count").value), ...(seed && { seed: Number(seed) }),
+      ...(base && { base: base.file, change }),
+      ...(edited ? { requests: [...image.requests, prompt], previous: image } : { requests: image.requests, ...(image.modelId === modelId && { english: image.english }) }),
+    };
+    closeImageDialogs();
+    await goToDrawing(target);
+    if (base) await rememberChange(change);
+    if (!chat) startImageChat(prompt, drawing);
+    await draw(drawing);
   };
   $("redraw-dialog").showModal();
+}
+
+/** 作り直した画像を、元の画像と並べる。気に入ったほうから続けられる。 */
+async function openCompare(chatId, file) {
+  const record = await findRecord(chatId, file);
+  if (!record) return;
+  const { target, image } = record;
+  const before = await findSource(target, image.base);
+  const side = (title, picture, owner) => {
+    if (!picture) return el("figure", {}, el("figcaption", { textContent: title }), el("p", { className: "note", textContent: "元の画像は消されています" }));
+    const img = el("img", { alt: title });
+    api.getImage(picture.file).then((src) => { img.src = src; }, () => img.replaceWith(el("p", { className: "error", textContent: "画像のファイルが見つかりません" })));
+    img.style.aspectRatio = `${picture.width} / ${picture.height}`;
+    return el("figure", {}, el("figcaption", { textContent: title }), img, el("p", { className: "note", textContent: picture.prompt }),
+      el("button", { textContent: "この画像から続ける", onclick: () => continueFrom(owner.id, picture.file) }));
+  };
+  const amount = image.change === undefined ? "" : `（変化の大きさ ${image.change}%）`;
+  $("compare").replaceChildren(side("元の画像", before?.image, before?.target), side(`作り直した画像${amount}`, image, target));
+  $("compare-dialog").showModal();
 }
 
 /** 画像を1枚消す。消したら true を返す。 */
@@ -472,6 +639,7 @@ async function removeImage(chatId, file) {
     target.messages[index].removed = true;
   }
   await api.saveChat(target);
+  if (source?.file === file) setSource(previousImage(chat?.messages ?? []));
   if (target === chat) {
     const { scrollTop } = $("messages");
     renderMessages();
@@ -512,6 +680,7 @@ async function openViewer({ file, width, height, createdAt, title, chatId }) {
     await openChat(chatId);
     messageNodes[findImage(chat, file)]?.scrollIntoView();
   };
+  $("viewer-continue").onclick = () => continueFrom(chatId, file);
   $("viewer-dialog").showModal();
   picture.dataset.file = file;
   try {
@@ -535,7 +704,7 @@ async function openGallery() {
     observer.observe(picture);
     return el("button", { title: image.prompt || image.title, onclick: () => openViewer(image) }, picture, el("span", { textContent: image.title }));
   }));
-  if (!images.length) $("gallery").append(el("p", { className: "note", textContent: "まだありません。チャットで「○○の絵を描いて」と頼むと、ここに並びます" }));
+  if (!images.length) $("gallery").append(el("p", { className: "note", textContent: "まだありません。作った画像がここに並びます" }));
   if (!$("gallery-dialog").open) $("gallery-dialog").showModal();
 }
 
@@ -543,6 +712,14 @@ function renderMessages() {
   const box = $("messages");
   if (!chat && models.length && findProject(projectId)) {
     box.replaceChildren(projectPage(findProject(projectId)));
+    return;
+  }
+  if (!chat && screen === "image") {
+    const ready = Boolean(currentImageModel());
+    box.replaceChildren(el("div", { className: "empty" },
+      el("h1", { textContent: ready ? "どんな画像を作りましょうか？" : "画像のモデルを入れましょう" }),
+      el("p", { textContent: ready ? "作りたい画像の説明を、下の欄に入力してください。できた画像は、続けて頼むと少しずつ直せます。" : "画像用のモデルを1つダウンロードすると、画像を作れます。" }),
+      ready ? null : el("button", { className: "primary", textContent: "モデルを選ぶ", onclick: () => openModels("image") })));
     return;
   }
   if (!chat) {
@@ -571,93 +748,102 @@ function updateSendButton() {
 async function submit() {
   const input = $("input");
   const content = input.value.trim();
-  // 会話用のモデルがなければ見分けられないので、画像の言葉があれば画像にする
-  const force = $("image-mode").checked || (!settings.modelFile && currentImageModel() && !attachments.length && canMakeImage({ content }));
-  const imageSize = force ? $("image-size").value : null;
   if (running || !content) return;
-  if (!canRespond({ imageSize })) return openModels();
-  chat ??= { id: draftId, title: content.replace(/\s+/g, " ").slice(0, 30), createdAt: Date.now(), messages: [], ...(projectId && { projectId }) };
-  chat.messages.push({ role: "user", content, createdAt: Date.now(), ...(imageSize ? { imageSize } : attachments.length && { attachments }) });
-  input.value = "";
-  if (!imageSize) attachments = [];
-  renderAttachments();
-  resizeInput();
-  await respond();
-}
-
-/** 「必ず画像にする」がオンの間に送り直した指示は、元が文章での質問でも画像にする。 */
-function followImageMode(message) {
-  if (!$("image-mode").checked) return;
-  message.imageSize = $("image-size").value;
-  delete message.attachments;
-}
-
-/** 文章での返事を、画像に作り直す。 */
-async function answerWithImage(index) {
-  if (running) return;
-  if (!currentImageModel()) return openModels("image");
-  const request = chat.messages.findLast((m) => m.role === "user");
-  request.imageSize = $("image-size").value;
-  delete request.textOnly;
-  await regenerate(index);
-}
-
-/** 画像にした依頼に、文章で答え直す。できあがった画像は残す。 */
-async function answerWithText(index) {
-  if (running) return;
+  if (screen === "image") return submitImage(content);
   if (!settings.modelFile) return openModels("chat");
-  chat.messages.findLast((m) => m.role === "user").textOnly = true;
-  if (!chat.messages[index].image) chat.messages.length = index;
+  chat ??= { id: draftId, kind: "chat", title: toTitle(content), createdAt: Date.now(), messages: [], ...(projectId && { projectId }) };
+  chat.messages.push({ role: "user", content, createdAt: Date.now(), ...(attachments.length && { attachments }) });
+  clearInput();
+  attachments = [];
+  renderAttachments();
   await respond();
 }
 
-const canRespond = ({ imageSize }) => (imageSize ? Boolean(currentImageModel()) : Boolean(settings.modelFile));
+const toTitle = (content) => content.replace(/\s+/g, " ").slice(0, 30);
+
+function clearInput() {
+  $("input").value = "";
+  resizeInput();
+}
+
+/** 「画像」で新しいまとまりを始める。base は元にした画像で、送信し直すときに使う。 */
+function startImageChat(content, { size, base = null }) {
+  chat = { id: draftId, kind: "image", title: toTitle(content), createdAt: Date.now(), messages: [{ role: "user", content, createdAt: Date.now(), imageSize: size, base }] };
+}
+
+/** 頼まれた文章から作る画像の内容。image があれば、その画像を元に直す。 */
+function requestedDrawing(content, image, size) {
+  const change = Number($("image-change").value);
+  return {
+    size, count: Number($("image-count").value), modelId: currentImageModel().id,
+    ...(image ? { content, requests: [...image.requests, content], previous: image, base: image.file, change } : { prompt: content, requests: [content] }),
+  };
+}
+
+async function submitImage(content) {
+  if (!currentImageModel()) return openModels("image");
+  const drawing = requestedDrawing(content, source, $("image-size").value);
+  if (chat) chat.messages.push({ role: "user", content, createdAt: Date.now(), imageSize: drawing.size, base: drawing.base ?? null });
+  else startImageChat(content, drawing);
+  clearInput();
+  await draw(drawing);
+}
+
+/** チャットで頼まれた画像を、「画像」の入力欄に移す。 */
+function askForImage(content) {
+  setScreen("image");
+  newChat();
+  $("input").value = content;
+  resizeInput();
+  if (!currentImageModel()) openModels("image");
+}
+
+function stopRunning() {
+  if (!running) return;
+  running.stopped = true;
+  return api.stop(running.id);
+}
+
+/** 最後のユーザーのメッセージに、文章で答える。 */
+async function respond() {
+  const project = findProject(chat.projectId);
+  const message = { role: "assistant", content: "", thought: "", model: modelLabel(settings.modelFile), ...(project?.files.length && { usedFiles: true }) };
+  const { id: chatId } = chat;
+  await fillAnswer(message, {}, (id, history) => generate(id, history, message, { chatId, projectId: project?.id }));
+}
 
 /**
- * 最後のユーザーのメッセージに、文章または画像で答える。
- * redraw は、作る内容が決まっている画像の { plan, requests, english, base, previous, size, strength, count }。省くと、必要に応じて会話用のモデルに見分けさせる。
+ * 画像を作る。drawing は { prompt, requests, modelId, size, count, seed, english, previous, base, change }。
+ * content があれば、前の画像（previous）の指示に反映してから作る。base は元にする画像、change は変化の大きさ（%）。
  */
-async function respond(redraw = null) {
+async function draw(drawing) {
+  prepared = null; // 画像を作る間に、会話用のモデルは降ろされる
+  if (!imageModels.some((m) => m.id === drawing.modelId && m.installed)) drawing = { ...drawing, modelId: currentImageModel().id, english: undefined };
   const target = chat;
-  const request = target.messages.findLast((m) => m.role === "user");
-  const project = findProject(target.projectId);
-  const forced = Boolean(redraw || request.imageSize);
-  let message = forced
-    ? { role: "assistant", content: "", imageSize: redraw?.size ?? $("image-size").value, model: currentImageModel().name }
-    : { role: "assistant", content: "", thought: "", model: modelLabel(settings.modelFile), ...(project?.files.length && { usedFiles: true }) };
+  target.kind = "image";
+  await fillAnswer(newImageMessage(drawing), { total: drawing.count, made: 0 }, (id) => makeImages(id, drawing, target));
+  if (chat === target && target.messages.at(-1).image) setSource(previousImage(target.messages)); // 続けて直せるようにする
+}
+
+/** 表示中の会話に message を加え、task で中身を作って保存する。progress は、画像の枚数。 */
+async function fillAnswer(message, progress, task) {
+  const target = chat;
   const history = structuredClone(target.messages);
-  const talk = history.slice(0, history.findLastIndex((m) => m.role === "user") + 1);
-  if (request.imageSize && !redraw) request.imageSize = message.imageSize;
   target.messages.push(message);
   target.updatedAt = Date.now();
   const id = crypto.randomUUID();
-  running = { id, chat: target, message, node: null };
+  running = { id, chat: target, message, node: null, ...progress };
   updateSendButton();
   renderMessages();
   try {
     // 生成中に閉じても入力は残るよう、先に入力までを保存する
     await api.saveChat({ ...target, messages: history });
     await refreshChats();
-    let plan = redraw?.plan;
-    if (!plan && currentImageModel() && !request.textOnly) {
-      message.planning = true;
-      plan = await api.planImage({ id, messages: talk, forced });
-      delete message.planning;
-    }
-    if (plan?.stopped) message.stopped = true;
-    else if (plan && plan.action !== "answer") {
-      if (!forced) Object.assign(message, { imageSize: $("image-size").value, model: currentImageModel().name, planned: true });
-      // 作り直しでは、直前の画像を元にする。送った依頼では、その依頼より前の画像を元にする
-      message = await makeImages(id, {
-        plan, requests: [request.content], previous: previousImage(redraw ? history : talk),
-        size: message.imageSize, strength: $("image-strength").value, count: Number($("image-count").value), ...redraw, fixed: Boolean(redraw),
-      }, target, message);
-    } else await generate(id, talk, message, { chatId: target.id, projectId: project?.id });
+    await task(id, history);
   } catch (error) {
-    message = running.message; // 何枚か作る途中なら、失敗した1枚
-    message.error = error.message;
+    running.message.error = error.message; // 何枚か作る途中なら、失敗した1枚
   }
-  finish(message);
+  finish(running.message);
   running = null;
   updateSendButton();
   setStatus("");
@@ -669,13 +855,13 @@ async function respond(redraw = null) {
 /** 生成中だけの記録を除く。返信の時刻は、答え終わった時刻とする。 */
 function finish(message) {
   message.createdAt = Date.now();
-  for (const key of ["planning", "translating", "step", "steps"]) delete message[key];
+  for (const key of ["stage", "step", "steps", "remainingMs"]) delete message[key];
   if (!message.thought) delete message.thought;
 }
 
 async function generate(id, messages, message, folderOf) {
   if ((await api.getFolders(folderOf)).paths.length) message.usedFiles = true;
-  const result = await api.generate({ id, messages, canDraw: Boolean(currentImageModel()), ...folderOf });
+  const result = await api.generate({ id, messages, ...folderOf });
   message.tokensPerSecond = result.tokensPerSecond;
   if (result.stats) message.stats = result.stats;
   if (result.stopReason === "abort") message.stopped = true;
@@ -686,60 +872,72 @@ async function generate(id, messages, message, folderOf) {
   }
 }
 
-/** 画像を count 枚、1枚ずつ別の返事として作る。最後に作っていた返事を返す。 */
-async function makeImages(id, drawing, target, message) {
-  prepared = null; // 画像を作る間に、会話用のモデルは降ろされる
-  const model = currentImageModel();
-  const batch = drawing.count > 1 ? { batch: id } : {};
-  Object.assign(message, batch);
+const newImageMessage = ({ size, modelId }, batch) => ({ role: "assistant", content: "", imageSize: size, model: findImageModel(modelId).name, ...(batch && { batch }) });
+
+/** 画像を count 枚、1枚ずつ別の返事として作る。 */
+async function makeImages(id, drawing, target) {
+  const { count, seed } = drawing;
+  const batch = count > 1 ? id : null;
+  if (batch) running.message.batch = batch;
   for (let made = 0; ; made++) {
-    const { planned } = message;
-    // 失敗や停止の後に「再生成」したら、残りの枚数を作る。元の依頼への返事なら、依頼から作り直せばよい
-    if (drawing.fixed || made > 0) message.redo = { ...drawing, count: drawing.count - made, newSeed: made > 0 || drawing.newSeed };
-    await makeImage(id, drawing, message, { model, keepSeed: !made && !drawing.newSeed });
-    if (!message.image) return message;
+    const { message } = running;
+    // 失敗や停止の後に「再生成」したら、残りの枚数を作る。英語の指示は、モデルを変えていることがあるので作り直す
+    message.redo = { ...drawing, english: undefined, count: count - made, ...(seed !== undefined && { seed: seed + made }) };
+    if (drawing.content) {
+      message.stage = "plan";
+      const { stopped, prompt } = await api.planImage({ id, previous: drawing.previous.prompt, content: drawing.content });
+      if (stopped || running.stopped) return void (message.stopped = true);
+      drawing = { ...drawing, content: undefined, prompt };
+      message.redo = { ...message.redo, content: undefined, prompt };
+      delete message.stage;
+    }
+    await makeImage(id, { ...drawing, seed: message.redo.seed }, message);
+    if (!message.image) return;
     delete message.redo;
-    if (made + 1 >= drawing.count) return message;
-    if (message.image.english) drawing.english = message.image.english; // 2枚目からは、同じ英語の指示を使う
+    if (made + 1 >= count) return;
+    drawing.english = message.image.english; // 2枚目からは、同じ英語の指示を使う
     finish(message);
     await api.saveChat(target);
-    if (running.stopped) return message;
-    message = { role: "assistant", content: "", imageSize: drawing.size, model: model.name, ...batch, ...(planned && { planned }) };
-    target.messages.push(message);
-    running.message = message;
+    if (running.stopped) return;
+    running.message = newImageMessage(drawing, batch);
+    running.made = made + 1;
+    target.messages.push(running.message);
     if (chat === target) renderMessages();
   }
 }
 
-async function makeImage(id, { plan, requests, english, base, previous, size, strength }, message, { model, keepSeed }) {
-  const adjust = plan.action === "adjust" && previous;
-  if (adjust) base = previous.file;
-  if (strength === "none") base = undefined;
+async function makeImage(id, { prompt, requests, english, previous, base, change, modelId, size, seed }, message) {
   const { stopped, ...image } = await api.makeImage({
-    id, modelId: model.id, prompt: plan.prompt, size, english,
-    requests: adjust ? [...previous.requests, ...requests] : requests,
-    // 前の画像を元に描き直し、英語の指示も変わるところだけを直して、絵が変わりすぎないようにする
-    ...(base && { base: { file: base, strength } }),
-    ...(adjust && !base && keepSeed && { seed: previous.seed }), // 2枚目からは、違う絵にする
-    ...(adjust && { previous: previous.modelId === model.id && previous.english ? { prompt: previous.prompt, english: previous.english } : null }),
+    id, modelId, prompt, size, requests, seed, english,
+    ...(base && change < NEW_IMAGE && { base: { file: base, change } }),
+    // 英語の指示も変わるところだけを直して、絵が変わりすぎないようにする
+    ...(previous?.modelId === modelId && previous.english && { previous: { prompt: previous.prompt, english: previous.english } }),
   });
   if (stopped) message.stopped = true;
-  else message.image = { ...image, ...(base && { base }) };
+  else message.image = { ...image, ...(base && { base, change }) };
 }
 
+/** 最後の返事を作り直す。できあがった画像は残し、次の画像を下に並べる。 */
 async function regenerate(index) {
   if (running) return;
-  const { image, redo } = chat.messages[index];
-  if (image?.prompt && currentImageModel()) return respond({ ...sameDrawing(image), count: 1 });
-  if (redo) {
-    if (!currentImageModel()) return openModels("image");
-    chat.messages.length = index;
-    return respond({ ...redo, english: undefined }); // モデルを変えていることがあるので、英語の指示は作り直す
-  }
-  followImageMode(chat.messages.findLast((m) => m.role === "user"));
-  if (!canRespond(chat.messages.findLast((m) => m.role === "user"))) return openModels();
-  if (!chat.messages[index].image) chat.messages.length = index; // できあがった画像は残し、次の画像を下に並べる
+  if (screen === "image") return regenerateImage(index);
+  if (!settings.modelFile) return openModels("chat");
+  chat.messages.length = index;
   await respond();
+}
+
+async function regenerateImage(index) {
+  const { image, redo, imageSize } = chat.messages[index];
+  const model = currentImageModel();
+  if (!model) return openModels("image");
+  if (image?.prompt) {
+    const { prompt, requests, english, base, change = settings.imageChange } = image;
+    return draw({ prompt, requests: requests ?? [prompt], size: imageSize, count: 1, modelId: model.id, ...(image.modelId === model.id && { english }), ...(base && { base, change }) });
+  }
+  // 以前の版の記録には modelId がなく、作り直す内容の形も違うため、頼んだ文章から作る
+  const drawing = redo?.modelId ? { ...redo, modelId: model.id } : requestedDrawing(chat.messages.findLast((m) => m.role === "user").content, null, imageSize);
+  if (!image) chat.messages.length = index;
+  await draw(drawing);
 }
 
 function editMessage(index) {
@@ -753,13 +951,16 @@ function editMessage(index) {
     el("button", { textContent: "送信し直す", onclick: async () => {
       const content = area.value.trim();
       if (!content || running) return;
-      followImageMode(message);
-      if (!canRespond(message)) return openModels();
+      const drawing = screen === "image";
+      if (!(drawing ? currentImageModel() : settings.modelFile)) return openModels();
+      // 以前の版の記録には base がないため、直前の画像を元にする
+      const before = previousImage(chat.messages.slice(0, index));
+      const image = !drawing || message.base === null ? null : message.base ? (await findSource(chat, message.base))?.image ?? before : before;
       message.content = content;
-      delete message.textOnly;
       message.createdAt = Date.now();
       chat.messages.length = index + 1;
-      await respond();
+      if (!drawing) return respond();
+      await draw(requestedDrawing(content, image, message.imageSize ?? "square"));
     } })));
   area.focus();
 }
@@ -767,7 +968,7 @@ function editMessage(index) {
 let prepared = null; // 先に読み込みを頼んだモデル
 /** 入力が始まったら、送信を待たずにモデルを読み込む。 */
 function prepareModel() {
-  if (running || $("image-mode").checked || !settings.modelFile || prepared === settings.modelFile) return;
+  if (running || screen === "image" || !settings.modelFile || prepared === settings.modelFile) return;
   prepared = settings.modelFile;
   api.prepare().catch(() => { prepared = null; });
 }
@@ -805,11 +1006,11 @@ api.onEngineEvent((event) => {
     setStatus("");
   } else if (event.id !== running?.id) {
     return;
-  } else if (event.type === "image-translate") {
-    running.message.translating = true;
+  } else if (event.type === "image-translate" || event.type === "image-load") {
+    running.message.stage = event.type.slice("image-".length);
     queueRender();
   } else if (event.type === "image-step") {
-    Object.assign(running.message, { step: event.step, steps: event.steps });
+    updateStep(running, event);
     queueRender();
   } else if (event.type === "status") {
     setStatus("回答を生成中");
@@ -822,6 +1023,14 @@ api.onEngineEvent((event) => {
     queueRender();
   }
 });
+
+/** 1回あたりにかかった時間から、この画像の残り時間を見積もる。 */
+function updateStep(run, { step, steps }) {
+  const { message } = run;
+  if (message.step === step && message.steps === steps) return;
+  if (run.timed !== message || step < message.step) Object.assign(run, { timed: message, firstStep: step, firstAt: Date.now() });
+  Object.assign(message, { step, steps, remainingMs: step > run.firstStep ? ((Date.now() - run.firstAt) / (step - run.firstStep)) * (steps - step) : null });
+}
 
 /* ---------- ファイル操作 ---------- */
 function describeTool({ name, params = {}, result }) {
@@ -857,7 +1066,7 @@ async function guardLink(event) {
 }
 
 let confirmId = null;
-function answer(allow) {
+function answerConfirm(allow) {
   if (confirmId) api.answerConfirm({ requestId: confirmId, allow });
   confirmId = null;
   if ($("confirm-dialog").open) $("confirm-dialog").close();
@@ -995,9 +1204,11 @@ function renderImageModels() {
   $("image-models").replaceChildren(...imageModels.filter((m) => !m.installed).map(imageModelNode));
   $("installed-images").replaceChildren(...(installed.length ? installed.map(imageModelNode) : [el("p", { className: "note", textContent: "まだありません" })]));
   for (const event of downloading.values()) updateProgress(event);
-  $("image-model-select").replaceChildren(...installed.map((m) => el("option", { value: m.id, textContent: m.name })));
+  for (const id of ["image-model-select", "redraw-model"]) $(id).replaceChildren(...installed.map((m) => el("option", { value: m.id, textContent: m.name })));
   $("image-model-select").value = currentImageModel()?.id ?? "";
-  toggleImageControls();
+  $("image-model-select").parentElement.hidden = !installed.length;
+  $("get-image-model").hidden = installed.length > 0;
+  if (!chat && screen === "image") renderMessages();
 }
 
 function imageModelNode(model) {
@@ -1055,30 +1266,6 @@ async function selectImageModel(id) {
   settings = await api.saveSettings({ imageModel: id });
 }
 
-function toggleImageControls() {
-  const none = !currentImageModel();
-  for (const id of ["image-size", "image-model-select", "image-count", "image-strength"]) $(id).parentElement.hidden = none;
-  $("get-image-model").hidden = !none;
-  if (!$("image-mode").checked) $("input").placeholder = none ? TEXT_PLACEHOLDER : "メッセージを入力。「○○の絵を描いて」のように画像も頼めます";
-}
-
-/** ふだんと違う設定は、閉じていてもわかるようにボタンに出す。 */
-function showImageButton() {
-  const on = $("image-mode").checked;
-  const count = $("image-count").value;
-  $("image-button").textContent = `${on ? "必ず画像" : "画像の設定"}${count > 1 ? `・${count}枚` : ""}`;
-  $("image-button").classList.toggle("on", on);
-}
-
-function toggleImageMode() {
-  const on = $("image-mode").checked;
-  showImageButton();
-  $("attach").disabled = on;
-  $("input").placeholder = "作りたい画像か、前の画像の直したいところを入力";
-  toggleImageControls();
-  if (on && !currentImageModel()) openModels();
-}
-
 function updateProgress({ id, totalSize, downloadedSize }) {
   const bar = $(`progress-${id}`);
   if (!bar || !totalSize) return;
@@ -1125,7 +1312,7 @@ function showModelTab(name) {
 }
 
 /** モデルの画面を開く。画像を作るときは画像のタブ、それ以外はチャットのタブを出す。 */
-async function openModels(tab = $("image-mode").checked ? "image" : "chat") {
+async function openModels(tab = screen) {
   showModelTab(tab);
   renderCatalog();
   renderImageModels();
@@ -1315,6 +1502,10 @@ function resizeInput() {
 
 function bindEvents() {
   $("new-chat").onclick = () => newChat();
+  for (const name of ["chat", "image"]) $(`screen-${name}`).onclick = () => switchScreen(name);
+  for (const id of CHANGE_INPUTS) $(id).oninput = (e) => setChange(id, Number(e.target.value));
+  $("image-change").onchange = async (e) => { settings = await api.saveSettings({ imageChange: Number(e.target.value) }); };
+  $("source-clear").onclick = () => { setSource(null); $("input").focus(); };
   $("new-project").onclick = createProject;
   $("search").oninput = renderChats;
   $("open-models").onclick = () => openModels();
@@ -1337,16 +1528,10 @@ function bindEvents() {
   $("model-select").onchange = async (e) => { settings = await api.saveSettings({ modelFile: e.target.value }); };
   $("thinking").onchange = async (e) => { settings = await api.saveSettings({ thinking: e.target.checked }); };
   $("web").onchange = toggleWeb;
-  $("image-mode").onchange = toggleImageMode;
   $("image-model-select").onchange = (e) => selectImageModel(e.target.value);
   $("messages").addEventListener("click", guardLink);
   $("messages").addEventListener("auxclick", guardLink);
-  $("send").onclick = () => {
-    if (!running) return submit();
-    running.stopped = true;
-    return api.stop(running.id);
-  };
-  $("image-count").onchange = showImageButton;
+  $("send").onclick = () => (running ? stopRunning() : submit());
   $("attach").onclick = async () => addAttachments(await api.pickAttachments());
   $("import-model").onclick = async () => {
     $("hardware").textContent = "モデルを取り込んでいます…";
@@ -1358,9 +1543,9 @@ function bindEvents() {
       $("hardware").textContent = `追加できませんでした: ${error.message}`;
     }
   };
-  $("confirm-allow").onclick = () => answer(true);
-  $("confirm-deny").onclick = () => answer(false);
-  $("confirm-dialog").onclose = () => answer(false); // Escで閉じたときは許可しない
+  $("confirm-allow").onclick = () => answerConfirm(true);
+  $("confirm-deny").onclick = () => answerConfirm(false);
+  $("confirm-dialog").onclose = () => answerConfirm(false); // Escで閉じたときは許可しない
   $("tab-chat").onclick = () => showModelTab("chat");
   $("tab-image").onclick = () => showModelTab("image");
   $("models-folder").onclick = () => api.openModelsFolder();
@@ -1386,6 +1571,7 @@ function bindEvents() {
     if (e.dataTransfer.types.includes(CHAT_DRAG)) return;
     e.preventDefault();
     document.body.classList.remove("dragging");
+    if (screen === "image") return setStatus("ファイルは「チャット」で使えます");
     addAttachments(await Promise.all([...e.dataTransfer.files].map(async (f) => (f.size > 30 * 1024 * 1024
       ? { name: f.name, error: "30MBを超えるファイルは読めません" }
       : api.decodeAttachment({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) })))));
@@ -1401,6 +1587,8 @@ async function start() {
   $("thinking").checked = settings.thinking;
   $("web").checked = settings.webSearch;
   bindEvents();
+  setChange("image-change", settings.imageChange);
+  setScreen("chat");
   await refreshModels();
   renderImageModels();
   newChat();

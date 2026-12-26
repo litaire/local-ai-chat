@@ -8,52 +8,54 @@
 </head>
 <body>
 <aside id="sidebar">
+  <div id="screens" role="tablist" aria-label="画面の切り替え"><button id="screen-chat" role="tab">チャット</button><button id="screen-image" role="tab">画像</button></div>
   <button id="new-chat" class="primary">＋ 新しいチャット</button>
   <input id="search" type="search" placeholder="履歴を検索" aria-label="履歴を検索">
+  <button id="open-gallery" class="image-only">作った画像の一覧</button>
   <div id="history">
-    <div class="side-head"><span>プロジェクト</span><button id="new-project" title="新しいプロジェクト" aria-label="新しいプロジェクト">＋</button></div>
-    <nav id="project-list" aria-label="プロジェクト"></nav>
-    <div class="side-head"><span>チャット</span></div>
-    <nav id="chat-list" aria-label="チャット履歴"></nav>
+    <div class="side-head chat-only"><span>プロジェクト</span><button id="new-project" title="新しいプロジェクト" aria-label="新しいプロジェクト">＋</button></div>
+    <nav id="project-list" class="chat-only" aria-label="プロジェクト"></nav>
+    <div class="side-head"><span id="chat-list-title">チャット</span></div>
+    <nav id="chat-list" aria-label="履歴"></nav>
   </div>
   <button id="update-notice" hidden></button>
   <div class="side-foot">
     <button id="open-models">モデル</button>
-    <button id="open-gallery">作った画像</button>
     <button id="open-memory">覚えたこと</button>
     <button id="open-settings">設定</button>
   </div>
 </aside>
 <main>
   <header>
-    <select id="model-select" aria-label="使用するモデル"></select>
-    <label class="switch"><input type="checkbox" id="thinking"> じっくり考える</label>
-    <label class="switch"><input type="checkbox" id="web"> Web検索</label>
-    <span id="folder"></span>
+    <select id="model-select" class="chat-only" aria-label="使用するモデル"></select>
+    <label class="switch chat-only"><input type="checkbox" id="thinking"> じっくり考える</label>
+    <label class="switch chat-only"><input type="checkbox" id="web"> Web検索</label>
+    <span id="folder" class="chat-only"></span>
+    <label class="switch image-only">モデル<select id="image-model-select"></select></label>
+    <button id="get-image-model" class="image-only">画像のモデルを入れる</button>
     <span id="engine-status" role="status"></span>
   </header>
   <section id="messages"></section>
   <footer>
-    <div id="project-bar"></div>
-    <div id="attachments"></div>
+    <div id="project-bar" class="chat-only"></div>
+    <div id="attachments" class="chat-only"></div>
+    <div id="image-source" class="image-only" hidden>
+      <img id="source-image" alt="元にする画像">
+      <label><span>この画像を元に直す・変化の大きさ <output id="image-change-text"></output></span><input id="image-change" type="range" min="0" max="100" step="5"></label>
+      <button id="source-clear" title="前の画像を使わず、新しい画像を作ります">元にしない</button>
+    </div>
     <div id="composer">
-      <button id="attach" title="ファイルを添付（テキスト、PDF、Word、Excel）" aria-label="ファイルを添付">＋</button>
-      <button id="image-button" popovertarget="image-panel" title="画像の設定">画像の設定</button>
-      <textarea id="input" rows="1" placeholder="メッセージを入力（Enterで送信、Shift+Enterで改行）"></textarea>
+      <button id="attach" class="chat-only" title="ファイルを添付（テキスト、PDF、Word、Excel）" aria-label="ファイルを添付">＋</button>
+      <textarea id="input" rows="1"></textarea>
+      <select id="image-size" class="image-only" aria-label="画像の形"><option value="square">正方形</option><option value="wide">横長</option><option value="tall">縦長</option></select>
+      <select id="image-count" class="image-only" aria-label="作る枚数"><option value="1">1枚</option><option value="2">2枚</option><option value="3">3枚</option><option value="4">4枚</option></select>
       <button id="send" class="primary">送信</button>
     </div>
-    <p class="note">AIの回答は間違うことがあります。会話はこのPCに保存され、Web検索を使うと検索語が検索サービスに送られます。</p>
+    <p class="note image-only">指示と画像はこのPCに保存されます。画像はこのPCの中だけで作ります。</p>
+    <p class="note chat-only">AIの回答は間違うことがあります。会話はこのPCに保存され、Web検索を使うと検索語が検索サービスに送られます。</p>
   </footer>
 </main>
 <div id="item-menu" popover></div>
-<div id="image-panel" popover>
-  <label class="switch" title="オフのときは、質問か画像の依頼かをAIが見分けます"><input type="checkbox" id="image-mode"> 必ず画像にする</label>
-  <label>モデル<select id="image-model-select"></select></label>
-  <label>形<select id="image-size"><option value="square">正方形</option><option value="wide">横長</option><option value="tall">縦長</option></select></label>
-  <label>枚数<select id="image-count"><option value="1">1枚</option><option value="2">2枚</option><option value="3">3枚</option><option value="4">4枚</option></select></label>
-  <label title="「背景を夜にして」のように、前の画像の続きを頼んだときの描き変え方">直すとき<select id="image-strength"><option value="small">少しだけ変える</option><option value="medium" selected>ほどよく変える</option><option value="large">大きく変える</option><option value="none">構図から描き直す</option></select></label>
-  <button id="get-image-model">画像のモデルを入れる</button>
-</div>
 <dialog id="gallery-dialog" closedby="any">
   <div class="dialog-head"><h2>作った画像</h2><button data-close aria-label="閉じる">✕</button></div>
   <div id="gallery"></div>
@@ -61,7 +63,7 @@
 <dialog id="viewer-dialog" closedby="any">
   <div class="dialog-head"><p id="viewer-info"></p><button data-close aria-label="閉じる">✕</button></div>
   <img id="viewer-image" alt="拡大した画像">
-  <div class="row"><button id="viewer-save" class="primary">画像を保存</button><button id="viewer-redraw">作り直す</button><button id="viewer-reveal">保存先のフォルダを開く</button><button id="viewer-chat">元の会話を開く</button><button id="viewer-remove">画像を消す</button></div>
+  <div class="row"><button id="viewer-save" class="primary">画像を保存</button><button id="viewer-continue">この画像から続ける</button><button id="viewer-redraw">作り直す</button><button id="viewer-reveal">保存先のフォルダを開く</button><button id="viewer-chat">元の会話を開く</button><button id="viewer-remove">画像を消す</button></div>
 </dialog>
 <dialog id="models-dialog" closedby="any">
   <div class="dialog-head"><h2>モデル</h2><button data-close aria-label="閉じる">✕</button></div>
@@ -79,16 +81,24 @@
 </dialog>
 <dialog id="redraw-dialog" closedby="any">
   <form id="redraw-form">
-    <div class="dialog-head"><h2>画像を作り直す</h2><button type="button" data-close aria-label="閉じる">✕</button></div>
+    <div class="dialog-head"><h2 id="redraw-title">画像を作り直す</h2><button type="button" data-close aria-label="閉じる">✕</button></div>
     <label>指示（書き直せます）<textarea id="redraw-prompt" rows="5" maxlength="4000" required></textarea></label>
     <div class="row">
       <label>枚数<select id="redraw-count"><option value="1">1枚</option><option value="2">2枚</option><option value="3">3枚</option><option value="4">4枚</option></select></label>
       <label>形<select id="redraw-size"><option value="square">正方形</option><option value="wide">横長</option><option value="tall">縦長</option></select></label>
-      <label title="書き直した指示に合わせて、元の画像をどれだけ描き変えるか">元の画像から<select id="redraw-strength"><option value="small">少しだけ変える</option><option value="medium">ほどよく変える</option><option value="large">大きく変える</option><option value="none">構図から描き直す</option></select></label>
     </div>
-    <p id="redraw-model" class="note"></p>
+    <label id="redraw-change-box">変化の大きさ <output id="redraw-change-text"></output><input id="redraw-change" type="range" min="0" max="100" step="5"></label>
+    <div class="row">
+      <label>モデル<select id="redraw-model"></select></label>
+      <label title="絵の出方を決める番号。同じ条件と番号なら、ほぼ同じ絵になります">シード値<input id="redraw-seed" type="number" min="0" max="2147483647" step="1" placeholder="空欄なら毎回変える"></label>
+    </div>
+    <p id="redraw-note" class="note"></p>
     <div class="row end"><button class="primary">作る</button></div>
   </form>
+</dialog>
+<dialog id="compare-dialog" closedby="any">
+  <div class="dialog-head"><h2>元の画像との見比べ</h2><button data-close aria-label="閉じる">✕</button></div>
+  <div id="compare"></div>
 </dialog>
 <dialog id="settings-dialog" closedby="any">
   <div class="dialog-head"><h2>設定</h2><button data-close aria-label="閉じる">✕</button></div>

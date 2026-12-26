@@ -7,7 +7,8 @@ import { test } from "node:test";
 import { toPrompt } from "../src/main/history.js";
 import { ImageMaker, parseStep } from "../src/main/image.js";
 import { IMAGE_MODELS } from "../src/main/image-models.js";
-import { planActions, planQuestion, previousImage } from "../src/main/image-plan.js";
+import { changeOptions, isChange } from "../src/main/image-change.js";
+import { chatKind, joinPrompts, planQuestion, previousImage } from "../src/main/image-plan.js";
 import { asksForImage } from "../src/main/image-request.js";
 import { cleanTranslation, needsEnglish, rejectPrompt } from "../src/main/image-prompt.js";
 import { Store } from "../src/main/store.js";
@@ -15,7 +16,7 @@ import { Store } from "../src/main/store.js";
 const file = (name, text) => ({ name, url: `https://x/${name}`, size: text.length, sha256: createHash("sha256").update(text).digest("hex"), text });
 const shared = [{ ...file("t.gguf", "bb"), flag: "--llm" }, { ...file("v.safetensors", "c"), flag: "--vae" }];
 const models = [
-  { id: "a", steps: 8, options: ["--cfg-scale", "1.0"], files: [{ ...file("d.gguf", "aaaa"), flag: "--diffusion-model" }, ...shared] },
+  { id: "a", steps: 8, changeRange: [0.1, 0.9], options: ["--cfg-scale", "1.0"], files: [{ ...file("d.gguf", "aaaa"), flag: "--diffusion-model" }, ...shared] },
   { id: "b", steps: 20, options: [], filter: true, files: [{ ...file("e.gguf", "eeeee"), flag: "--diffusion-model" }, ...shared] },
 ];
 
@@ -125,10 +126,12 @@ test("シードを指定でき、モデルごとの品質の言葉を後に付�
   assert.equal(args[args.indexOf("--seed") + 1], "42");
   await assert.rejects(maker.make(request({ seed: "1" })), /シード/);
   assert.ok(!args.includes("--init-img"));
-  await maker.make(request({ base: { file: "/前.png", strength: "small" } }));
+  await maker.make(request({ base: { file: "/前.png", change: 50 } }));
   const again = (await fs.readFile(path.join(dir, "args.txt"), "utf8")).split("\n");
-  assert.deepEqual(again.slice(again.indexOf("--init-img"), again.indexOf("--init-img") + 4), ["--init-img", "/前.png", "--strength", "0.55"]);
-  await assert.rejects(maker.make(request({ base: { file: "/前.png", strength: "x" } })), /直し方/);
+  assert.deepEqual(again.slice(again.indexOf("--init-img"), again.indexOf("--init-img") + 4), ["--init-img", "/前.png", "--strength", String(changeOptions(50, models[0]).strength)]);
+  assert.equal(again[again.indexOf("--steps") + 1], String(changeOptions(50, models[0]).steps));
+  await assert.rejects(maker.make(request({ base: { file: "/前.png", change: 52 } })), /変化の大きさ/);
+  await assert.rejects(maker.make(request({ base: { file: "/前.png", change: 100 } })), /変化の大きさ/);
 });
 
 test("受け付けない指示を見分ける", async () => {
@@ -160,13 +163,28 @@ test("画像の依頼を、文章の依頼と見分ける", () => {
 const user = (content, extra) => ({ role: "user", content, ...extra });
 const made = (image) => ({ role: "assistant", content: "", image });
 
-test("画像の話題か、前の画像があるときだけ、見分けをAIに任せる", () => {
-  assert.equal(planActions([user("明日の天気は？")], false), null);
-  assert.deepEqual(planActions([user("猫の絵を描いて")], false), ["answer", "new"]);
-  assert.equal(planActions([user("絵の説明をして", { attachments: [{ name: "a.txt", text: "" }] })], false), null);
-  assert.deepEqual(planActions([user("猫"), made({ prompt: "猫" }), user("夜にして")], false), ["answer", "new", "adjust"]);
-  assert.deepEqual(planActions([user("猫")], true), ["new"]);
-  assert.deepEqual(planActions([user("猫"), made({ prompt: "猫" }), user("夜にして")], true), ["new", "adjust"]);
+test("変化の大きさは、どのモデルでも5%ごとに、描き変える割合が大きくなる", () => {
+  assert.ok(isChange(0) && isChange(55) && !isChange(52) && !isChange(105) && !isChange("50"));
+  for (const model of IMAGE_MODELS) {
+    let last = 0;
+    for (let change = 0; change < 100; change += 5) {
+      const { steps, strength, runs } = changeOptions(change, model);
+      // sd-cli は単精度で計算して切り捨てる。計算する回数が、狙いどおりになること
+      assert.equal(Math.floor(Math.fround(steps * Math.fround(strength))) + 1, runs);
+      assert.ok(runs / steps > last && runs < steps, `${model.id} ${change}%`);
+      assert.ok(runs <= model.steps * 2, `${model.id} ${change}%: ${runs}回`); // 新しく作るより、大きく遅くならない
+      last = runs / steps;
+    }
+  }
+});
+
+test("画面を分ける前の会話を、画像だけのものと、文章のあるものに分ける", () => {
+  const reply = { role: "assistant", content: "はい" };
+  assert.equal(chatKind({ messages: [user("猫"), made({}), user("夜に"), { role: "assistant", content: "", error: "失敗" }] }), "image");
+  assert.equal(chatKind({ messages: [user("猫"), made({}), user("ありがとう"), reply] }), "chat");
+  assert.equal(chatKind({ messages: [user("猫"), made({})], projectId: "p" }), "chat");
+  assert.equal(chatKind({ messages: [user("こんにちは")] }), "chat");
+  assert.equal(chatKind({ kind: "image", messages: [user("猫")] }), "image");
 });
 
 test("前の画像の指示を取り出す。以前の版の画像では、頼んだ文章で補う", () => {
@@ -174,6 +192,7 @@ test("前の画像の指示を取り出す。以前の版の画像では、頼�
   assert.deepEqual(previousImage([user("猫"), made({ file: "a.png", seed: 1 }), user("ありがとう"), { role: "assistant", content: "はい" }]), { file: "a.png", seed: 1, prompt: "猫", requests: ["猫"] });
   const messages = [user("猫"), made({ prompt: "白い猫", requests: ["猫", "白く"] }), user("夜にして")];
   assert.deepEqual(previousImage(messages).requests, ["猫", "白く"]);
-  assert.match(planQuestion(messages), /【前の画像の説明】\n白い猫\n\n【ユーザーの最後の発言】\n夜にして$/);
+  assert.match(planQuestion("白い猫", "夜にして"), /【前の画像の説明】\n白い猫\n\n【直したいところ】\n夜にして$/);
+  assert.equal(joinPrompts("白い猫", "夜にして"), "白い猫\n夜にして");
   assert.deepEqual(toPrompt(messages, "").history.at(-1).response, ["（画像を作成しました。指示: 白い猫）"]);
 });
