@@ -24,21 +24,25 @@ const choose = (folder) => app.evaluate(({ dialog }, p) => { dialog.showOpenDial
 const status = () => page.locator("#engine-status").innerText();
 
 await choose("/");
+await page.click("#plus");
 await page.getByText("フォルダを使う").click();
 await page.waitForFunction(() => document.getElementById("engine-status").textContent.includes("指定できません"));
 await choose(base); // アプリのデータを含む場所
+await page.click("#plus");
 await page.getByText("フォルダを使う").click();
 assert.match(await status(), /指定できません/);
 await choose(work);
+await page.click("#plus");
 await page.getByText("フォルダを使う").click();
-await page.getByText("フォルダ: 仕事").waitFor();
+await page.locator("#active-tools").getByText("フォルダ: 仕事").waitFor();
 
 await page.evaluate(() => window.api.saveSettings({ temperature: 0.1 }));
 const ask = async (allow) => {
   for (let i = 0; i < 6; i++) {
     await page.click("#new-chat");
+    await page.click("#plus");
     await page.getByText("フォルダを使う").click(); // フォルダはチャットごとに選ぶ
-    await page.getByText("フォルダ: 仕事").waitFor();
+    await page.locator("#active-tools").getByText("フォルダ: 仕事").waitFor();
     await page.fill("#input", "move_file で old.txt を new.txt に名前変更して");
     await page.press("#input", "Enter");
     await page.waitForFunction(() => document.getElementById("confirm-dialog").open || document.getElementById("send").textContent === "送信", null, { timeout: 45000 }).catch(() => page.click("#send"));
@@ -76,7 +80,7 @@ await page.click("#plus");
 await page.click("#folder button");
 await page.locator("#folder-list button", { hasText: "外す" }).click();
 await page.locator("#folder-dialog [data-close]").click();
-await page.getByText("フォルダを使う").waitFor();
+await page.getByText("フォルダを使う").waitFor({ state: "attached" });
 assert.deepEqual(errors, []);
 await app.close();
 await fs.rm(base, { recursive: true });
