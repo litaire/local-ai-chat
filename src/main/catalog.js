@@ -50,6 +50,13 @@ export const CATALOG = [
   },
 ];
 
+/** 画面に出す、短いモデル名。一覧にあるモデルならその名前、ほかはファイル名から配布者と量子化の種類を除く。 */
+export function shortModelName(file) {
+  const name = file?.replace(/\.gguf$/i, "").replace(/^hf_[^_]+_/, "") ?? "";
+  const known = CATALOG.find(({ uri }) => name.toLowerCase().startsWith(uri.split(/[/:]/)[2].replace(/-GGUF$/, "").toLowerCase()));
+  return known?.name ?? name.replace(/[-._](UD-)?(I?Q\d\w*|BF16|F16)$/i, "");
+}
+
 const GB = 1024 ** 3;
 
 /** PCの性能から、快適に動く見込みのモデルを1つ選ぶ。内蔵GPUの共有メモリ（sharedBytes）はVRAMに数えない。 */

@@ -30,11 +30,17 @@ const send = async (text) => {
   await page.fill("#input", text);
   await page.press("#input", "Enter");
 };
+/** 画像の設定を開いて操作し、閉じる。 */
+const setting = async (change) => {
+  await page.click("#image-button");
+  await change(page);
+  await page.evaluate(() => document.getElementById("image-panel").hidePopover());
+};
 const idle = () => page.waitForFunction(() => document.getElementById("send").textContent === "送信");
 
 // モデルがなければ、モデル画面を開く
 await page.locator("#models-dialog [data-close]").click();
-await page.check("#image-mode");
+await setting((p) => p.check("#image-mode"));
 await page.locator("#models-dialog[open]").waitFor();
 assert.equal(await page.locator("#panel-chat").isVisible(), false);
 await page.click("#tab-chat");
@@ -62,10 +68,10 @@ const install = async (id) => {
 for (const id of ["z-image", "krea-2", "sdxl"]) await install(id);
 await page.reload();
 await page.locator("#models-dialog [data-close]").click(); // 会話用のモデルはないまま
-await page.check("#image-mode");
+await setting((p) => p.check("#image-mode"));
 assert.equal(await page.locator("#models-dialog").isVisible(), false);
 
-await page.selectOption("#image-size", "wide");
+await setting((p) => p.selectOption("#image-size", "wide"));
 assert.equal(await page.inputValue("#image-model-select"), "z-image");
 assert.equal(await page.locator("#image-model-select option").count(), 3);
 await send("居酒屋の入口、イラスト風");
@@ -109,7 +115,7 @@ assert.equal((await images()).length, 2);
 
 // モデルを切り替える。選んだものは覚えておく
 const calls = () => fs.readFile(path.join(dataDir, "calls.txt"), "utf8").then((text) => text.trim().split("\n"));
-await page.selectOption("#image-model-select", "sdxl");
+await setting((p) => p.selectOption("#image-model-select", "sdxl"));
 await page.waitForFunction(async () => (await window.api.getState()).settings.imageModel === "sdxl");
 const before = (await calls()).length;
 await send("夕焼けの柴犬"); // 会話用のモデルがないので、英語に直せない
@@ -120,7 +126,7 @@ await send("a dog at sunset");
 await idle();
 await page.locator(".msg .actions", { hasText: "Stable Diffusion XL" }).last().waitFor();
 assert.match((await calls()).at(-1), /--model .*sd_xl_base.*a dog at sunset.*--steps 25/);
-await page.selectOption("#image-model-select", "krea-2");
+await setting((p) => p.selectOption("#image-model-select", "krea-2"));
 await page.waitForFunction(async () => (await window.api.getState()).settings.imageModel === "krea-2");
 await send("ヌード");
 await page.getByText("性的な画像の指示を受け付けません").last().waitFor();
@@ -151,7 +157,7 @@ if (process.argv[3]) {
   await fs.symlink(path.resolve(process.argv[3]), path.join(dataDir, "models", "model.gguf"));
   await page.evaluate(() => window.api.saveSettings({ modelFile: "model.gguf", imageModel: "sdxl" }));
   await page.reload();
-  await page.check("#image-mode");
+  await setting((p) => p.check("#image-mode"));
   await page.locator("#chat-list .open").first().click();
   await send("かわいい猫のロゴ、シンプル、白い背景");
   await page.getByText("英語にした指示").waitFor({ state: "attached", timeout: 90000 }).catch(async (e) => { console.log(await page.locator(".msg").last().innerText()); throw e; });
@@ -163,7 +169,7 @@ if (process.argv[3]) {
   await shot("image-english");
 
   // 「必ず画像にする」がオフでも、依頼なら画像になり、続けて頼むと、前の画像を元に描き直す
-  await page.uncheck("#image-mode");
+  await setting((p) => p.uncheck("#image-mode"));
   await page.evaluate(() => window.api.saveSettings({ imageModel: "z-image" }));
   await page.reload();
   await page.click("#new-chat");
@@ -173,7 +179,7 @@ if (process.argv[3]) {
   await idle();
   const seedOf = (text) => text.match(/--seed (\d+)/)[1];
   const first = seedOf((await calls()).at(-1));
-  await page.check("#image-mode"); // 小さいモデルは依頼と質問を取り違えることがあるため、画像に絞る
+  await setting((p) => p.check("#image-mode")); // 小さいモデルは依頼と質問を取り違えることがあるため、画像に絞る
   await send("前の画像を直して、屋根を青に変えて");
   await page.waitForFunction(() => document.querySelectorAll(".msg img.image").length === 2, null, { timeout: 90000 }).catch(async (e) => { console.log(await page.locator("#messages").innerText()); throw e; });
   await idle();
@@ -198,17 +204,17 @@ if (process.argv[3]) {
   assert.match((await calls()).at(-1), /--init-img/);
   // 「構図から描き直す」では元の画像を使わず、同じシードにする
   const third = seedOf((await calls()).at(-1));
-  await page.selectOption("#image-strength", "none");
+  await setting((p) => p.selectOption("#image-strength", "none"));
   await page.getByText("指示を直して作り直す").click();
   await page.getByRole("button", { name: "作り直す", exact: true }).click();
   await page.waitForFunction(() => document.querySelectorAll(".msg img.image").length === 5);
   await idle();
   assert.doesNotMatch((await calls()).at(-1), /--init-img/);
   assert.equal(seedOf((await calls()).at(-1)), third);
-  await page.selectOption("#image-strength", "medium");
+  await setting((p) => p.selectOption("#image-strength", "medium"));
   console.log("シード:", first, second);
   // 質問には文章で答える
-  await page.uncheck("#image-mode");
+  await setting((p) => p.uncheck("#image-mode"));
   await page.click("#new-chat");
   await send("1+1は？");
   await page.locator(".msg.assistant .actions", { hasText: "トークン/秒" }).waitFor({ timeout: 90000 });

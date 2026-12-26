@@ -3,11 +3,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { CATALOG, recommendModel } from "../src/main/catalog.js";
+import { CATALOG, recommendModel, shortModelName } from "../src/main/catalog.js";
 import { decodeText } from "../src/main/decode.js";
 import { chooseGpu, isMixed } from "../src/main/gpu.js";
 import { toPrompt } from "../src/main/history.js";
 import { Store } from "../src/main/store.js";
+import { moveChatOrder, sortChats } from "../src/renderer/order.js";
 
 const GB = 1024 ** 3;
 
@@ -86,4 +87,40 @@ test("チャットと設定を保存し、不正なパスを拒否する", async
   assert.throws(() => store.modelPath("..\\x.gguf"));
   await store.deleteChat("a-1");
   assert.equal((await store.listChats()).length, 0);
+});
+
+test("モデルのファイル名を、短い名前にする", () => {
+  assert.equal(shortModelName("hf_unsloth_gemma-4-12B-it-qat-UD-Q4_K_XL.gguf"), "Gemma 4 12B");
+  assert.equal(shortModelName("hf_unsloth_gemma-4-E4B-it-qat.UD-Q4_K_XL.gguf"), "Gemma 4 E4B");
+  assert.equal(shortModelName("hf_bartowski_Qwen_Qwen3.5-9B-Q4_K_M.gguf"), "Qwen3.5 9B");
+  assert.equal(shortModelName("my-model-7B-Q5_K_M.gguf"), "my-model-7B");
+  assert.equal(shortModelName("Z-Image Turbo"), "Z-Image Turbo"); // 以前のメッセージに残る名前も渡される
+  assert.equal(shortModelName(null), "");
+  for (const { uri, name } of CATALOG) {
+    const [, user, repo, quant] = uri.split(/[/:]/);
+    assert.equal(shortModelName(`hf_${user}_${repo.replace(/-GGUF$/, "")}.${quant}.gguf`), name);
+  }
+});
+
+test("並べ替えた順を保ち、新しいチャットは上に出す", () => {
+  const chats = ["n", "a", "b", "c", "p"].map((id) => ({ id }));
+  const ids = (order) => sortChats(chats, order).map((c) => c.id).join("");
+  assert.equal(ids([]), "nabcp");
+  const order = moveChatOrder({ chats, order: ["p", "gone"], group: ["a", "b", "c"], id: "c", target: "a", after: false });
+  assert.deepEqual(order, ["p", "c", "a", "b"]);
+  assert.equal(ids(order), "npcab");
+  assert.deepEqual(moveChatOrder({ chats, order, group: ["c", "a", "b"], id: "c", target: "b", after: true }), ["p", "a", "b", "c"]);
+  assert.equal(moveChatOrder({ chats, order, group: ["c", "a", "b"], id: "c", target: "c", after: true }), order);
+});
+
+test("作った画像を、新しい順に並べる", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "store-"));
+  t.after(() => fs.rm(root, { recursive: true }));
+  const store = new Store(root);
+  await store.init();
+  const image = (n) => ({ file: `00000000-0000-0000-0000-00000000000${n}.png`, width: 10, height: 20, prompt: `絵${n}` });
+  await store.saveChat({ id: "a", title: "甲", updatedAt: 1, messages: [{ role: "user", content: "絵" }, { role: "assistant", content: "", image: image(1), createdAt: 5 }] });
+  await store.saveChat({ id: "b", title: "乙", updatedAt: 2, messages: [{ role: "assistant", content: "", image: image(2), createdAt: 9 }, { role: "assistant", content: "", image: { file: "../x.png" } }] });
+  const images = await store.listImages();
+  assert.deepEqual(images.map((i) => [i.prompt, i.chatId, i.index]), [["絵2", "b", 0], ["絵1", "a", 1]]);
 });

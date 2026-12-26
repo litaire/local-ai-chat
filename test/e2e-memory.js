@@ -40,7 +40,7 @@ for (const text of ["飼っている猫の名前はモモ", "消す予定の内�
   await page.waitForFunction(() => document.getElementById("memory-input").value === "");
 }
 await rows(2);
-await page.getByText("直す").first().click();
+await page.locator("#memory-list").getByText("直す").first().click();
 await page.fill("#memory-list input", "飼っている猫の名前はコムギ");
 await shot("memory-edit");
 await page.press("#memory-list input", "Enter");

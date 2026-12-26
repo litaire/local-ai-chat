@@ -7,7 +7,7 @@ const methods = [
   "listProjects", "createProject", "updateProject", "deleteProject", "addProjectFiles", "removeProjectFile",
   "listMemories", "addMemory", "updateMemory", "deleteMemory", "clearMemories",
   "checkUpdate", "downloadUpdate", "cancelUpdate", "applyUpdate",
-  "planImage", "makeImage", "getImage", "saveImage", "showImage", "listImageModels", "downloadImageModel", "cancelImageDownload", "deleteImageModel",
+  "planImage", "makeImage", "getImage", "listImages", "getThumbnail", "saveImage", "showImage", "listImageModels", "downloadImageModel", "cancelImageDownload", "deleteImageModel",
 ];
 
 const api = Object.fromEntries(methods.map((name) => [name, async (arg) => {

@@ -24,6 +24,8 @@ export const DEFAULT_SETTINGS = {
   webExplained: false,
   searchKey: null, // 暗号化したAPIキー
   theme: "system",
+  chatOrder: [], // 並べ替えたチャットのID。上から順
+  openProjects: [], // 左の一覧で開いておくプロジェクトのID
 };
 
 async function writeAtomic(file, data) {
@@ -95,20 +97,33 @@ export class Store {
     });
   }
 
-  async listChats() {
+  /** すべてのチャットを読み、convert の結果を並べる。 */
+  async #mapChats(convert) {
     const names = (await fs.readdir(this.chatsDir)).filter((n) => n.endsWith(".json"));
-    const chats = await Promise.all(names.map(async (name) => {
+    const results = await Promise.all(names.map(async (name) => {
       try {
-        const chat = JSON.parse(await fs.readFile(path.join(this.chatsDir, name), "utf8"));
-        return {
-          id: chat.id, title: chat.title, updatedAt: chat.updatedAt, projectId: chat.projectId ?? null,
-          text: chat.messages.map((m) => m.content).join("\n").toLowerCase(),
-        };
+        return convert(JSON.parse(await fs.readFile(path.join(this.chatsDir, name), "utf8")));
       } catch {
         return null; // 壊れたファイルは一覧に出さない（削除もしない）
       }
     }));
-    return chats.filter(Boolean).sort((a, b) => b.updatedAt - a.updatedAt);
+    return results.filter(Boolean);
+  }
+
+  async listChats() {
+    const chats = await this.#mapChats((chat) => ({
+      id: chat.id, title: chat.title, updatedAt: chat.updatedAt, projectId: chat.projectId ?? null,
+      text: chat.messages.map((m) => m.content).join("\n").toLowerCase(),
+    }));
+    return chats.sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  /** 作った画像を、新しい順に並べる。index は、チャットの中で何番目のメッセージか。 */
+  async listImages() {
+    const images = await this.#mapChats((chat) => chat.messages.flatMap(({ image, createdAt }, index) => (IMAGE_PATTERN.test(image?.file)
+      ? [{ file: image.file, width: image.width, height: image.height, prompt: image.prompt ?? "", createdAt: createdAt ?? 0, chatId: chat.id, title: chat.title, index }]
+      : [])));
+    return images.flat().sort((a, b) => b.createdAt - a.createdAt);
   }
 
   async getChat(id) {

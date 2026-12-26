@@ -19,6 +19,7 @@
   <button id="update-notice" hidden></button>
   <div class="side-foot">
     <button id="open-models">モデル</button>
+    <button id="open-gallery">作った画像</button>
     <button id="open-memory">覚えたこと</button>
     <button id="open-settings">設定</button>
   </div>
@@ -34,15 +35,10 @@
   <section id="messages"></section>
   <footer>
     <div id="project-bar"></div>
-    <div id="image-bar">
-      <label class="switch" title="オフのときは、質問か画像の依頼かをAIが見分けます"><input type="checkbox" id="image-mode"> 必ず画像にする</label>
-      <select id="image-model-select" aria-label="画像を作るモデル"></select>
-      <select id="image-size" aria-label="画像の形"><option value="square">正方形</option><option value="wide">横長</option><option value="tall">縦長</option></select>
-      <label class="switch" title="「背景を夜にして」のように、前の画像の続きを頼んだときの描き変え方">直すとき <select id="image-strength"><option value="small">少しだけ変える</option><option value="medium" selected>ほどよく変える</option><option value="large">大きく変える</option><option value="none">構図から描き直す</option></select></label>
-    </div>
     <div id="attachments"></div>
     <div id="composer">
       <button id="attach" title="ファイルを添付（テキスト、PDF、Word、Excel）" aria-label="ファイルを添付">＋</button>
+      <button id="image-button" popovertarget="image-panel" title="画像の設定">画像の設定</button>
       <textarea id="input" rows="1" placeholder="メッセージを入力（Enterで送信、Shift+Enterで改行）"></textarea>
       <button id="send" class="primary">送信</button>
     </div>
@@ -50,6 +46,22 @@
   </footer>
 </main>
 <div id="item-menu" popover></div>
+<div id="image-panel" popover>
+  <label class="switch" title="オフのときは、質問か画像の依頼かをAIが見分けます"><input type="checkbox" id="image-mode"> 必ず画像にする</label>
+  <label>モデル<select id="image-model-select"></select></label>
+  <label>形<select id="image-size"><option value="square">正方形</option><option value="wide">横長</option><option value="tall">縦長</option></select></label>
+  <label title="「背景を夜にして」のように、前の画像の続きを頼んだときの描き変え方">直すとき<select id="image-strength"><option value="small">少しだけ変える</option><option value="medium" selected>ほどよく変える</option><option value="large">大きく変える</option><option value="none">構図から描き直す</option></select></label>
+  <button id="get-image-model">画像のモデルを入れる</button>
+</div>
+<dialog id="gallery-dialog" closedby="any">
+  <div class="dialog-head"><h2>作った画像</h2><button data-close aria-label="閉じる">✕</button></div>
+  <div id="gallery"></div>
+</dialog>
+<dialog id="viewer-dialog" closedby="any">
+  <div class="dialog-head"><p id="viewer-info"></p><button data-close aria-label="閉じる">✕</button></div>
+  <img id="viewer-image" alt="拡大した画像">
+  <div class="row"><button id="viewer-save" class="primary">画像を保存</button><button id="viewer-reveal">保存先のフォルダを開く</button><button id="viewer-chat">元の会話を開く</button></div>
+</dialog>
 <dialog id="models-dialog" closedby="any">
   <div class="dialog-head"><h2>モデル</h2><button data-close aria-label="閉じる">✕</button></div>
   <p id="hardware">PCの性能を確認しています…</p>

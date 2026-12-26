@@ -10,8 +10,9 @@ PCの中だけで動くChatGPT風アプリ（Electron + node-llama-cpp / llama.c
 4. `xvfb-run -a npm run test:e2e -- モデル.gguf` … 画面テスト（モデル省略時は画面表示のみ）
 5. `xvfb-run -a node test/e2e-files.js モデル.gguf` … ファイル操作の画面テスト
 6. `xvfb-run -a node test/e2e-project.js モデル.gguf` … 日時とプロジェクトの画面テスト
-7. `xvfb-run -a node test/download.js` … ダウンロードのテスト（約2.6GB通信）
-8. `npm run dist` … Windowsインストーラーを `dist-win/dist/` に作成（Linux上。Wineの64/32bit版とxvfbが必要）
+7. `xvfb-run -a node test/e2e-browse.js 見本.png` … 左の一覧、画像の拡大と一覧、小さいウィンドウの画面テスト（モデル不要）
+8. `xvfb-run -a node test/download.js` … ダウンロードのテスト（約2.6GB通信）
+9. `npm run dist` … Windowsインストーラーを `dist-win/dist/` に作成（Linux上。Wineの64/32bit版とxvfbが必要）
 
 ## 配布とアプリの更新
 
@@ -67,6 +68,11 @@ PCの中だけで動くChatGPT風アプリ（Electron + node-llama-cpp / llama.c
 - `xvfb-run -a node test/e2e-web.js モデル.gguf` … 画面テスト（検索結果は模擬）
 - 模擬データのURLに `.example` を使うと、Gemma 4がダミーと見抜いて検索をやり直すので使わない
 
+## 左の一覧
+
+- チャットはドラッグで並べ替える（`src/renderer/order.js`）。動かすと、同じまとまり（プロジェクトの中、または外）の今の順をすべて `settings.json` の `chatOrder` に残す。以後、そのチャットは会話を続けても動かず、新しいチャットは上に出る。まとまりをまたぐ移動は「…」のメニューから
+- プロジェクトの開閉は `openProjects` に残す。プロジェクトや中のチャットを開くと、一覧でも開く
+
 ## 画像の作成
 
 - 処理は `src/main/image.js`。[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) の公式ビルド（Windows x64、Vulkan版）の `sd-cli.exe` を1枚ごとに起動する。版とSHA-256は `scripts/build-win.sh` で固定し、`resources/sd/` に同梱する
@@ -77,6 +83,7 @@ PCの中だけで動くChatGPT風アプリ（Electron + node-llama-cpp / llama.c
 - VRAMを取り合わないよう、作る前に会話用の推論プロセスを止める。会話用のモデルは、次に入力を始めたときに読み込み直す
 - 画像は `images/` に保存する。会話から外れた画像や、消した会話の画像は一緒に消す
 - 画像のモデルがないときに画像を頼まれたら、会話用のモデルはダウンロードの方法を案内する（`src/main/image-request.js`）
+- 「作った画像」は、保存してあるチャットから画像を集めて並べる。縮小した画像を、見える位置に来たものから読み込む
 - 会話用のAIは画像を見られない。履歴には「画像を作成しました」とだけ残す
 - 実際のGPUでは試していない。CPUだけで試した
 - `xvfb-run -a node test/e2e-image.js 見本.png [会話用のモデル.gguf]` … 画面テスト（sd-cliとモデルは模擬）。開発中に実物を使うときは、`LOCALCHAT_SD_DIR` に `sd-cli` のフォルダを指定する

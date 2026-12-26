@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, net, safeStorage, shell, utilityProcess, Menu } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, safeStorage, shell, utilityProcess, Menu } from "electron";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -422,6 +422,12 @@ const api = {
   planImage: (request) => exclusively(() => planImage(request)),
   makeImage: (request) => exclusively(() => makeImage(request)),
   getImage: async (file) => `data:image/png;base64,${await fs.readFile(store.imagePath(file), "base64")}`,
+  listImages: () => store.listImages(),
+  getThumbnail: async (file) => {
+    const picture = nativeImage.createFromPath(store.imagePath(file));
+    if (picture.isEmpty()) throw new Error("画像のファイルが見つかりません");
+    return `data:image/jpeg;base64,${picture.resize({ width: 360, quality: "good" }).toJPEG(85).toString("base64")}`;
+  },
   saveImage: async (file) => {
     const source = store.imagePath(file);
     const time = new Date().toLocaleString("sv-SE").replaceAll(":", ""); // 続けて保存しても、名前が重ならないようにする

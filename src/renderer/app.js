@@ -1,6 +1,8 @@
 import { previousImage } from "../main/image-plan.js";
+import { shortModelName } from "../main/catalog.js";
 import { asksForImage, canMakeImage } from "../main/image-request.js";
 import { renderMarkdown, copyText } from "./markdown.js";
+import { moveChatOrder, sortChats } from "./order.js";
 
 const $ = (id) => document.getElementById(id);
 const api = window.api;
@@ -15,6 +17,7 @@ let projectId = null;        // 表示中のチャット、またはプロジェ
 let draftId = null;          // まだ送信していない新しいチャットのID。先にフォルダを設定できるよう決めておく
 let attachments = [];
 let running = null;          // { id, chat, message, node } 生成中の回答
+let draggedChat = null;      // 並べ替えのためにドラッグしているチャットのID
 const downloading = new Map(); // モデルID -> { totalSize, downloadedSize }
 
 function el(tag, props = {}, ...children) {
@@ -54,8 +57,8 @@ function formatTime(time) {
   return time ? new Date(time).toLocaleString("ja-JP", { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
 }
 
-/** 一覧の1行。「…」か右クリックで、actions（[名前, 処理] の配列）のメニューを開く。 */
-function listItem({ name, active, open, actions }) {
+/** 一覧の1行。「…」か右クリックで、actions（[名前, 処理] の配列）のメニューを開く。before は名前の前に置くボタン。 */
+function listItem({ name, active, open, actions, before }) {
   const more = el("button", { className: "more", textContent: "…", title: "メニュー", ariaLabel: `${name}のメニュー`, onclick: () => {
     const { left, bottom } = more.getBoundingClientRect();
     openMenu(actions, left, bottom);
@@ -63,7 +66,7 @@ function listItem({ name, active, open, actions }) {
   return el("div", { className: `chat-item${active ? " active" : ""}`, oncontextmenu: (event) => {
     event.preventDefault();
     openMenu(actions, event.clientX, event.clientY);
-  } }, el("button", { className: "open", textContent: name, title: name, onclick: open }), more);
+  } }, before, el("button", { className: "open", textContent: name, title: name, onclick: open }), more);
 }
 
 function openMenu(actions, x, y) {
@@ -79,10 +82,69 @@ function openMenu(actions, x, y) {
   menu.style.top = `${Math.max(0, Math.min(y, innerHeight - menu.offsetHeight - 8))}px`;
 }
 
-const chatItem = (c) => listItem({
-  name: c.title, active: c.id === chat?.id, open: () => openChat(c.id),
-  actions: [...(projects.length ? [["プロジェクトへ移動", () => moveChat(c)]] : []), ["名前を変更", () => renameChat(c)], ["削除", () => removeChat(c)]],
-});
+function chatItem(c) {
+  const item = listItem({
+    name: c.title, active: c.id === chat?.id, open: () => openChat(c.id),
+    actions: [...(projects.length ? [["プロジェクトへ移動", () => moveChat(c)]] : []), ["名前を変更", () => renameChat(c)], ["削除", () => removeChat(c)]],
+  });
+  item.dataset.chat = c.id;
+  item.draggable = !$("search").value.trim(); // 検索中は一部しか見えないので、並べ替えない
+  return item;
+}
+
+/* ---------- チャットの並べ替え ---------- */
+const CHAT_DRAG = "application/x-local-chat";
+const groupOf = (id) => findProject(chats.find((c) => c.id === id)?.projectId)?.id ?? null;
+
+function clearDropMark() {
+  document.querySelectorAll(".drop-before, .drop-after").forEach((n) => n.classList.remove("drop-before", "drop-after"));
+}
+
+/** ドラッグ中の位置にある、同じまとまりのチャットと、その前後どちらに入るか。置けない場所では null。 */
+function dropPlace(event) {
+  const item = event.target.closest?.("[data-chat]");
+  if (!item || !event.dataTransfer.types.includes(CHAT_DRAG) || groupOf(item.dataset.chat) !== groupOf(draggedChat)) return null;
+  const { top, height } = item.getBoundingClientRect();
+  return { item, after: event.clientY > top + height / 2 };
+}
+
+function bindChatDrag() {
+  const list = $("history");
+  list.ondragstart = (event) => {
+    draggedChat = event.target.closest?.("[data-chat]")?.dataset.chat ?? null;
+    if (!draggedChat) return;
+    event.dataTransfer.setData(CHAT_DRAG, draggedChat);
+    event.dataTransfer.effectAllowed = "move";
+  };
+  list.ondragover = (event) => {
+    clearDropMark();
+    const place = dropPlace(event);
+    if (!place) return;
+    event.preventDefault();
+    if (place.item.dataset.chat !== draggedChat) place.item.classList.add(place.after ? "drop-after" : "drop-before");
+  };
+  list.ondragleave = clearDropMark;
+  list.ondrop = async (event) => {
+    clearDropMark();
+    const place = dropPlace(event);
+    if (!place) return;
+    const group = chats.map((c) => c.id).filter((id) => groupOf(id) === groupOf(draggedChat));
+    const chatOrder = moveChatOrder({ chats, order: settings.chatOrder, group, id: draggedChat, target: place.item.dataset.chat, after: place.after });
+    settings.chatOrder = chatOrder;
+    chats = sortChats(chats, chatOrder);
+    renderChats();
+    settings = await api.saveSettings({ chatOrder });
+  };
+}
+
+/** 左の一覧で、プロジェクトの中のチャットを出すかどうか。次に起動したときも残す。 */
+async function setProjectOpen(id, open) {
+  if (settings.openProjects.includes(id) === open) return;
+  const openProjects = projects.map((p) => p.id).filter((other) => (other === id ? open : settings.openProjects.includes(other)));
+  settings.openProjects = openProjects;
+  renderChats();
+  settings = await api.saveSettings({ openProjects });
+}
 
 function renderChats() {
   const query = $("search").value.trim().toLowerCase();
@@ -90,13 +152,14 @@ function renderChats() {
   $("project-list").replaceChildren(...projects.flatMap((p) => {
     const inside = visible.filter((c) => c.projectId === p.id);
     if (query && !inside.length && !p.name.toLowerCase().includes(query)) return [];
-    const open = p.id === projectId || (query && inside.length);
+    const open = settings.openProjects.includes(p.id) || (query && inside.length > 0);
     return [
       listItem({
         name: p.name, active: p.id === projectId && !chat, open: () => newChat(p.id),
+        before: el("button", { className: "arrow", textContent: open ? "▼" : "▶", ariaExpanded: String(open), ariaLabel: `${p.name}のチャットを${open ? "閉じる" : "開く"}`, onclick: () => setProjectOpen(p.id, !open) }),
         actions: [["新しいチャット・設定", () => newChat(p.id)], ["名前を変更", () => renameProject(p)], ["削除", () => removeProject(p)]],
       }),
-      open && inside.length ? el("div", { className: "project-chats" }, ...inside.map(chatItem)) : "",
+      open ? el("div", { className: "project-chats" }, ...(inside.length ? inside.map(chatItem) : [el("p", { className: "note", textContent: "チャットはまだありません" })])) : "",
     ];
   }));
   // 削除されたプロジェクトの会話は、通常の会話として出す
@@ -104,7 +167,7 @@ function renderChats() {
 }
 
 async function refreshChats() {
-  chats = await api.listChats();
+  chats = sortChats(await api.listChats(), settings.chatOrder);
   renderChats();
 }
 
@@ -113,6 +176,7 @@ const loadChat = (id) => (running?.chat.id === id ? running.chat : api.getChat(i
 async function openChat(id) {
   chat = await loadChat(id);
   projectId = findProject(chat.projectId)?.id ?? null;
+  if (projectId) setProjectOpen(projectId, true);
   $("image-size").value = chat.messages.findLast((m) => m.image)?.imageSize ?? "square"; // 続けて直せるよう、最後の画像の形に合わせる
   renderProjectBar();
   renderChats();
@@ -125,6 +189,7 @@ function newChat(inProject = null) {
   chat = null;
   draftId = crypto.randomUUID();
   projectId = inProject;
+  if (projectId) setProjectOpen(projectId, true);
   renderProjectBar();
   renderChats();
   renderMessages();
@@ -147,6 +212,7 @@ async function moveChat({ id, title, projectId: from }) {
   if (to) target.projectId = to;
   else delete target.projectId;
   await api.saveChat(target);
+  if (settings.chatOrder.includes(id)) settings = await api.saveSettings({ chatOrder: settings.chatOrder.filter((other) => other !== id) }); // 移動先では上に出す
   if (chat === target) projectId = to || null;
   renderProjectBar();
   await refreshChats();
@@ -298,7 +364,7 @@ function updateAssistant(node, message, index) {
   node.querySelectorAll(".error, .actions").forEach((n) => n.remove());
   if (message.error) node.append(el("p", { className: "error", textContent: message.error }));
   const copy = el("button", { textContent: "コピー", onclick: () => copyText(message.content, copy) });
-  const info = [message.model, message.tokensPerSecond && `${message.tokensPerSecond.toFixed(1)} トークン/秒`, partlyOnCpu(message.stats) && `GPU ${message.stats.gpuLayers}/${message.stats.totalLayers}層（一部がCPUで動作）`, message.stopped && "停止しました"].filter(Boolean).join("・");
+  const info = [shortModelName(message.model), message.tokensPerSecond && `${message.tokensPerSecond.toFixed(1)} トークン/秒`, partlyOnCpu(message.stats) && `GPU ${message.stats.gpuLayers}/${message.stats.totalLayers}層（一部がCPUで動作）`, message.stopped && "停止しました"].filter(Boolean).join("・");
   node.append(el("div", { className: "actions" }, timeLabel(message),
     message.content ? copy : null,
     index === chat.messages.length - 1 ? el("button", { textContent: "再生成", onclick: () => regenerate(index) }) : null,
@@ -317,9 +383,12 @@ function updateImage(node, body, message, live, index) {
   if (image) {
     const save = () => saveImage(image.file);
     const reveal = () => api.showImage(image.file).catch((error) => setStatus(error.message));
-    const picture = el("img", { className: "image", alt: "作成した画像", oncontextmenu: (event) => {
+    const enlarge = () => openViewer({ ...image, createdAt: message.createdAt });
+    const picture = el("img", { className: "image", alt: "作成した画像", title: "クリックで拡大", role: "button", tabIndex: 0, onclick: enlarge, onkeydown: (event) => {
+      if (event.key === "Enter") enlarge();
+    }, oncontextmenu: (event) => {
       event.preventDefault();
-      openMenu([["画像を保存", save], ["保存先のフォルダを開く", reveal]], event.clientX, event.clientY);
+      openMenu([["拡大", enlarge], ["画像を保存", save], ["保存先のフォルダを開く", reveal]], event.clientX, event.clientY);
     } });
     // 読み込む前から場所を確保し、縦長でも画面に収まる大きさにする
     picture.style.aspectRatio = `${image.width} / ${image.height}`;
@@ -335,7 +404,7 @@ function updateImage(node, body, message, live, index) {
   }
   node.querySelectorAll(".error, .actions").forEach((n) => n.remove());
   if (message.error) node.append(el("p", { className: "error", textContent: message.error }));
-  const info = [message.model, image && `${image.width}×${image.height}`, image && `${Math.round(image.ms / 1000)}秒`, message.stopped && "停止しました"].filter(Boolean).join("・");
+  const info = [shortModelName(message.model), image && `${image.width}×${image.height}`, image && `${Math.round(image.ms / 1000)}秒`, message.stopped && "停止しました"].filter(Boolean).join("・");
   node.append(el("div", { className: "actions" }, timeLabel(message),
     ...(index === chat.messages.length - 1 ? [
       el("button", { textContent: image ? "もう1枚作る" : "再生成", onclick: () => regenerate(index) }),
@@ -364,12 +433,57 @@ function editImagePrompt(node, index) {
   node.scrollIntoView({ block: "end" });
 }
 
-async function saveImage(file) {
+async function saveImage(file, report = setStatus) {
   try {
-    if (await api.saveImage(file)) setStatus("画像を保存しました");
+    if (await api.saveImage(file)) report("画像を保存しました");
   } catch (error) {
-    setStatus(`保存できませんでした: ${error.message}`);
+    report(`保存できませんでした: ${error.message}`);
   }
+}
+
+/* ---------- 画像の拡大と一覧 ---------- */
+/** 画像を大きく見せる。chatId（元の会話）があれば、そこへ移れるようにする。 */
+async function openViewer({ file, width, height, createdAt, title, chatId, index }) {
+  const picture = $("viewer-image");
+  picture.removeAttribute("src");
+  picture.style.aspectRatio = `${width} / ${height}`;
+  picture.style.width = `min(calc(96vw - 40px), calc((96vh - 140px) * ${width / height}))`;
+  const report = (text) => { $("viewer-info").textContent = text; };
+  report([title, formatTime(createdAt), `${width}×${height}`].filter(Boolean).join("・"));
+  $("viewer-save").onclick = () => saveImage(file, report);
+  $("viewer-reveal").onclick = () => api.showImage(file).catch((error) => report(error.message));
+  $("viewer-chat").hidden = !chatId;
+  $("viewer-chat").onclick = async () => {
+    $("viewer-dialog").close();
+    $("gallery-dialog").close();
+    await openChat(chatId);
+    $("messages").children[index]?.scrollIntoView();
+  };
+  $("viewer-dialog").showModal();
+  picture.dataset.file = file;
+  try {
+    const src = await api.getImage(file);
+    if (picture.dataset.file === file) picture.src = src; // 読み込む間に別の画像を開いていたら、そのままにする
+  } catch {
+    report("画像のファイルが見つかりません");
+  }
+}
+
+async function openGallery() {
+  const images = await api.listImages();
+  // 枚数が多くても重くならないよう、見える位置に来たものから読み込む
+  const observer = new IntersectionObserver((entries) => entries.filter((e) => e.isIntersecting).forEach(({ target }) => {
+    observer.unobserve(target);
+    api.getThumbnail(target.dataset.file).then((src) => { target.src = src; }, () => { target.alt = "ファイルが見つかりません"; });
+  }), { root: $("gallery-dialog"), rootMargin: "300px" });
+  $("gallery").replaceChildren(...images.map((image) => {
+    const picture = el("img", { alt: "" });
+    picture.dataset.file = image.file;
+    observer.observe(picture);
+    return el("button", { title: image.prompt || image.title, onclick: () => openViewer(image) }, picture, el("span", { textContent: image.title }));
+  }));
+  if (!images.length) $("gallery").append(el("p", { className: "note", textContent: "まだありません。チャットで「○○の絵を描いて」と頼むと、ここに並びます" }));
+  if (!$("gallery-dialog").open) $("gallery-dialog").showModal();
 }
 
 function renderMessages() {
@@ -739,13 +853,17 @@ function addAttachments(files) {
 }
 
 /* ---------- モデル ---------- */
-const modelLabel = (file) => file?.replace(/\.gguf$/i, "").replace(/^hf_[^_]+_/, "") ?? "";
+/** 画面に出すモデル名。同じモデルの別の量子化が並ぶときは、区別できるようファイル名を使う。 */
+function modelLabel(file) {
+  const name = shortModelName(file);
+  return models.filter((m) => shortModelName(m.file) === name).length > 1 ? file.replace(/\.gguf$/i, "") : name;
+}
 const formatGB = (bytes) => `${(bytes / GB).toFixed(1)}GB`;
 
 function renderModelSelect() {
   const select = $("model-select");
   select.replaceChildren(...(models.length
-    ? models.map((m) => el("option", { value: m.file, textContent: modelLabel(m.file) }))
+    ? models.map((m) => el("option", { value: m.file, textContent: modelLabel(m.file), title: m.file }))
     : [el("option", { value: "", textContent: "モデルがありません" })]));
   select.value = settings.modelFile ?? "";
   select.disabled = !models.length;
@@ -851,12 +969,15 @@ async function selectImageModel(id) {
 
 function toggleImageControls() {
   const none = !currentImageModel();
-  $("image-size").hidden = $("image-model-select").hidden = $("image-strength").parentElement.hidden = none;
-  if (!$("image-mode").checked) $("input").placeholder = none ? TEXT_PLACEHOLDER : "メッセージを入力。「○○の絵を描いて」「背景を夜にして」のように、画像も頼めます";
+  for (const id of ["image-size", "image-model-select", "image-strength"]) $(id).parentElement.hidden = none;
+  $("get-image-model").hidden = !none;
+  if (!$("image-mode").checked) $("input").placeholder = none ? TEXT_PLACEHOLDER : "メッセージを入力。「○○の絵を描いて」のように画像も頼めます";
 }
 
 function toggleImageMode() {
   const on = $("image-mode").checked;
+  $("image-button").textContent = on ? "必ず画像" : "画像の設定";
+  $("image-button").classList.toggle("on", on);
   $("attach").disabled = on;
   $("input").placeholder = "作りたい画像か、前の画像の直したいところを入力";
   toggleImageControls();
@@ -886,7 +1007,7 @@ async function startDownload(item) {
 
 function renderInstalled() {
   $("installed").replaceChildren(...(models.length ? models.map((m) => el("div", { className: "model" },
-    el("div", { className: "info" }, modelLabel(m.file), el("small", { textContent: formatGB(m.size) })),
+    el("div", { className: "info" }, modelLabel(m.file), el("small", { textContent: `${formatGB(m.size)}・${m.file}` })),
     el("button", { className: "danger", textContent: "削除", onclick: () => removeModel(m) }))) : [el("p", { className: "note", textContent: "まだありません" })]));
 }
 
@@ -1102,7 +1223,10 @@ function bindEvents() {
   $("new-project").onclick = createProject;
   $("search").oninput = renderChats;
   $("open-models").onclick = () => openModels();
+  $("open-gallery").onclick = openGallery;
+  $("get-image-model").onclick = () => openModels("image");
   $("open-settings").onclick = openSettings;
+  bindChatDrag();
   $("open-memory").onclick = openMemory;
   $("memory-form").onsubmit = addMemory;
   $("use-memory").onchange = async (e) => { settings = await api.saveSettings({ memory: e.target.checked }); };
@@ -1152,9 +1276,14 @@ function bindEvents() {
       submit();
     }
   };
-  document.ondragover = (e) => { e.preventDefault(); document.body.classList.add("dragging"); };
+  document.ondragover = (e) => {
+    if (e.dataTransfer.types.includes(CHAT_DRAG)) return;
+    e.preventDefault();
+    document.body.classList.add("dragging");
+  };
   document.ondragleave = (e) => { if (!e.relatedTarget) document.body.classList.remove("dragging"); };
   document.ondrop = async (e) => {
+    if (e.dataTransfer.types.includes(CHAT_DRAG)) return;
     e.preventDefault();
     document.body.classList.remove("dragging");
     addAttachments(await Promise.all([...e.dataTransfer.files].map(async (f) => (f.size > 30 * 1024 * 1024
@@ -1167,6 +1296,7 @@ async function start() {
   const state = await api.getState();
   imageModels = await api.listImageModels();
   ({ settings, chats, projects, models, catalog } = state);
+  chats = sortChats(chats, settings.chatOrder);
   $("version").textContent = `バージョン ${state.version}`;
   $("thinking").checked = settings.thinking;
   $("web").checked = settings.webSearch;
