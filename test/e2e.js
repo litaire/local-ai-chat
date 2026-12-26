@@ -89,6 +89,7 @@ if (!modelFile) {
     await page.press("#input", "Enter");
     await page.waitForFunction(() => document.getElementById("send").textContent === "停止");
   };
+  await page.waitForFunction(() => document.getElementById("model-select").value); // 起動の途中では、送信を受け付けない
   await say("私の名前はタロウです。覚えて、一言だけ返事してください。");
   await idle();
   await say("私の名前は何ですか？");

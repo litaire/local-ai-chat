@@ -55,6 +55,9 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; pad
 .chip button { border: 0; padding: 0 0 0 6px; }
 .msg .image { cursor: zoom-in; display: block; border-radius: 12px; }
 .image-prompt { margin-top: 8px; color: var(--muted); font-size: 13px; } .image-prompt p { margin: 6px 0 0; }
+.image-tools, #viewer-dialog .row { flex-wrap: wrap; }
+.batch { max-width: 780px; margin: 0 auto 24px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 16px; align-items: start; } .batch .msg { margin: 0; width: 100%; }
+#redraw-dialog label { display: block; } #redraw-dialog :is(textarea, select) { display: block; width: 100%; margin-top: 4px; } #redraw-dialog textarea { resize: vertical; }
 .image-tools { display: flex; gap: 8px; margin-top: 10px; }
 .error { color: var(--danger); }
 details.thought { color: var(--muted); font-size: 13px; margin-bottom: 10px; }

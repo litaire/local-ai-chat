@@ -102,6 +102,85 @@ await page.locator(".image-tools button", { hasText: "保存先のフォルダ�
 await page.waitForTimeout(300);
 assert.equal(path.dirname(await app.evaluate(() => globalThis.shown)), path.join(dataDir, "images"));
 
+// 同じ指示で3枚作り、並べて見比べて、いらない画像を消す
+const calls = () => fs.readFile(path.join(dataDir, "calls.txt"), "utf8").then((text) => text.trim().split("\n"));
+const pictures = (count) => page.waitForFunction((n) => document.querySelectorAll(".msg img.image").length === n, count);
+await page.locator(".image-tools").getByText("作り直す").first().click();
+assert.equal(await page.inputValue("#redraw-prompt"), "居酒屋の入口、イラスト風");
+assert.equal(await page.inputValue("#redraw-size"), "wide");
+await page.selectOption("#redraw-count", "3");
+await shot("redraw");
+await page.click("#redraw-form button.primary");
+await pictures(5);
+await idle();
+const three = (await calls()).slice(-3);
+for (const line of three) assert.match(line, /--prompt 居酒屋の入口、イラスト風 .*-W 1344 -H 768/);
+assert.equal(new Set(three.map((line) => line.match(/--seed (\d+)/)[1])).size, 3);
+assert.equal(await page.locator(".batch .msg img.image").count(), 3);
+const [left, right] = await Promise.all([0, 1].map((n) => page.locator(".batch .msg").nth(n).boundingBox()));
+assert.ok(left.y === right.y && left.x + left.width <= right.x);
+await page.locator(".batch").scrollIntoViewIfNeeded();
+await shot("redraw-batch");
+await page.locator(".batch .image-tools").getByText("画像を消す").nth(1).click();
+await page.click("#prompt-dialog button.primary");
+await pictures(4);
+assert.equal(await page.locator(".batch .msg").count(), 2);
+await page.waitForFunction(async () => (await window.api.listImages()).length === 4);
+assert.equal((await images()).length, 4);
+
+// 書き直した指示にも、それまでの依頼と合わせて、同じ制限が効く
+await page.locator(".image-tools").getByText("作り直す").last().click();
+await page.fill("#redraw-prompt", "女子高生のヌード");
+const refusedAt = (await calls()).length;
+await page.click("#redraw-form button.primary");
+await page.getByText("この内容の画像は作れません").waitFor();
+await idle();
+assert.equal((await calls()).length, refusedAt);
+// 作り直しても同じ理由で断る。文章での質問に答え始めない
+await page.getByText("再生成").last().click();
+await page.waitForTimeout(500);
+await idle();
+await page.getByText("この内容の画像は作れません").waitFor();
+assert.equal((await calls()).length, refusedAt);
+
+// 「作った画像」から、指示を書き直して作り直し、消す
+await page.click("#new-chat");
+await page.click("#open-gallery");
+await page.locator("#gallery button").first().click();
+await page.click("#viewer-redraw");
+await page.fill("#redraw-prompt", "居酒屋の入口、水彩画");
+await page.selectOption("#redraw-size", "tall");
+await page.selectOption("#redraw-strength", "large");
+await shot("redraw-gallery");
+await page.click("#redraw-form button.primary");
+await pictures(5);
+await idle();
+assert.match((await calls()).at(-1), /居酒屋の入口、水彩画 .*-W 768 -H 1344 .*--init-img \S+\.png --strength 0\.\d+/);
+await page.click("#open-gallery");
+await page.locator("#gallery button").first().click();
+await shot("redraw-viewer");
+await page.click("#viewer-remove");
+await page.click("#prompt-dialog button.primary");
+await page.locator("#viewer-dialog").waitFor({ state: "hidden" });
+assert.equal(await page.locator("#gallery button").count(), 4);
+await page.locator("#gallery-dialog [data-close]").click();
+await pictures(4);
+
+// 2枚目で止めたら、できた1枚は残り、「再生成」で残りだけを作る
+await setting((p) => p.selectOption("#image-count", "2"));
+await send("a small harbor");
+await pictures(5);
+await page.locator("#messages").getByText("画像を作っています… 2/8").waitFor();
+await page.click("#send");
+await idle();
+await page.locator(".msg .actions", { hasText: "停止しました" }).waitFor();
+await page.getByText("再生成").last().click();
+await pictures(6);
+await idle();
+await page.waitForTimeout(300);
+assert.equal(await page.locator(".msg img.image").count(), 6);
+await setting((p) => p.selectOption("#image-count", "1"));
+
 // 停止と失敗
 await send("長い処理");
 await page.getByText("画像を作っています… 2/8").waitFor();
@@ -111,10 +190,9 @@ await page.locator(".msg .actions", { hasText: "停止しました" }).waitFor()
 await send("失敗する説明");
 await page.getByText("画像を作れませんでした").waitFor();
 await idle();
-assert.equal((await images()).length, 2);
+assert.equal((await images()).length, 6);
 
 // モデルを切り替える。選んだものは覚えておく
-const calls = () => fs.readFile(path.join(dataDir, "calls.txt"), "utf8").then((text) => text.trim().split("\n"));
 await setting((p) => p.selectOption("#image-model-select", "sdxl"));
 await page.waitForFunction(async () => (await window.api.getState()).settings.imageModel === "sdxl");
 const before = (await calls()).length;
@@ -188,10 +266,11 @@ if (process.argv[3]) {
   await shot("image-adjusted");
   // 指示を直すと同じシード、「もう1枚作る」では違うシードになる
   const second = seedOf((await calls()).at(-1));
-  await page.getByText("指示を直して作り直す").click();
-  await page.locator("#messages textarea").fill("青い屋根の家、夜");
+  await page.locator(".image-tools").getByText("作り直す").last().click();
+  assert.equal(await page.locator("#redraw-strength").isVisible(), false);
+  await page.fill("#redraw-prompt", "青い屋根の家、夜");
   await shot("image-edit-prompt");
-  await page.getByRole("button", { name: "作り直す", exact: true }).click();
+  await page.click("#redraw-form button.primary");
   await page.waitForFunction(() => document.querySelectorAll(".msg img.image").length === 3);
   await idle();
   assert.match((await calls()).at(-1), /--prompt 青い屋根の家、夜 /);
@@ -205,8 +284,9 @@ if (process.argv[3]) {
   // 「構図から描き直す」では元の画像を使わず、同じシードにする
   const third = seedOf((await calls()).at(-1));
   await setting((p) => p.selectOption("#image-strength", "none"));
-  await page.getByText("指示を直して作り直す").click();
-  await page.getByRole("button", { name: "作り直す", exact: true }).click();
+  await page.locator(".image-tools").getByText("作り直す").last().click();
+  await page.fill("#redraw-prompt", "青い屋根の家、雪");
+  await page.click("#redraw-form button.primary");
   await page.waitForFunction(() => document.querySelectorAll(".msg img.image").length === 5);
   await idle();
   assert.doesNotMatch((await calls()).at(-1), /--init-img/);
