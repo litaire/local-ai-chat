@@ -22,6 +22,7 @@ for (const { name, size } of IMAGE_MODELS.find((m) => m.id === "z-image").files)
   await fs.truncate(path.join(dataDir, "image-models", name), size);
 }
 const env = { ...process.env, LOCALCHAT_DATA_DIR: dataDir, LOCALCHAT_SD_DIR: sdDir };
+env.LOCALCHAT_NO_TITLES = "1"; // 題は最初の文のままにする（e2e-titles.js で試す）
 delete env.NODE_OPTIONS;
 const app = await electron.launch({ args: [".", "--no-sandbox"], env });
 const page = await app.firstWindow();
@@ -56,7 +57,7 @@ await page.waitForFunction(async () => (await window.api.getState()).settings.mo
 await page.click("#screen-image");
 assert.equal(await page.locator("#merge-prompt, #carry-back, #carry-chat").filter({ visible: true }).count(), 0);
 await send("夕焼けの海辺を歩く柴犬");
-await send("水彩画風にして");
+await send("水彩画風にして"); // 新しく作った画像の条件も、まとめるときは合わせる
 assert.equal(await calls(), 2);
 await send("画像の生成をしないで、一度今までの条件のプロンプトをまとめて");
 assert.equal(await calls(), 2);

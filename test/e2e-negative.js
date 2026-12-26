@@ -23,6 +23,7 @@ for (const id of ["z-image", "animagine-xl", "noobai-xl"]) {
   }
 }
 const env = { ...process.env, LOCALCHAT_DATA_DIR: dataDir, LOCALCHAT_SD_DIR: sdDir };
+env.LOCALCHAT_NO_TITLES = "1"; // 題は最初の文のままにする（e2e-titles.js で試す）
 delete env.NODE_OPTIONS;
 const app = await electron.launch({ args: [".", "--no-sandbox"], env });
 const page = await app.firstWindow();
@@ -33,6 +34,10 @@ const shot = (name) => process.env.SHOTS_DIR && page.screenshot({ path: path.joi
 const calls = () => fs.readFile(path.join(dataDir, "calls.txt"), "utf8").then((text) => text.trim().split("\n").map((line) => line.split("\x1f")), () => []);
 const last = async (flag) => { const args = (await calls()).at(-1); const at = args.indexOf(flag); return at < 0 ? null : args[at + 1]; };
 const send = async (text) => { await page.fill("#input", text); await page.press("#input", "Enter"); };
+/** 直す画像を選んでいれば、新しく作る状態に戻す。 */
+const fresh = async () => { if (await page.locator("#source-clear").isVisible()) await page.click("#source-clear"); };
+/** いちばん新しい画像を直す。 */
+const edit = () => page.locator(".image-tools").getByText("この画像を直す").last().click();
 const idle = () => page.waitForFunction(() => document.getElementById("send").textContent === "送信", null, { timeout: 120000 });
 /** 画像が count 枚になるまで待つ。失敗していたら、すぐに理由を出す。 */
 const pictures = async (count) => {
@@ -155,7 +160,7 @@ assert.equal(await page.inputValue("#negative"), "");
 assert.match(await page.locator("#negative-state").innerText(), /直接は効きません/);
 assert.match(await page.locator("#negative-note").innerText(), /ネガティブプロンプトは効きません。.*会話用のモデルが必要/);
 await page.fill("#negative", "眼鏡、帽子");
-await page.click("#source-clear");
+await fresh();
 await send("図書館で本を読む女性");
 await pictures(2);
 assert.equal(await last("--negative-prompt"), null);
@@ -181,7 +186,7 @@ if (process.argv[3]) {
   await shot("negative-rephrased");
   await selectModel("animagine-xl");
   await page.fill("#negative", `${standard("animagine-xl")}, 眼鏡、帽子`);
-  await page.click("#source-clear");
+  await fresh();
   await send("a woman in a garden");
   await pictures(2);
   image = await lastImage();

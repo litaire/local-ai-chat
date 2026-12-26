@@ -39,6 +39,7 @@ export class BrowserPane {
     this.tabs = []; // { view, blocked, failed, refused }
     this.active = null;
     this.bounds = null;
+    this.finding = null; // 中を検索しているページ
     this.signal = null; // 最後に始めたAIの操作の、停止の合図
     this.run = null; // { allows, confirm, signal, postAllowed, asking, notice }
   }
@@ -144,9 +145,12 @@ export class BrowserPane {
     // AIの操作中は、画面のスクロールだけを受け付ける。操作するには「自分で操作する」を押してもらう
     page.on("before-mouse-event", (event, mouse) => { if (this.run && !/^mouse(?:Wheel|Move|Enter|Leave)$/.test(mouse.type)) event.preventDefault(); });
     page.on("before-input-event", (event, input) => {
-      if (!this.run) return;
+      if (!this.run) return this.#findKey(event, input);
       event.preventDefault();
       if (input.type === "keyDown" && input.key === "Escape") this.notify({ type: "browser-stop" }); // アプリの画面と同じく、Escで止める
+    });
+    page.on("found-in-page", (_event, { activeMatchOrdinal, matches }) => {
+      if (this.finding && tab === this.active) this.notify({ type: "browser-found", current: activeMatchOrdinal, total: matches });
     });
     page.on("will-prevent-unload", (event) => event.preventDefault());
     page.on("select-client-certificate", (event, _url, _list, callback) => { event.preventDefault(); callback(); });
@@ -158,6 +162,35 @@ export class BrowserPane {
     this.activate(tab);
     if (url) this.#load(tab, url);
     return tab;
+  }
+
+  /** ページを使っている間の、検索のキー。検索欄はアプリの画面にあるので、そちらに移る。 */
+  #findKey(event, { type, key, control, shift, alt, meta, isComposing }) {
+    if (type !== "keyDown" || isComposing || shift || alt || meta) return;
+    if (control && key.toLowerCase() === "f") {
+      event.preventDefault();
+      this.getWindow()?.webContents.focus();
+      this.notify({ type: "browser-find-open" });
+    } else if (key === "Escape" && !control && this.finding) {
+      event.preventDefault();
+      this.notify({ type: "browser-find-close" });
+    }
+  }
+
+  /** ページの中を探す。first は、新しい言葉で探し始めるとき。step は、次なら1、前なら-1。 */
+  find({ text, first, step }) {
+    const page = contents(this.active);
+    if (!page || !text) {
+      this.endFind();
+      return this.notify({ type: "browser-found", current: 0, total: 0 });
+    }
+    this.finding = page;
+    page.findInPage(text, { forward: step > 0, findNext: Boolean(first) });
+  }
+
+  endFind() {
+    if (this.finding && !this.finding.isDestroyed()) this.finding.stopFindInPage("clearSelection");
+    this.finding = null;
   }
 
   /** 新しい窓で開くリンクは、タブで開く。AIの操作中に許可のないサイトへ移るときは、開く前に確認できるよう止めておく。 */
@@ -224,7 +257,7 @@ export class BrowserPane {
 
   /* ---------- 本人の操作 ---------- */
   /** AIの操作中は、本人の操作を受け付けない。 */
-  command({ name, url, index }) {
+  command({ name, url, index, text, first, step }) {
     if (this.run) throw new Error("AIが操作しています。「自分で操作する」を押してから使ってください");
     const page = contents(this.active);
     if (name === "go") {
@@ -238,6 +271,8 @@ export class BrowserPane {
     else if (name === "forward") page?.navigationHistory.goForward();
     else if (name === "reload") page?.reload();
     else if (name === "stop") page?.stop();
+    else if (name === "find") this.find({ text, first, step });
+    else if (name === "find-end") this.endFind();
   }
 
   /** ログイン情報や閲覧の記録を消す。 */
@@ -258,6 +293,7 @@ export class BrowserPane {
   /* ---------- AIの操作（browser-tools.js から使う） ---------- */
   /** allows は、移動してよいURLかを答える関数。confirm は、本人に確認する関数。 */
   begin({ allows, confirm, signal }) {
+    this.endFind();
     this.signal = signal;
     this.run = { allows, confirm, signal, postAllowed: false, asking: null, notice: null };
     signal.addEventListener("abort", () => contents(this.active)?.stop(), { once: true });

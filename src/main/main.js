@@ -29,6 +29,7 @@ import { MAX_NEGATIVE, splitItems } from "./negative.js";
 import { runProjectTool } from "./project.js";
 import { Storage } from "./storage.js";
 import { Store } from "./store.js";
+import { TITLE_PROMPT, TITLE_SCHEMA, cleanTitle, titleQuestion } from "./title.js";
 import { Updater, isNewer } from "./update.js";
 import { fallbackRequest, searchRequest } from "./web-request.js";
 import { WebTools, hasLocalData, knownUrls } from "./web.js";
@@ -65,6 +66,7 @@ const notify = (event) => window?.webContents.send("engine-event", event);
 // { id, root, web, projectFiles, denied, controller }。root と web は、使わないとき null。回答の生成中だけ存在し、その間だけ操作を受け付ける
 let activeRun = null;
 let generating = false;
+let titling = null; // { stop, done } 会話の題を作っている間だけ存在する
 let gpuReady = null; // 使うGPUを決める処理。起動時に1回だけ行う
 let updateDownload = null; // 更新のダウンロードを止めるための AbortController
 let readyUpdate = null; // ダウンロード済みのインストーラーの場所
@@ -405,6 +407,35 @@ async function readIntent({ id, content }) {
   return await engine.call("decide", { id, ...engineSettings, system: INTENT_PROMPT, question: content, schema: INTENT_SCHEMA }) ?? { stopped: true };
 }
 
+/** 会話の題を作る。ほかの生成が始まったら、すぐにやめる（stopped）。使える題にならなければ、title が空になる。 */
+async function makeTitle(chat) {
+  const question = titleQuestion(chat);
+  if (generating || titling || process.env.LOCALCHAT_NO_TITLES) return { stopped: true };
+  if (!question) return { title: "" };
+  const id = randomUUID();
+  let stopped = false;
+  let asked = false;
+  const task = (async () => {
+    const engineSettings = await chatEngine();
+    if (!engineSettings || stopped) return null;
+    asked = true;
+    return engine.call("decide", { id, ...engineSettings, system: TITLE_PROMPT, question, schema: TITLE_SCHEMA });
+  })();
+  titling = {
+    stop: () => {
+      stopped = true;
+      if (asked) engine.call("stop", { id }).catch(() => {});
+    },
+    done: task.catch(() => {}),
+  };
+  try {
+    const answer = await task;
+    return answer ? { title: cleanTitle(answer.title) } : { stopped: true };
+  } finally {
+    titling = null;
+  }
+}
+
 /** 別のチャットや「画像」に引き継ぐための要約。usedFiles は、PC内のファイルを扱った会話か。 */
 async function summarizeChat({ id, messages, summary, forImage }) {
   const engineSettings = await chatEngine();
@@ -592,6 +623,10 @@ async function exclusively(task) {
   if (generating) throw new Error("別の回答を生成中です");
   generating = true;
   try {
+    if (titling) { // 題は後からでも付けられるので、本人の依頼を先にする
+      titling.stop();
+      await titling.done;
+    }
     return await task();
   } finally {
     generating = false;
@@ -701,6 +736,7 @@ const api = {
   generate: (request) => exclusively(() => generate(request)),
   planImage: (request) => exclusively(() => planImage(request)),
   mergeRequests: (request) => exclusively(() => mergeRequests(request)),
+  makeTitle,
   readIntent: (request) => exclusively(() => readIntent(request)),
   summarizeChat: (request) => exclusively(() => summarizeChat(request)),
   makeImage: (request) => exclusively(() => makeImage(request)),

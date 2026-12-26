@@ -10,7 +10,7 @@
 <aside id="sidebar">
   <div id="screens" role="tablist" aria-label="画面の切り替え"><button id="screen-chat" role="tab">チャット</button><button id="screen-image" role="tab">画像</button></div>
   <button id="new-chat" class="primary" title="Ctrl+N">＋ 新しいチャット</button>
-  <input id="search" type="search" placeholder="履歴を検索" title="Ctrl+F" aria-label="履歴を検索">
+  <input id="search" type="search" placeholder="履歴を検索" title="Ctrl+Shift+F" aria-label="履歴を検索">
   <button id="open-gallery" class="image-only">作った画像の一覧</button>
   <div id="history">
     <div class="side-head chat-only"><span>プロジェクト</span><button id="new-project" title="新しいプロジェクト" aria-label="新しいプロジェクト">＋</button></div>
@@ -40,6 +40,10 @@
     <span id="engine-status" role="status"></span>
   </header>
   <section id="messages"></section>
+  <div id="find" class="find-bar" role="search" hidden>
+    <input type="text" placeholder="会話の中を検索" aria-label="会話の中を検索" autocomplete="off" spellcheck="false"><output></output>
+    <button type="button" title="前へ（Shift+Enter）" aria-label="前へ">↑</button><button type="button" title="次へ（Enter）" aria-label="次へ">↓</button><button type="button" title="閉じる（Esc）" aria-label="検索を閉じる">✕</button>
+  </div>
   <footer>
     <button id="to-bottom" hidden title="一番下へ（Ctrl+End）" aria-label="一番下へ">↓</button>
     <div id="context-bar">
@@ -55,8 +59,8 @@
     <div id="attachments" class="chat-only"></div>
     <div id="image-source" class="image-only" hidden>
       <img id="source-image" alt="元にする画像">
-      <label><span>この画像を元に直す・変化の大きさ <output id="image-change-text"></output></span><input id="image-change" type="range" min="0" max="100" step="5"></label>
-      <button id="source-clear" title="前の画像を使わず、新しい画像を作ります">元にしない</button>
+      <label><span>この画像を直す・変化の大きさ <output id="image-change-text"></output></span><input id="image-change" type="range" min="0" max="100" step="5"></label>
+      <button id="source-clear" title="この画像を使わず、新しい画像を作ります">新しく作る</button>
     </div>
     <details id="negative-box" class="image-only negative">
       <summary>入れたくないもの<span id="negative-state"></span></summary>
@@ -84,6 +88,10 @@
     <button type="button" id="browser-reload"></button>
     <input id="browser-address" placeholder="URLを入力" aria-label="URL" autocomplete="off" spellcheck="false">
   </form>
+  <div id="browser-find" class="find-bar browser-bar" role="search" hidden>
+    <input type="text" placeholder="ページの中を検索" aria-label="ページの中を検索" autocomplete="off" spellcheck="false"><output></output>
+    <button type="button" title="前へ（Shift+Enter）" aria-label="前へ">↑</button><button type="button" title="次へ（Enter）" aria-label="次へ">↓</button><button type="button" title="閉じる（Esc）" aria-label="検索を閉じる">✕</button>
+  </div>
   <div id="browser-control" class="browser-bar" hidden>
     <span id="browser-status" role="status"></span>
     <button id="browser-take">自分で操作する</button><button id="browser-resume" class="primary">AIに戻す</button><button id="browser-stop">中止</button>
@@ -100,7 +108,11 @@
 <dialog id="viewer-dialog" closedby="any">
   <div class="dialog-head"><p id="viewer-info"></p><button data-close aria-label="閉じる">✕</button></div>
   <img id="viewer-image" alt="拡大した画像">
-  <div class="row"><button id="viewer-save" class="primary">画像を保存</button><button id="viewer-continue">この画像から続ける</button><button id="viewer-redraw">作り直す</button><button id="viewer-reveal">保存先のフォルダを開く</button><button id="viewer-chat">元の会話を開く</button><button id="viewer-remove">画像を消す</button></div>
+  <div class="row"><button id="viewer-save" class="primary">画像を保存</button><button id="viewer-continue">この画像を直す</button><button id="viewer-redraw">作り直す</button><button id="viewer-reveal">保存先のフォルダを開く</button><button id="viewer-chat">元の会話を開く</button><button id="viewer-remove">画像を消す</button></div>
+</dialog>
+<dialog id="icon-dialog" closedby="any">
+  <div class="dialog-head"><h2 id="icon-name"></h2><button data-close aria-label="閉じる">✕</button></div>
+  <img id="icon-image" alt="">
 </dialog>
 <dialog id="models-dialog" closedby="any">
   <div class="dialog-head"><h2>モデル</h2><button data-close aria-label="閉じる">✕</button></div>

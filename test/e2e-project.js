@@ -12,6 +12,7 @@ await fs.symlink(path.resolve(process.argv[2]), path.join(dataDir, "models", "mo
 // 0.3.0以前の形式の会話（メッセージに時刻がない）
 await fs.writeFile(path.join(dataDir, "chats", "old-1.json"), JSON.stringify({ id: "old-1", title: "以前の会話", createdAt: 1, updatedAt: 1, messages: [{ role: "user", content: "昔の質問" }, { role: "assistant", content: "昔の答え", model: "model" }] }));
 const env = { ...process.env, LOCALCHAT_DATA_DIR: dataDir };
+env.LOCALCHAT_NO_TITLES = "1"; // 題は最初の文のままにする（e2e-titles.js で試す）
 delete env.NODE_OPTIONS;
 const app = await electron.launch({ args: [".", "--no-sandbox"], env });
 const page = await app.firstWindow();

@@ -24,6 +24,7 @@ while [ "$1" != "-o" ]; do shift; done
 cp "${path.resolve(process.argv[2])}" "$2"
 `, { mode: 0o755 });
 const env = { ...process.env, LOCALCHAT_DATA_DIR: dataDir, LOCALCHAT_SD_DIR: sdDir };
+env.LOCALCHAT_NO_TITLES = "1"; // 題は最初の文のままにする（e2e-titles.js で試す）
 delete env.NODE_OPTIONS;
 const app = await electron.launch({ args: [".", "--no-sandbox"], env });
 const page = await app.firstWindow();
@@ -35,6 +36,10 @@ const send = async (text) => {
   await page.fill("#input", text);
   await page.press("#input", "Enter");
 };
+/** 直す画像を選んでいれば、新しく作る状態に戻す。 */
+const fresh = async () => { if (await page.locator("#source-clear").isVisible()) await page.click("#source-clear"); };
+/** いちばん新しい画像を直す。 */
+const edit = () => page.locator(".image-tools").getByText("この画像を直す").last().click();
 /** 「変化の大きさ」のバーを動かす。 */
 const slide = (id, value) => page.locator(id).evaluate((node, next) => {
   node.value = next;
@@ -114,6 +119,7 @@ await shot("image-menu");
 await page.locator("#item-menu button", { hasText: "画像を保存" }).click();
 await assert.doesNotReject(async () => { for (let i = 0; ; i++) try { return await fs.access(target); } catch (error) { if (i > 20) throw error; await page.waitForTimeout(100); } });
 await app.evaluate(({ shell }) => { shell.showItemInFolder = (file) => { globalThis.shown = file; }; });
+assert.equal(await page.locator("#image-source").isVisible(), false); // 作った画像を、自動では元にしない
 await more(page.locator(".image-tools .more").last(), "保存先のフォルダを開く");
 await page.waitForTimeout(300);
 assert.equal(path.dirname(await app.evaluate(() => globalThis.shown)), path.join(dataDir, "images"));
@@ -154,7 +160,7 @@ await page.waitForFunction(() => [...document.querySelectorAll("#compare img")].
 assert.match(await page.locator("#compare").innerText(), /元の画像[\s\S]*変化の大きさ 30%/);
 await shot("compare");
 const original = await page.evaluate(async () => (await window.api.getChat((await window.api.listChats())[0].id)).messages.find((m) => m.image).image);
-await page.locator("#compare").getByText("この画像から続ける").first().click();
+await page.locator("#compare").getByText("この画像を直す").first().click();
 assert.equal(await page.locator("#compare-dialog").isVisible(), false);
 assert.equal(await page.locator("#source-image").getAttribute("data-file"), original.file);
 await page.waitForTimeout(300);
@@ -223,11 +229,11 @@ await pictures(4);
 
 // 2枚目で止めたら、できた1枚は残り、「再生成」で残りだけを作る
 await page.selectOption("#image-count", "2");
-await page.click("#source-clear");
+await fresh();
 await send("a small harbor");
 await pictures(5);
 await page.locator("#messages").getByText("2枚目 / 2枚・画像を作っています… 2/8").waitFor();
-assert.doesNotMatch((await calls()).at(-1), /--init-img/); // 「元にしない」なら、新しく作る
+assert.doesNotMatch((await calls()).at(-1), /--init-img/); // 「新しく作る」なら、新しく作る
 await page.locator(".making").getByText("中止").click();
 await idle();
 await page.locator(".msg .actions", { hasText: "停止しました" }).waitFor();
@@ -238,8 +244,9 @@ await page.waitForTimeout(300);
 assert.equal(await page.locator(".msg img.image").count(), 6);
 await page.selectOption("#image-count", "1");
 
-// 続けて頼むと、最後の画像を元に直す。100%では、元の画像を使わない
+// 「この画像を直す」を押すと元に直し、できた画像を続けて直せる。100%では、元の画像を使わない
 await slide("#image-change", 70);
+await edit();
 await send("make it night");
 await pictures(7);
 await idle();
@@ -255,7 +262,7 @@ await page.locator(".image-tools").getByText("元の画像と見比べる").last
 await slide("#image-change", 50);
 
 // 停止と失敗
-await page.click("#source-clear");
+await fresh();
 await send("長い処理");
 await page.getByText("画像を作っています… 2/8").waitFor();
 await page.click("#send");
@@ -280,7 +287,7 @@ await page.locator(".msg .actions", { hasText: "Stable Diffusion XL" }).last().w
 assert.match((await calls()).at(-1), /--model .*sd_xl_base.*a dog at sunset.*--steps 25/);
 await page.selectOption("#image-model-select", "krea-2");
 await page.waitForFunction(async () => (await window.api.getState()).settings.imageModel === "krea-2");
-await page.click("#source-clear");
+await fresh();
 await send("ヌード");
 await page.getByText("性的な画像の指示を受け付けません").last().waitFor();
 await idle();
@@ -327,7 +334,7 @@ assert.deepEqual(await page.locator("#chat-list .open").allInnerTexts(), ["絵�
 await page.locator("#chat-list .open", { hasText: "以前の会話" }).click();
 await page.waitForFunction(() => document.querySelector(".msg img.image").naturalWidth > 0);
 await shot("old-mixed");
-await page.locator(".image-tools").getByText("この画像から続ける").click(); // 続きは「画像」の新しいまとまりになる
+await page.locator(".image-tools").getByText("この画像を直す").click(); // 続きは「画像」の新しいまとまりになる
 assert.equal(await page.locator("#screen-image").getAttribute("aria-selected"), "true");
 await page.locator("#image-source").waitFor();
 await send("red roof");
@@ -368,6 +375,7 @@ if (process.argv[3]) {
   console.log(await page.locator(".image-prompt dl").last().innerText());
   await shot("image-english");
   await page.selectOption("#image-model-select", "z-image");
+  await edit();
   await send("屋根を青に変えて");
   await pictures(2);
   await idle();

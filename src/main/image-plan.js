@@ -56,15 +56,28 @@ export function previousImage(messages) {
 }
 
 /**
- * 今の画像に至るまでに頼んだ内容を、古い順に集める。image を省くと、いちばん新しい画像から調べる。
+ * 頼んだ内容を、古い順に集める。image があれば、その画像に至るまでの分。省くと、この会話で頼んだことすべて。
  * 指示を丸ごと書き直していたら（whole は、その位置）、そこから先だけにする。途中で止めて、まだ画像になっていない依頼も含める。
  */
-export function imageRequests(messages, image = previousImage(messages)) {
+export function imageRequests(messages, image) {
   const last = messages.findLastIndex((m) => m.image);
   const later = image && messages[last]?.image.file !== image.file ? [] : messages.slice(last + 1)
     .filter((m, i, rest) => m.role === "user" && !m.ask && rest[i + 1]?.imageSize && !rest[i + 1].error).map((m) => m.content);
+  const asked = image ? image.requests.slice(image.whole ?? 0) : everyRequest(messages);
   // 0.14.0では、「まとめて」という頼みも画像の依頼として残っていることがある
-  return [...(image?.requests.slice(image.whole ?? 0) ?? []), ...later].filter((text) => imageIntent(text) !== "summarize");
+  return [...asked, ...later].filter((text) => imageIntent(text) !== "summarize");
+}
+
+/** 新しく作った画像は前の依頼を引き継がないため、すべての画像の記録を合わせる。 */
+function everyRequest(messages) {
+  let all = [];
+  messages.forEach((m, index) => {
+    if (!m.image) return;
+    const { requests, whole } = previousImage(messages.slice(0, index + 1));
+    if (whole) all = requests.slice(whole);
+    else all.push(...requests.filter((text) => !all.includes(text)));
+  });
+  return all;
 }
 
 const MAX_RECORDS = 30;

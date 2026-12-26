@@ -13,6 +13,7 @@ await fs.mkdir(work);
 await fs.writeFile(path.join(work, "old.txt"), "こんにちは");
 await fs.symlink(path.resolve(process.argv[2]), path.join(dataDir, "models", "model.gguf"));
 const env = { ...process.env, LOCALCHAT_DATA_DIR: dataDir };
+env.LOCALCHAT_NO_TITLES = "1"; // 題は最初の文のままにする（e2e-titles.js で試す）
 delete env.NODE_OPTIONS;
 const app = await electron.launch({ args: [".", "--no-sandbox"], env });
 const page = await app.firstWindow();

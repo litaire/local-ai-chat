@@ -1,8 +1,9 @@
 // キー操作の一覧。ダイアログやメニューが開いている間と、日本語の変換中は使わない。
 export const SHORTCUTS = [
   { keys: "Ctrl+N", action: "new", label: "新しいチャット、または新しい画像" },
-  { keys: "Ctrl+F", action: "search", label: "履歴を検索" },
-  { keys: "Esc", action: "stop", label: "回答や画像の生成を停止" },
+  { keys: "Ctrl+F", action: "find", label: "開いている会話の中を検索。ブラウザのページを押した後は、そのページの中を検索" },
+  { keys: "Ctrl+Shift+F", action: "search", label: "左の「履歴を検索」に移動" },
+  { keys: "Esc", action: "stop", label: "会話の中の検索を閉じる。閉じていれば、回答や画像の生成を停止" },
   { keys: "Ctrl+1", action: "chat", label: "「チャット」に切り替え" },
   { keys: "Ctrl+2", action: "image", label: "「画像」に切り替え" },
   { keys: "Ctrl+L", action: "input", label: "入力欄に移動" },
@@ -13,7 +14,7 @@ export const SHORTCUTS = [
 
 /** 押されたキーに合う操作の名前。なければ null。 */
 export function shortcutFor({ key, ctrlKey, shiftKey, altKey, metaKey, isComposing, keyCode, repeat }) {
-  if (isComposing || keyCode === 229 || repeat || shiftKey || altKey || metaKey) return null;
+  if (isComposing || keyCode === 229 || repeat || altKey || metaKey) return null;
   const name = key === "Escape" ? "Esc" : key.length === 1 ? key.toUpperCase() : key;
-  return SHORTCUTS.find(({ keys }) => keys === `${ctrlKey ? "Ctrl+" : ""}${name}`)?.action ?? null;
+  return SHORTCUTS.find(({ keys }) => keys === `${ctrlKey ? "Ctrl+" : ""}${shiftKey ? "Shift+" : ""}${name}`)?.action ?? null;
 }

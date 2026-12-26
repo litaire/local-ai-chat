@@ -35,6 +35,7 @@ await fs.writeFile(file("chats", "art.json"), JSON.stringify({ id: "art", kind: 
 await fs.copyFile(samples[0], file("images", `${randomUUID()}.png`)); // どの会話にも残っていない画像
 
 const env = { ...process.env, LOCALCHAT_DATA_DIR: dataDir, LOCALCHAT_SD_DIR: file("sd") };
+env.LOCALCHAT_NO_TITLES = "1"; // 題は最初の文のままにする（e2e-titles.js で試す）
 delete env.NODE_OPTIONS;
 const app = await electron.launch({ args: [".", "--no-sandbox", ...(process.env.SHOTS_DIR ? ["--force-device-scale-factor=2"] : [])], env });
 const page = await app.firstWindow();
@@ -48,6 +49,10 @@ const isOpen = (id) => page.evaluate((name) => document.getElementById(name).ope
 const calls = () => fs.readFile(file("calls.txt"), "utf8").then((all) => all.trim().split(/\n(?=--)/));
 const pictures = (count) => page.waitForFunction((n) => document.querySelectorAll(".msg img.image").length === n, count);
 const send = async (content) => { await page.fill("#input", content); await page.press("#input", "Enter"); };
+/** 直す画像を選んでいれば、新しく作る状態に戻す。 */
+const fresh = async () => { if (await page.locator("#source-clear").isVisible()) await page.click("#source-clear"); };
+/** いちばん新しい画像を直す。 */
+const edit = () => page.locator(".image-tools").getByText("この画像を直す").last().click();
 const pick = async (name) => { await page.click("#character"); await page.locator("#item-menu button", { hasText: name }).click(); };
 const agree = () => page.click("#prompt-dialog button.primary");
 /** 画面が開き直されるのを待つ。 */
@@ -103,6 +108,7 @@ await page.locator(".image-prompt summary").click();
 await shot("look");
 assert.match((await calls()).at(-1), /--prompt 主役はミナ。主役の見た目: 24歳の女性。肩までの栗色の髪.*\nミナが朝の港を歩く/);
 // 続けて直すときは、見た目をくり返さない
+await edit();
 await send("夕方にして");
 await pictures(2);
 await idle();
@@ -147,7 +153,7 @@ await app.evaluate(({ BrowserWindow, Notification }) => {
   Notification.prototype.show = function show() { globalThis.shown.push([this.title, this.body]); globalThis.notice = this; };
 });
 const shown = () => app.evaluate(() => globalThis.shown);
-await page.click("#source-clear");
+await fresh();
 await send("長い処理");
 await page.getByText("画像を作っています… 2/8").waitFor();
 await page.keyboard.press("Escape");
@@ -160,9 +166,12 @@ assert.deepEqual(await shown(), [["画像ができました", "ミナが朝の�
 await page.click("#new-chat");
 await app.evaluate(() => { globalThis.notice.emit("click"); globalThis.focused = true; });
 await pictures(4); // 押すと、その会話が開く
+assert.equal(await page.locator("#image-source").isVisible(), false); // 開き直すと、新しく作る状態になる
 await send("岩場");
 await pictures(5);
 await idle();
+assert.doesNotMatch((await calls()).at(-1), /--init-img|港/); // 前の画像も条件も使わない
+assert.equal((await calls()).at(-1).match(/肩までの栗色の髪/g).length, 1); // 選んでいるキャラクターの見た目は、新しい画像にも入る
 await page.waitForTimeout(300);
 assert.equal((await shown()).length, 1);
 

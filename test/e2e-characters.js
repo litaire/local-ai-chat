@@ -14,6 +14,7 @@ await fs.symlink(path.resolve(process.argv[3]), path.join(models, "other.gguf"))
 await fs.writeFile(path.join(models, VENICE), ""); // 注意書きと設定だけを確かめる
 await fs.writeFile(path.join(dataDir, "settings.json"), JSON.stringify({ modelFile: "model.gguf" }));
 const env = { ...process.env, LOCALCHAT_DATA_DIR: dataDir };
+env.LOCALCHAT_NO_TITLES = "1"; // 題は最初の文のままにする（e2e-titles.js で試す）
 delete env.NODE_OPTIONS;
 const launch = () => electron.launch({ args: [".", "--no-sandbox"], env });
 let app = await launch();
