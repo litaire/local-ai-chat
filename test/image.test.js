@@ -8,8 +8,8 @@ import { toPrompt } from "../src/main/history.js";
 import { ImageMaker, parseStep } from "../src/main/image.js";
 import { IMAGE_MODELS } from "../src/main/image-models.js";
 import { changeOptions, isChange } from "../src/main/image-change.js";
-import { chatKind, joinPrompts, planQuestion, previousImage } from "../src/main/image-plan.js";
-import { asksForImage } from "../src/main/image-request.js";
+import { PLAN_PROMPT, chatKind, imageRecord, imageRequests, isEcho, joinPrompts, planQuestion, previousImage } from "../src/main/image-plan.js";
+import { asksForImage, imageIntent } from "../src/main/image-request.js";
 import { cleanTranslation, needsEnglish, rejectPrompt } from "../src/main/image-prompt.js";
 import { Store } from "../src/main/store.js";
 
@@ -96,12 +96,43 @@ test("会話から外れた画像は消し、使っている画像は残す", as
   assert.throws(() => store.imagePath("../settings.json"));
 });
 
-test("画像を作ったことを、会話の履歴に残す", () => {
-  const { history } = toPrompt([
-    { role: "user", content: "犬の絵" }, { role: "assistant", content: "", image: { file: "x" } }, { role: "assistant", content: "", image: { file: "y" } },
-    { role: "user", content: "ありがとう" },
-  ], "");
-  assert.deepEqual(history.map((h) => h.type), ["user", "model"]);
+test("作った画像は、AIの発言ではなく、記録として渡す", () => {
+  const messages = [    { role: "user", content: "犬の絵" }, { role: "assistant", content: "", image: { file: "x" } }, { role: "assistant", content: "", image: { file: "y" } },
+    { role: "user", content: "説明して" }, { role: "assistant", content: "（画像を作成しました。指示: 犬（白い）の絵）" }, { role: "user", content: "ありがとう" },
+  ];
+  assert.deepEqual(toPrompt(messages, "").history, [{ type: "user", text: "説明して" }]); // 以前の版で書き写した返事も渡さない
+  assert.match(imageRecord(messages), /1\. 犬の絵\n\nいちばん新しい画像の説明:\n犬の絵$/);
+  assert.equal(imageRecord(messages.slice(3)), "");
+});
+
+test("最初から今までに頼んだ条件を集める", () => {
+  const ask = (content, more) => ({ role: "user", content, ...more });
+  const image = { file: "a", prompt: "青い屋根の家", requests: ["家", "屋根を青く"] };
+  const messages = [ask("家"), { role: "assistant", imageSize: "square", image: { file: "z", prompt: "家", requests: ["家"] } }, ask("屋根を青く"), { role: "assistant", imageSize: "square", image }];
+  assert.deepEqual(imageRequests(messages), image.requests);
+  const later = [...messages, ask("夜に"), { role: "assistant", imageSize: "square", stopped: true }, ask("だめな依頼"), { role: "assistant", imageSize: "square", error: "x" }, ask("質問"), { role: "assistant", content: "答え" }, ask("まとめて", { ask: true })];
+  assert.deepEqual(imageRequests(later), ["家", "屋根を青く", "夜に"]);
+  assert.deepEqual(imageRequests(later, messages[1].image), ["家"]); // 元にする画像を選んだとき
+  messages[3].image = { ...image, requests: [...image.requests, "赤い屋根の家、夕方"], whole: 2 };
+  assert.deepEqual(imageRequests(messages), ["赤い屋根の家、夕方"]); // 指示を丸ごと書き直した後
+  assert.deepEqual(imageRequests([ask("家"), { role: "assistant", imageSize: "square", stopped: true }]), ["家"]);
+});
+
+test("「画像」で、作る依頼と文章で答える依頼を見分ける", () => {
+  const check = (expected, texts) => texts.forEach((text) => assert.equal(imageIntent(text), expected, text));
+  check("summarize", ["画像の生成をしないで、一度今までの条件のプロンプトをまとめて", "最初の段階からプロンプトをまとめて", "まとめて", "今までの内容を整理して", "プロンプトを1つにまとめてください", "画像を作らないで条件を要約して"]);
+  check("answer", ["画像を作らないで、どんな構図がいいか考えて", "まだ作らないで"]);
+  check("draw", ["夕焼けの海辺を歩く柴犬", "背景を夜にして", "make it night", "屋根を青に変えて", "絵に文字を描かないで", "人物は入れないで、背景だけにして"]);
+  check("unsure", ["髪を後ろでまとめて", "商品を説明している女性", "この画像について説明して", "どうすれば背景をぼかせますか"]);
+  assert.equal(asksForImage({ content: "画像の生成をしないで、一度今までの条件のプロンプトをまとめて" }), false);
+});
+
+test("指示の書き方を書き写した説明は使わない", () => {
+  assert.equal(isEcho("前の画像の説明のうち、変えないものはすべてそのまま残し、変えるところだけを直した説明を書く。"), true);
+  assert.equal(isEcho(PLAN_PROMPT), true);
+  assert.equal(isEcho("夕焼けの海辺を歩く柴犬。水彩画風で、背景に小さな灯台がある"), false);
+  const leaked = { file: "a", prompt: PLAN_PROMPT, requests: ["家", "青く"] };
+  assert.equal(previousImage([{ role: "assistant", image: leaked }]).prompt, "家\n青く");
 });
 
 test("モデルの一覧: 同じ名前のファイルは同じ内容で、配布元の版を固定している", () => {
@@ -194,5 +225,5 @@ test("前の画像の指示を取り出す。以前の版の画像では、頼�
   assert.deepEqual(previousImage(messages).requests, ["猫", "白く"]);
   assert.match(planQuestion("白い猫", "夜にして"), /【前の画像の説明】\n白い猫\n\n【直したいところ】\n夜にして$/);
   assert.equal(joinPrompts("白い猫", "夜にして"), "白い猫\n夜にして");
-  assert.deepEqual(toPrompt(messages, "").history.at(-1).response, ["（画像を作成しました。指示: 白い猫）"]);
+  assert.match(imageRecord(messages), /1\. 猫\n2\. 白く\n\n[^\n]+\n白い猫$/);
 });

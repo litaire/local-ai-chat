@@ -14,9 +14,9 @@ import { FileTools, MAX_DOCUMENT_BYTES, rejectOverlap, rejectRoot } from "./file
 import { chooseGpu } from "./gpu.js";
 import { attachedFiles } from "./history.js";
 import { ImageMaker } from "./image.js";
-import { PLAN_PROMPT, PLAN_SCHEMA, joinPrompts, planQuestion, previousImage } from "./image-plan.js";
+import { MERGE_PROMPT, PLAN_PROMPT, PLAN_SCHEMA, isEcho, joinPrompts, mergeQuestion, planQuestion, previousImage } from "./image-plan.js";
 import { TAG_PROMPT, TRANSLATE_PROMPT, cleanTranslation, needsEnglish, rejectPrompt, translateQuestion } from "./image-prompt.js";
-import { asksForImage } from "./image-request.js";
+import { INTENT_PROMPT, INTENT_SCHEMA, asksForImage } from "./image-request.js";
 import { mentionsMemory, runMemoryTool } from "./memory.js";
 import { runProjectTool } from "./project.js";
 import { Store } from "./store.js";
@@ -236,30 +236,32 @@ async function readAttachment(name, buffer) {
   return text == null ? { name, error: "読めるのは、テキスト形式、PDF、Word（.docx）、Excel（.xlsx）だけです" } : { name, text };
 }
 
-async function generate({ id, messages, chatId, projectId }) {
-  const settings = await store.getSettings();
+/** summary は、前の会話の要約。textOnly なら、ファイルやWeb検索を使わずに答える（「画像」での質問）。 */
+async function generate({ id, messages, chatId, projectId, summary, textOnly }) {
+  const saved = await store.getSettings();
+  const settings = textOnly ? { ...saved, webSearch: false } : saved;
   const { modelPath, contextSize } = await whenSelected(() => selectModel(settings));
-  const { paths: roots } = await store.getFolders({ chatId, projectId });
+  const { paths: roots } = textOnly ? { paths: [] } : await store.getFolders({ chatId, projectId });
   for (const root of roots) await fs.access(root).catch(() => { throw new Error(`作業フォルダが見つかりません。画面上部の「フォルダ」から外すか、元の場所に戻してください。（${root}）`); });
   const project = projectId ? await store.getProject(projectId) : null;
   const projectFiles = [...attachedFiles(messages), ...(project?.files ?? [])]; // 同じ名前なら添付を優先する
   const web = settings.webSearch
     ? {
       urls: knownUrls([...messages, { role: "user", content: project?.instructions ?? "" }]),
-      apiKey: decryptKey(settings), askBeforeSearch: hasLocalData(messages, roots.length || projectFiles.length),
+      apiKey: decryptKey(settings), askBeforeSearch: hasLocalData(messages, roots.length || projectFiles.length || summary?.usedFiles),
     }
     : null;
   const guideToImage = asksForImage(messages.at(-1));
   const memories = settings.memory ? await store.listMemories() : [];
   const memoryAsked = mentionsMemory(messages);
-  const canEditMemory = settings.memory && memoryAsked;
+  const canEditMemory = settings.memory && memoryAsked && !textOnly;
   if (roots.length || web || projectFiles.length || canEditMemory) activeRun = { id, roots, web, projectFiles, memories, canEditMemory, denied: 0, controller: new AbortController() };
   try {
     const tools = roots.length ? new FileTools({ roots }) : null;
     const folders = tools && { names: tools.folders.map(({ name }) => name), files: await tools.overview() };
     return await engine.call("generate", {
-      id, messages, settings: { ...visible(settings), contextSize }, modelPath, folders, project,
-      imageTopic: guideToImage ? "guide" : previousImage(messages) && "answer",
+      id, messages, settings: { ...visible(settings), contextSize }, modelPath, folders, project, summary,
+      imageTopic: textOnly ? "answer" : guideToImage ? "guide" : previousImage(messages) && "answer",
       memory: { texts: memories.map((m) => m.text), canEdit: canEditMemory, off: memoryAsked && !settings.memory },
       web: web && { today: new Date().toLocaleDateString("ja-JP", { year: "numeric", month: "long", day: "numeric", weekday: "long" }),
         weak: Boolean(findInCatalog(settings.modelFile)?.weakAtSearch), fallback: fallbackRequest(messages),
@@ -273,13 +275,47 @@ async function generate({ id, messages, chatId, projectId }) {
 
 /** 前の画像の指示（previous）に、頼まれた直し（content）を反映した、新しい指示を作る。 */
 async function planImage({ id, previous, content }) {
+  const engineSettings = await chatEngine();
+  if (!engineSettings) return { prompt: joinPrompts(previous, content) };
+  const plan = await engine.call("decide", { id, ...engineSettings, system: PLAN_PROMPT, question: planQuestion(previous, content), schema: PLAN_SCHEMA });
+  return plan ? { prompt: cleanPlan(plan) || joinPrompts(previous, content) } : { stopped: true };
+}
+
+const cleanPlan = ({ prompt }) => (isEcho(prompt) ? "" : prompt.trim());
+
+/** 会話用のモデルを使うための設定。モデルがなければ null。 */
+async function chatEngine() {
   const settings = await store.getSettings();
-  if (!settings.modelFile) return { prompt: joinPrompts(previous, content) };
+  if (!settings.modelFile) return null;
   const { modelPath, contextSize } = await whenSelected(() => selectModel(settings));
-  const plan = await engine.call("decide", {
-    id, modelPath, settings: { ...visible(settings), contextSize }, system: PLAN_PROMPT, question: planQuestion(previous, content), schema: PLAN_SCHEMA,
-  });
-  return plan ? { prompt: plan.prompt.trim() || joinPrompts(previous, content) } : { stopped: true };
+  return { modelPath, settings: { ...visible(settings), contextSize } };
+}
+
+/** これまでに頼んだ内容（requests、古い順）を、1つの指示にまとめる。 */
+async function mergeRequests({ id, requests }) {
+  const joined = requests.join("\n");
+  const engineSettings = await chatEngine();
+  if (!engineSettings) return { prompt: joined };
+  const plan = await engine.call("decide", { id, ...engineSettings, system: MERGE_PROMPT, question: mergeQuestion(requests), schema: PLAN_SCHEMA });
+  if (!plan) return { stopped: true };
+  const prompt = cleanPlan(plan);
+  // 小さいモデルは、日本語で頼んでも英語で書くことがある
+  return { prompt: prompt && needsEnglish(prompt) === needsEnglish(joined) ? prompt : joined };
+}
+
+/** 「画像」で頼まれたことが、画像を作ることか、文章で答えることかを確かめる。 */
+async function readIntent({ id, content }) {
+  const engineSettings = await chatEngine();
+  if (!engineSettings) return { action: "draw" };
+  return await engine.call("decide", { id, ...engineSettings, system: INTENT_PROMPT, question: content, schema: INTENT_SCHEMA }) ?? { stopped: true };
+}
+
+/** 別のチャットや「画像」に引き継ぐための要約。usedFiles は、PC内のファイルを扱った会話か。 */
+async function summarizeChat({ id, messages, summary, forImage }) {
+  const engineSettings = await chatEngine();
+  if (!engineSettings) throw new Error("要約には、会話用のモデルが必要です。「モデル」からダウンロードしてください。");
+  const result = await engine.call("summarize", { id, ...engineSettings, messages, summary, forImage });
+  return result ? { ...result, usedFiles: hasLocalData(messages, summary?.usedFiles) } : { stopped: true };
 }
 
 /** 会話用のモデルで、画像の指示を英語に直す。previous は、直す前の指示とその英語。直せなければ空になる。 */
@@ -423,6 +459,9 @@ const api = {
   }),
   generate: (request) => exclusively(() => generate(request)),
   planImage: (request) => exclusively(() => planImage(request)),
+  mergeRequests: (request) => exclusively(() => mergeRequests(request)),
+  readIntent: (request) => exclusively(() => readIntent(request)),
+  summarizeChat: (request) => exclusively(() => summarizeChat(request)),
   makeImage: (request) => exclusively(() => makeImage(request)),
   getImage: async (file) => `data:image/png;base64,${await fs.readFile(store.imagePath(file), "base64")}`,
   listImages: () => store.listImages(),

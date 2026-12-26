@@ -3,9 +3,11 @@ import os from "node:os";
 import { getLlama, createModelDownloader, resolveChatWrapper, InsufficientMemoryError, LlamaChatSession, LlamaLogLevel } from "node-llama-cpp";
 import { Gemma4ToolChatWrapper, cleanQuery } from "./gemma4.js";
 import { attachedFiles, toPrompt } from "./history.js";
+import { CHAT_IMAGE_PROMPT, PLAN_SCHEMA, imageRecord, isEcho } from "./image-plan.js";
 import { projectFilesPrompt, projectInstructions } from "./project.js";
 import { IMAGE_ANSWER_PROMPT, IMAGE_GUIDE_PROMPT } from "./image-request.js";
 import { MEMORY_EDIT_PROMPT, MEMORY_OFF_PROMPT, memoryPrompt } from "./memory.js";
+import { COMPACT_AT, COMPACT_TO, SUMMARY_PROMPT, SUMMARY_SCHEMA, compactUntil, formatSummary, listRequests, splitTranscript, summaryPrompt, summaryQuestion, transcript } from "./summary.js";
 import { FILE_TOOLS, MEMORY_TOOLS, PROJECT_TOOLS, WEB_TOOLS, filePrompt, webPrompt } from "./tool-defs.js";
 import { ASK_PLACE, NOTHING_FOUND, SEARCH_PLAN_SCHEMA, chooseQuery, onlyAnnounces, searchFailed, searchPlanPrompt, searchPlanQuestion, withResults } from "./web-request.js";
 
@@ -122,7 +124,7 @@ function toolRequester(id, signal, readLimit, onTool) {
 const buildFunctions = (defs, request) => Object.fromEntries(Object.entries(defs).map(([name, def]) => [name, { ...def, handler: (params) => request(name, cleanQuery(params)) }]));
 
 /** 決まった形のJSONを1つ書かせる。 */
-async function askJson({ model, sequence }, { system, question, schema, signal, maxTokens }) {
+async function askJson({ model, sequence }, { system, question, schema, signal, maxTokens = 800 }) {
   const chatWrapper = resolveChatWrapper(model, {
     warningLogs: false,
     customWrapperSettings: { qwen: { thoughts: "discourage" }, gemma4: { reasoning: false }, harmony: { reasoningEffort: "low" } },
@@ -161,7 +163,28 @@ async function searchFirst({ id, search, messages, web, facts, request, signal }
   return { results, page: page?.content ? page : null };
 }
 
-async function generate({ id, messages, settings, modelPath, folders, project, web, memory, imageTopic }) {
+/** 発言をAIに渡すときの、おおよそのトークン数。 */
+const messageCounter = (countTokens, options) => (message) => {
+  const { history } = toPrompt([message, { role: "user", content: "" }], "", options);
+  return history.reduce((sum, item) => sum + countTokens(item.text ?? JSON.stringify(item.response)), 0);
+};
+
+/** 会話を、前の要約に足しながら要約する。 */
+async function summarizeMessages({ model, context, sequence }, { messages, previous = "", signal }) {
+  const parts = splitTranscript(transcript(messages), context.contextSize * 0.5, (text) => model.tokenize(text).length);
+  let summary = previous;
+  for (const part of parts) {
+    const result = await askJson({ model, sequence }, { system: SUMMARY_PROMPT, question: summaryQuestion(summary, part), schema: SUMMARY_SCHEMA, maxTokens: 2000, signal }).catch((error) => {
+      if (signal.aborted) throw error;
+      return {}; // 途中で切れて、JSONとして読めない
+    });
+    summary = formatSummary(result);
+    if (!summary) return listRequests(previous, messages);
+  }
+  return summary;
+}
+
+async function generate({ id, messages, settings, modelPath, folders, project, web, memory, imageTopic, summary }) {
   if (generating) throw new Error("別の回答を生成中です");
   const controller = new AbortController();
   generating = { id, controller };
@@ -177,7 +200,22 @@ async function generate({ id, messages, settings, modelPath, folders, project, w
     const namesOnly = attachedLength > context.contextSize * 8 || attached.reduce((sum, file) => sum + countTokens(file.text), 0) > context.contextSize * 0.4;
     const { prompt: question } = toPrompt(messages, "", { namesOnly });
     const questionTokens = countTokens(question);
-    const projectFiles = [...(namesOnly ? attached : []), ...(project?.files ?? [])];
+    let summaryText = summary?.text ?? "";
+    let upTo = summary?.upTo ?? 0; // ここまでの発言は、要約だけを渡す
+    // 履歴が長くなったら、古い部分を捨てずに要約する
+    const countMessage = messageCounter(countTokens, { namesOnly });
+    const past = messages.slice(upTo, -1).reduce((sum, message) => sum + countMessage(message), 0);
+    if (past + questionTokens + countTokens(summaryText) > context.contextSize * COMPACT_AT) {
+      const until = compactUntil(messages, upTo, context.contextSize * COMPACT_TO - questionTokens, countMessage);
+      if (until > upTo) {
+        send({ type: "status", id, status: "summarizing" });
+        summaryText = await summarizeMessages(loaded, { messages: messages.slice(upTo, until), previous: summaryText, signal: controller.signal });
+        upTo = until;
+        send({ type: "summary", id, text: summaryText, upTo });
+      }
+    }
+    // 要約した部分の添付ファイルは、参考ファイルと同じように渡す
+    const projectFiles = [...(namesOnly ? attached : attachedFiles(messages.slice(0, upTo))), ...(project?.files ?? [])];
     // 参考ファイルは、収まるなら全文を渡し、長ければツールで必要な部分だけを読ませる
     const fullFiles = projectFiles.length ? projectFilesPrompt(projectFiles, { full: true }) : "";
     const projectTools = projectFiles.length > 0 && (namesOnly || fullFiles.length > context.contextSize * 8 || countTokens(fullFiles) + questionTokens > context.contextSize * 0.5);
@@ -211,9 +249,11 @@ async function generate({ id, messages, settings, modelPath, folders, project, w
         web && (webTools ? webPrompt(web.today) : `今日は${web.today}です。`),
         memory?.canEdit && MEMORY_EDIT_PROMPT,
         memory?.off && MEMORY_OFF_PROMPT,
+        summaryText && summaryPrompt(summaryText),
         { guide: IMAGE_GUIDE_PROMPT, answer: IMAGE_ANSWER_PROMPT }[imageTopic],
+        imageRecord(messages),
       ].filter(Boolean).join("\n\n");
-      const { history } = toPrompt(messages, system, { namesOnly });
+      const { history } = toPrompt(messages.slice(upTo), system, { namesOnly });
       if (countTokens(prompt) + countTokens(system) > context.contextSize * 0.75) {
         throw new Error("入力が長すぎます。添付、文章、指示を減らすか、設定でコンテキスト長を増やしてください。");
       }
@@ -275,7 +315,7 @@ async function generate({ id, messages, settings, modelPath, folders, project, w
     };
 
     const searchAndAnswer = async (search) => {
-      const facts = [...(memory?.texts ?? []), project?.instructions, settings.systemPrompt].filter(Boolean);
+      const facts = [...(memory?.texts ?? []), summaryText, project?.instructions, settings.systemPrompt].filter(Boolean);
       const found = await searchFirst({ id, search, messages, web, facts, request, signal: controller.signal });
       if (!found.reply) return answer(found);
       send({ type: "chunk", id, kind: "text", text: found.reply });
@@ -301,14 +341,13 @@ async function generate({ id, messages, settings, modelPath, folders, project, w
   }
 }
 
-/** 決まった形のJSONだけを返させる。画像の指示の書き直しに使う。止められたら null を返す。 */
-async function decide({ id, modelPath, settings, system, question, schema }) {
+/** 読み込んだモデルで task を行う。止められたら null を返す。 */
+async function withModel({ id, modelPath, settings }, task) {
   if (generating) throw new Error("別の回答を生成中です");
   const controller = new AbortController();
   generating = { id, controller };
   try {
-    const current = await ensureModel({ modelPath, contextSize: settings.contextSize, gpu: settings.gpu }, controller.signal);
-    return await askJson(current, { system, question, schema, signal: controller.signal, maxTokens: 800 });
+    return await task(await ensureModel({ modelPath, contextSize: settings.contextSize, gpu: settings.gpu }, controller.signal), controller.signal);
   } catch (error) {
     if (controller.signal.aborted) return null;
     throw error;
@@ -316,6 +355,20 @@ async function decide({ id, modelPath, settings, system, question, schema }) {
     generating = null;
   }
 }
+
+const decide = (request) => withModel(request, (engine, signal) => askJson(engine, { ...request, signal }));
+
+/** 会話全体の要約（text）と、forImage なら、会話の内容から作った画像の指示（prompt）を返す。 */
+const summarize = ({ messages, summary, forImage, ...request }) => withModel(request, async (engine, signal) => {
+  const { model, context } = engine;
+  const recent = messages.slice(summary?.upTo ?? 0);
+  const previous = summary?.text ?? "";
+  if (!forImage) return { text: await summarizeMessages(engine, { messages: recent, previous, signal }) };
+  const whole = [previous && `これまでの要約:\n${previous}`, ...transcript(recent)].filter(Boolean).join("\n\n");
+  const source = model.tokenize(whole).length > context.contextSize * 0.6 ? await summarizeMessages(engine, { messages: recent, previous, signal }) : whole;
+  const { prompt } = await askJson(engine, { system: CHAT_IMAGE_PROMPT, question: `【会話】\n${source}\n\nこの会話で決まった内容を、1枚の画像の説明にしてください。`, schema: PLAN_SCHEMA, signal });
+  return { prompt: isEcho(prompt) ? "" : prompt.trim() };
+});
 
 async function download({ id, uri, dirPath }) {
   if (downloads.has(id)) throw new Error("すでにダウンロード中です");
@@ -355,6 +408,7 @@ const handlers = {
   hardware,
   generate,
   decide,
+  summarize,
   prepare: async (options) => { await ensureModel(options); },
   download,
   toolResult: ({ toolId, result }) => { toolCalls.get(toolId)?.(result); },
