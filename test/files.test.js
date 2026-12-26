@@ -166,3 +166,12 @@ test("同じ名前のフォルダは番号で区別し、重なるフォルダ�
   for (const root of ["/a/b", "/a/b/c", "/a"]) assert.ok(rejectOverlap(root, ["/a/b"]), root);
   assert.ok(rejectOverlap("/x", Array.from({ length: 10 }, (_, i) => `/y${i}`)));
 });
+
+test("確認画面で別の名前に見えるものと、Windowsで扱えない名前を断る", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "lc-"));
+  t.after(() => fs.rm(root, { recursive: true }));
+  const tools = new FileTools({ roots: [root], confirm: async () => true });
+  for (const name of ["a\u202egpj.exe", "a\nb.txt", "a\u200b.txt", "CON", "sub/nul.txt", "x.", "a /b.txt"]) assert.ok((await tools.run("create_file", { path: name, content: "x" })).error, JSON.stringify(name));
+  assert.deepEqual(await fs.readdir(root), []);
+  assert.equal((await tools.run("create_file", { path: "./コンソール.v1.txt", content: "x" })).result, "作成しました");
+});

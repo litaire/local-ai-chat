@@ -147,6 +147,10 @@ export class FileTools {
     if (path.isAbsolute(cleaned) || cleaned.startsWith("/") || /^[a-z]:/i.test(cleaned)) throw new ToolError("作業フォルダからの相対パスで指定してください");
     // コロンはNTFSの代替データストリームになるため、Windowsで使えない文字とまとめて拒否する
     if (/[<>:"|?*]/.test(cleaned)) throw new ToolError("ファイル名に使えない文字が含まれています");
+    // 改行や、文字の並びを逆に見せる記号があると、確認画面で別の名前に見える
+    if (/[\p{Cc}\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/u.test(cleaned)) throw new ToolError("ファイル名に使えない文字が含まれています");
+    // Windowsでは特別な意味になる名前（CON、NULなど）や、末尾が点か空白の名前は、開くことも消すこともできなくなる
+    if (cleaned.split("/").some((part) => part && !/^\.{1,2}$/.test(part) && (/[. ]$/.test(part) || /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part)))) throw new ToolError("Windowsで使えないファイル名です");
     const { folder, rest } = this.locate(cleaned);
     const root = await fs.realpath(folder.root);
     const target = path.resolve(root, rest || ".");

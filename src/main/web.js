@@ -12,8 +12,9 @@ export function normalizeUrl(input) {
   try {
     const url = new URL(String(input).trim());
     if (!/^https?:$/.test(url.protocol) || url.username || url.password) return null;
+    url.hostname = url.hostname.replace(/\.+$/, ""); // 「x.com.」は「x.com」と同じ場所を指す
     // 家庭内や社内の機器の住所は外部サービスに渡さない
-    if (!url.hostname.includes(".") || /^[\d.]+$/.test(url.hostname) || /\.(local|internal|lan|home|localhost)$/i.test(url.hostname)) return null;
+    if (!url.hostname.includes(".") || /^[\d.]+$/.test(url.hostname) || /\.(local|internal|lan|home|home\.arpa|localhost)$/i.test(url.hostname)) return null;
     url.hash = "";
     return url.href;
   } catch {

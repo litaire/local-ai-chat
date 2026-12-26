@@ -12,7 +12,7 @@ export const ID_PATTERN = /^[a-zA-Z0-9-]{1,64}$/;
 export const IMAGE_PATTERN = /^[0-9a-f-]{36}\.png$/;
 const toPaths = (value) => (Array.isArray(value) ? value : value ? [value] : []);
 /** 0.11.0までのプロジェクトは、作業フォルダを folder に1つだけ持つ。 */
-const withFolders = ({ folder, folders = toPaths(folder), ...project }) => ({ ...project, folders });
+const withFolders = ({ folder, folders = toPaths(folder), instructions = "", ...project }) => ({ ...project, instructions, folders });
 export const imagesOf = (chat) => (chat?.messages ?? []).map((m) => m.image?.file).filter((file) => IMAGE_PATTERN.test(file));
 
 export const DEFAULT_SETTINGS = {
@@ -38,10 +38,78 @@ export const DEFAULT_SETTINGS = {
   openProjects: [], // 左の一覧で開いておくプロジェクトのID
 };
 
+const BUSY = ["EPERM", "EBUSY", "EACCES"];
+
+/** Windowsでは、ウイルス対策ソフトなどが一時的にファイルをつかんでいることがあるため、少し待ってやり直す。 */
+async function patiently(task) {
+  for (let i = 0; ; i++) {
+    try {
+      return await task();
+    } catch (error) {
+      if (i >= 10 || !BUSY.includes(error.code)) throw error;
+      await new Promise((resolve) => { setTimeout(resolve, 200); });
+    }
+  }
+}
+
+export const move = (from, to) => patiently(() => fs.rename(from, to));
+
+/** 途中で失敗しても、元のファイルを残す。flush は、直後に電源が切れても中身が空にならないようにするため。 */
 export async function writeAtomic(file, data) {
   const tmp = `${file}.tmp`;
-  await fs.writeFile(tmp, data, "utf8");
-  await fs.rename(tmp, file);
+  try {
+    await fs.writeFile(tmp, data, { encoding: "utf8", flush: true });
+    await move(tmp, file);
+  } catch (error) {
+    await fs.rm(tmp, { force: true }).catch(() => {});
+    throw error.code === "ENOSPC" ? new Error("ドライブの空き容量が足りません") : error;
+  }
+}
+
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+
+/**
+ * JSONのファイルを読む。なければ fallback。中身が壊れていたら、.broken に移して fallback にする。次に保存したとき、壊れた中身を上書きして消さないため。
+ * 読めない理由がほかにあるときは失敗させる。空とみなして保存すると、元の内容が消えるため。
+ */
+async function readData(file, fallback, isValid) {
+  const text = await patiently(() => fs.readFile(file, "utf8")).catch((error) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (text === null) return fallback;
+  try {
+    const value = JSON.parse(text);
+    if (isValid(value)) return value;
+  } catch { /* 下で移す */ }
+  await move(file, `${file}.broken`).catch(() => {});
+  return fallback;
+}
+
+const CHOICES = { theme: ["system", "light", "dark"], gpu: ["auto", "cpu"] };
+
+/** 保存された設定のうち、使える項目だけを返す。種類が元の設定と違うものは除く。 */
+export function usableSettings(saved) {
+  return Object.fromEntries(Object.entries(DEFAULT_SETTINGS).filter(([key, initial]) => {
+    const value = saved[key];
+    if (CHOICES[key]) return CHOICES[key].includes(value);
+    if (initial === null) return value === null || typeof value === "string";
+    return typeof value === typeof initial && value !== null && Array.isArray(value) === Array.isArray(initial);
+  }).map(([key]) => [key, saved[key]]));
+}
+
+/** 読み込んだ会話を、画面が扱える形にそろえる。会話として読めなければ失敗する。 */
+function cleanChat(chat) {
+  if (!isObject(chat) || !ID_PATTERN.test(chat.id) || !Array.isArray(chat.messages)) throw new Error("会話を読み込めませんでした");
+  if (typeof chat.title !== "string" || !chat.title.trim()) chat.title = "無題";
+  if (typeof chat.updatedAt !== "number") chat.updatedAt = 0;
+  chat.messages = chat.messages.filter(isObject);
+  for (const message of chat.messages) {
+    if (typeof message.content !== "string") message.content = message.content == null ? "" : String(message.content);
+    for (const key of ["tools", "attachments"]) if (key in message && !(Array.isArray(message[key]) && message[key].every(isObject))) delete message[key];
+    if ("createdAt" in message && !Number.isFinite(message.createdAt)) delete message.createdAt;
+  }
+  return chat;
 }
 
 export class Store {
@@ -71,7 +139,7 @@ export class Store {
 
   /** 0.4以前は、全チャット共通の作業フォルダを設定に持っていた。それまでのチャットに引き継ぐ。 */
   async #migrateFolder() {
-    const raw = await fs.readFile(this.settingsFile, "utf8").then(JSON.parse).catch(() => ({}));
+    const raw = await readData(this.settingsFile, {}, isObject).catch(() => ({}));
     if (!raw.workFolder) return;
     const folders = await this.chatFolders();
     for (const { id } of await this.listChats()) folders[id] ??= raw.workFolder;
@@ -98,17 +166,17 @@ export class Store {
 
   #projectPath(id) { return this.#idPath(this.projectsDir, id); }
 
-  async getSettings() {
-    try {
-      return { ...DEFAULT_SETTINGS, ...JSON.parse(await fs.readFile(this.settingsFile, "utf8")) };
-    } catch {
-      return { ...DEFAULT_SETTINGS };
-    }
+  async #readSettings() {
+    return { ...DEFAULT_SETTINGS, ...usableSettings(await readData(this.settingsFile, {}, isObject)) };
+  }
+
+  getSettings() {
+    return this.#readSettings().catch(() => ({ ...DEFAULT_SETTINGS }));
   }
 
   saveSettings(patch) {
     return this.#enqueue(async () => {
-      const current = await this.getSettings();
+      const current = await this.#readSettings();
       const next = Object.fromEntries(Object.keys(DEFAULT_SETTINGS).map((key) => [key, key in patch ? patch[key] : current[key]]));
       await writeAtomic(this.settingsFile, JSON.stringify(next, null, 2));
       return next;
@@ -120,7 +188,7 @@ export class Store {
     const names = (await fs.readdir(this.chatsDir)).filter((n) => n.endsWith(".json"));
     const results = await Promise.all(names.map(async (name) => {
       try {
-        return convert(JSON.parse(await fs.readFile(path.join(this.chatsDir, name), "utf8")));
+        return convert(await this.getChat(name.slice(0, -".json".length)));
       } catch {
         return null; // 壊れたファイルは一覧に出さない（削除もしない）
       }
@@ -146,7 +214,16 @@ export class Store {
   }
 
   async getChat(id) {
-    return JSON.parse(await fs.readFile(this.#chatPath(id), "utf8"));
+    const chat = cleanChat(JSON.parse(await fs.readFile(this.#chatPath(id), "utf8")));
+    if (chat.id !== id) throw new Error("会話を読み込めませんでした");
+    return chat;
+  }
+
+  /** どれかの会話に出てくる画像の名前。読めない会話の分も、文字のまま拾う。 */
+  async usedImages() {
+    const names = (await fs.readdir(this.chatsDir)).filter((n) => n.endsWith(".json"));
+    const texts = await Promise.all(names.map((name) => fs.readFile(path.join(this.chatsDir, name), "utf8")));
+    return new Set(texts.flatMap((text) => text.match(/[0-9a-f-]{36}\.png/g) ?? []));
   }
 
   saveChat(chat) {
@@ -193,7 +270,7 @@ export class Store {
    * チャットの本文は画面側が丸ごと保存するため、画面側から書き換えられないよう別のファイルに分ける。
    */
   async chatFolders() {
-    return fs.readFile(this.foldersFile, "utf8").then(JSON.parse).catch(() => ({}));
+    return readData(this.foldersFile, {}, isObject);
   }
 
   /** paths が undefined なら、プロジェクトの設定に従う状態に戻す。 */
@@ -221,7 +298,7 @@ export class Store {
 
   /** チャットごとの、ブラウザ操作を使うか（on）と、AIに使うことを許可したサイト（sites）。作業フォルダと同じ理由で、会話とは別のファイルに分ける。 */
   async #browserChats() {
-    return fs.readFile(this.browserFile, "utf8").then(JSON.parse).catch(() => ({}));
+    return readData(this.browserFile, {}, isObject);
   }
 
   async getBrowser(id) {
@@ -320,7 +397,9 @@ export class Store {
   }
 
   async getCharacter(id) {
-    return JSON.parse(await fs.readFile(this.#idPath(this.charactersDir, id), "utf8"));
+    const character = JSON.parse(await fs.readFile(this.#idPath(this.charactersDir, id), "utf8"));
+    if (typeof character?.name !== "string") throw new Error("キャラクターを読み込めませんでした");
+    return { ...character, id };
   }
 
   /** 新しく作るときと、書き換えるときの両方で使う。 */
@@ -341,7 +420,7 @@ export class Store {
 
   /** すべての会話で使う、好みや決まりごと。[{ id, text }] */
   async listMemories() {
-    return fs.readFile(this.memoryFile, "utf8").then(JSON.parse).catch(() => []);
+    return readData(this.memoryFile, [], (items) => Array.isArray(items) && items.every((item) => typeof item?.id === "string" && typeof item.text === "string"));
   }
 
   /** change は今の一覧を受け取り、新しい一覧を返す。 */
@@ -383,7 +462,7 @@ export class Store {
 
   /** よく使う画像の指示。新しい順。[{ id, name, text, negative, modelId }]。negative（入れたくないもの）と modelId は、標準から変えたときだけ */
   async listFavorites() {
-    return fs.readFile(this.favoritesFile, "utf8").then(JSON.parse).catch(() => []);
+    return readData(this.favoritesFile, [], (items) => Array.isArray(items) && items.every((item) => typeof item?.id === "string" && typeof item.text === "string"));
   }
 
   #changeFavorites(change) {
