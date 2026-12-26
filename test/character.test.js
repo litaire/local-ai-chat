@@ -4,7 +4,9 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { CATALOG, findInCatalog, temperatureFor } from "../src/main/catalog.js";
-import { characterPrompt, cleanCharacter, leftCharacterPrompt, stripName } from "../src/main/character.js";
+import { characterPrompt, cleanCharacter, drawnCharacter, leftCharacterPrompt, lookRequest, stripName } from "../src/main/character.js";
+import { rejectPrompt } from "../src/main/image-prompt.js";
+import { imageRequests } from "../src/main/image-plan.js";
 import { DolphinToolChatWrapper } from "../src/main/dolphin.js";
 import { toPrompt } from "../src/main/history.js";
 import { Store } from "../src/main/store.js";
@@ -20,7 +22,7 @@ const icon = "data:image/webp;base64,AAAA";
 
 test("キャラクターの内容を確かめ、知らない項目は除く", () => {
   const character = cleanCharacter({ name: " ミ\nナ ", speech: "一行目\r\n二行目 ", icon, extra: 1, id: "x" });
-  assert.deepEqual(character, { name: "ミ ナ", personality: "", speech: "一行目\n二行目", style: "", examples: "", greeting: "", icon, modelFile: null });
+  assert.deepEqual(character, { name: "ミ ナ", personality: "", speech: "一行目\n二行目", style: "", appearance: "", examples: "", greeting: "", icon, modelFile: null });
   assert.throws(() => cleanCharacter({ name: " " }), /名前/);
   assert.throws(() => cleanCharacter({ name: "あ", greeting: "あ".repeat(501) }), /最初のあいさつ.*500/);
   for (const bad of ["https://example.com/a.png", "data:image/svg+xml;base64,AAAA", "data:image/png;base64,AA\"onerror=", `data:image/png;base64,${"A".repeat(300_000)}`]) {
@@ -89,4 +91,22 @@ test("Venice系モデルには、ツールを指示の中で説明し、結果�
   assert.match(withTools, /^BOS\[SYSTEM_PROMPT\]指示[\s\S]*"name":"read_file"[\s\S]*\[\/SYSTEM_PROMPT\]\[INST\]読んで\[\/INST\]/);
   assert.match(withTools, /<tool_call>\{"name": "read_file", "arguments": \{"path": "a\.txt"\}\}<\/tool_call>EOS\[INST\]<tool_response>\{"content": "中身"\}<\/tool_response>\[\/INST\]中身です$/);
   assert.doesNotMatch(text({}), /使えるツール/);
+});
+
+test("「画像」では見た目を1つの依頼として頼み、名前は出てくるときだけ伝える", () => {
+  const mina = { id: "a", name: "ミナ", appearance: "栗色の髪を後ろでまとめている", personality: "17歳" };
+  assert.equal(lookRequest(mina, "海辺を歩く"), "主役の見た目: 栗色の髪を後ろでまとめている");
+  assert.match(lookRequest(mina, "ミナが海辺を歩く"), /^主役はミナ。/);
+  const look = lookRequest(mina, "海辺", { change: true });
+  assert.match(look, /次の見た目に変える/);
+  const image = { file: "x", prompt: `${look}\n海辺`, requests: [look, "海辺"] };
+  assert.deepEqual(imageRequests([{ role: "user", content: "海辺" }, { role: "assistant", content: "", imageSize: "square", image }]), [look, "海辺"]);
+});
+
+test("見た目に書いていない年齢も、画像の指示の確認に使う。別のキャラクターに変えても残る", () => {
+  const { about } = drawnCharacter({ id: "b", name: "ゲン", personality: "漁師" }, drawnCharacter({ id: "a", name: "ミナ", personality: "17歳の学生" }));
+  assert.equal(about, "17歳の学生\n漁師");
+  assert.match(rejectPrompt("下着で立つ", false, about), /作れません/);
+  assert.equal(rejectPrompt("海辺に立つ", false, about), null);
+  assert.equal(rejectPrompt("海辺に立つ", true, "性的な話も平気な30歳"), null);
 });

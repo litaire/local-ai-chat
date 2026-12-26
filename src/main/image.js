@@ -24,6 +24,8 @@ export class ImageMaker {
     Object.assign(this, { fetch, exe, modelsDir, imagesDir, models });
   }
 
+  get downloading() { return this.#downloading !== null; }
+
   #path(file) { return path.join(this.modelsDir, file.name); }
 
   find(id) {

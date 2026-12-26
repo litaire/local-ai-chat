@@ -1,10 +1,11 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, safeStorage, shell, utilityProcess, Menu } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, Notification, safeStorage, shell, utilityProcess, Menu } from "electron";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { Backup, recoverReplace } from "./backup.js";
 import { CATALOG, findInCatalog, recommendModel, temperatureFor } from "./catalog.js";
 import { decodeText } from "./decode.js";
 import { DocumentReader } from "./document-reader.js";
@@ -22,6 +23,7 @@ import { TAG_PROMPT, TRANSLATE_PROMPT, cleanTranslation, needsEnglish, rejectPro
 import { INTENT_PROMPT, INTENT_SCHEMA, asksForImage } from "./image-request.js";
 import { mentionsMemory, runMemoryTool } from "./memory.js";
 import { runProjectTool } from "./project.js";
+import { Storage } from "./storage.js";
 import { Store } from "./store.js";
 import { Updater, isNewer } from "./update.js";
 import { fallbackRequest, searchRequest } from "./web-request.js";
@@ -45,6 +47,13 @@ const imageMaker = new ImageMaker({
   exe: path.join(process.env.LOCALCHAT_SD_DIR ?? path.join(process.resourcesPath, "sd"), process.platform === "win32" ? "sd-cli.exe" : "sd-cli"),
 });
 const browser = new BrowserPane({ window: () => window, notify: (event) => notify(event) });
+const backup = new Backup(store, { version: app.getVersion(), checkFolder: async (folder, others) => folder === await fs.realpath(folder).catch(() => null) && (await fs.stat(folder)).isDirectory() && !folderProblem(folder, others) });
+const storage = new Storage({ store, imageMaker, previousDir: backup.previous });
+let backupRun = null; // バックアップの作成か読み込みを止めるための AbortController
+let backupFile = null; // 最後に作ったバックアップの場所
+let restored = null; // 復元の結果。画面を作り直した後に知らせる
+let modelDownloads = 0; // 受け取っている途中の、会話用のモデルの数
+let notification = null; // 表示中のWindowsの通知。押したことを受け取れるよう残しておく
 let imageRun = null; // { id, controller } 画像の作成中だけ存在する
 const notify = (event) => window?.webContents.send("engine-event", event);
 
@@ -64,6 +73,12 @@ function askUser(request) {
     confirming.answered = new Promise((done) => { confirming.done = done; });
     notify({ type: "confirm", requestId, request });
   });
+}
+
+/** 作業フォルダとして使えない理由。使えるなら null。others は、一緒に使うほかの作業フォルダ。 */
+function folderProblem(root, others) {
+  const { SystemRoot, ProgramFiles, ProgramData } = process.env;
+  return rejectRoot(root, [SystemRoot, ProgramFiles, process.env["ProgramFiles(x86)"], ProgramData, app.getPath("userData"), path.dirname(app.getPath("exe"))]) ?? rejectOverlap(root, others);
 }
 
 const setFolders = ({ chatId, projectId }, paths) => (chatId ? store.setChatFolders(chatId, paths) : store.setProjectFolders(projectId, paths));
@@ -421,9 +436,9 @@ async function translate(prompt, { tags, previous, settings, signal }) {
 /**
  * requests は、この画像に至るまでにユーザーが頼んだ文章。少しずつ頼まれても見落とさないよう、まとめて確かめる。
  * previous は、直す前の画像の { prompt, english }。seed を省くと、毎回違う絵になる。
- * base（{ file, change }）があれば、その画像を元に描き直す。
+ * base（{ file, change }）があれば、その画像を元に描き直す。about は、描くキャラクターの設定で、制限の確認だけに使う。
  */
-async function makeImage({ id, modelId, prompt, size, requests = [], previous, english = null, seed, base }) {
+async function makeImage({ id, modelId, prompt, size, requests = [], previous, english = null, seed, base, about }) {
   const controller = new AbortController();
   imageRun = { id, controller };
   try {
@@ -432,7 +447,7 @@ async function makeImage({ id, modelId, prompt, size, requests = [], previous, e
     const model = imageMaker.find(modelId);
     if (!await imageMaker.isInstalled(modelId)) throw new Error("画像を作るモデルがありません。「モデル」からダウンロードしてください。");
     const check = () => {
-      const refused = rejectPrompt([...requests, prompt, english ?? ""].join("\n"), model.filter);
+      const refused = rejectPrompt([...requests, prompt, english ?? ""].join("\n"), model.filter, about);
       if (refused) throw new Error(refused);
     };
     check();
@@ -465,6 +480,47 @@ async function makeImage({ id, modelId, prompt, size, requests = [], previous, e
   } finally {
     imageRun = null;
   }
+}
+
+/** 時間のかかるバックアップの処理。進み具合を画面に出し、途中で止められるようにする。 */
+function runBackup(task) {
+  return exclusively(async () => {
+    backupRun = new AbortController();
+    let lastSent = 0;
+    try {
+      return await task({ signal: backupRun.signal, onProgress: (progress) => {
+        if (Date.now() - lastSent < 100) return;
+        lastSent = Date.now();
+        notify({ type: "backup", progress });
+      } });
+    } finally {
+      backupRun = null;
+    }
+  });
+}
+
+/** 入れ替えたデータで画面を作り直す。 */
+async function reloadAll() {
+  nativeTheme.themeSource = (await store.getSettings()).theme;
+  setImmediate(() => window?.webContents.reload()); // 先に、画面へ結果を返す
+}
+
+function focusWindow() {
+  if (window?.isMinimized()) window.restore();
+  window?.show();
+  window?.focus();
+}
+
+/** 別のアプリを使っている間に終わったことを、Windowsの通知で知らせる。押すと、その会話を開く。 */
+async function notifyDone({ title, body, chatId }) {
+  if (!window || window.isFocused() || !Notification.isSupported() || !(await store.getSettings()).notify) return;
+  notification?.close();
+  notification = new Notification({ title: String(title), body: String(body) });
+  notification.on("click", () => {
+    focusWindow();
+    notify({ type: "open-chat", chatId });
+  });
+  notification.show();
 }
 
 /** 回答と画像は、GPUを取り合わないよう1つずつ作る。 */
@@ -528,6 +584,48 @@ const api = {
   updateMemory: (item) => store.updateMemory(item),
   deleteMemory: (id) => store.deleteMemory(id),
   clearMemories: () => store.clearMemories(),
+  listFavorites: () => store.listFavorites(),
+  saveFavorite: (favorite) => store.saveFavorite(favorite),
+  deleteFavorite: (id) => store.deleteFavorite(id),
+  notifyDone,
+  createBackup: () => runBackup(async (options) => {
+    const { filePath } = await dialog.showSaveDialog(window, {
+      title: "バックアップを保存", defaultPath: path.join(app.getPath("documents"), `ローカルAIチャット バックアップ ${new Date().toLocaleDateString("sv-SE")}.tar`), filters: [{ name: "バックアップ", extensions: ["tar"] }],
+    });
+    if (!filePath) return { cancelled: true };
+    const result = await backup.create(filePath, options);
+    if (!result.cancelled) backupFile = filePath;
+    return result;
+  }),
+  openBackup: () => runBackup(async (options) => {
+    const { filePaths } = await dialog.showOpenDialog(window, { title: "バックアップを選ぶ", filters: [{ name: "バックアップ", extensions: ["tar"] }], properties: ["openFile"] });
+    return filePaths.length ? backup.open(filePaths[0], options) : { cancelled: true };
+  }),
+  applyBackup: (mode) => exclusively(async () => {
+    restored = { mode, ...await (mode === "replace" ? backup.replace() : backup.merge()) };
+    await reloadAll();
+  }),
+  closeBackup: () => backup.close(),
+  cancelBackup: () => { backupRun?.abort(); },
+  undoRestore: () => exclusively(async () => {
+    await backup.undo();
+    restored = { mode: "undo" };
+    await reloadAll();
+  }),
+  showBackup: () => { if (backupFile) shell.showItemInFolder(backupFile); },
+  /** 復元の結果を、1回だけ返す。 */
+  takeRestored: () => {
+    const result = restored;
+    restored = null;
+    return result;
+  },
+  inspectStorage: async () => ({ ...await storage.inspect(), previousTime: await backup.previousTime() }),
+  removeStrayImages: () => exclusively(() => storage.removeStrayImages()),
+  removeLeftovers: () => exclusively(() => {
+    if (modelDownloads || imageMaker.downloading) throw new Error("ダウンロードが終わってから消してください");
+    return storage.removeLeftovers();
+  }),
+  removePrevious: () => exclusively(() => backup.removePrevious()),
   listModels: () => store.listModels(),
   /** 入力が始まった時点でモデルを読み込んでおき、送信後の待ち時間を減らす。 */
   prepare: () => whenSelected(async () => {
@@ -606,8 +704,7 @@ const api = {
     });
     if (!filePaths.length) return;
     const root = await fs.realpath(filePaths[0]);
-    const { SystemRoot, ProgramFiles, ProgramData } = process.env;
-    const reason = rejectRoot(root, [SystemRoot, ProgramFiles, process.env["ProgramFiles(x86)"], ProgramData, app.getPath("userData"), path.dirname(app.getPath("exe"))]) ?? rejectOverlap(root, paths);
+    const reason = folderProblem(root, paths);
     if (reason) throw new Error(reason);
     await setFolders({ chatId, projectId }, [...paths, root]);
   },
@@ -620,7 +717,8 @@ const api = {
   downloadModel: async (id) => {
     const item = CATALOG.find((m) => m.id === id);
     if (!item) throw new Error("不明なモデルです");
-    const result = await downloader.call("download", { id, uri: item.uri, dirPath: store.modelsDir });
+    modelDownloads++;
+    const result = await downloader.call("download", { id, uri: item.uri, dirPath: store.modelsDir }).finally(() => { modelDownloads--; });
     return result.cancelled ? result : { file: path.basename(result.file) };
   },
   cancelDownload: (id) => downloader.call("cancelDownload", { id }),
@@ -670,10 +768,7 @@ for (const [name, handler] of Object.entries(api)) {
   });
 }
 
-app.on("second-instance", () => {
-  if (window?.isMinimized()) window.restore();
-  window?.focus();
-});
+app.on("second-instance", focusWindow);
 app.on("window-all-closed", () => app.quit());
 app.on("before-quit", () => {
   imageRun?.controller.abort();
@@ -700,6 +795,8 @@ async function checkVcRuntime() {
 
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
+  app.setAppUserModelId("jp.localaichat.app"); // インストーラーが作るショートカットと同じ値。Windowsの通知に必要
+  await recoverReplace(app.getPath("userData")).catch(() => {});
   await store.init();
   nativeTheme.themeSource = (await store.getSettings()).theme;
   createWindow();

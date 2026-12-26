@@ -134,7 +134,7 @@ await page.fill("#search", "");
 await page.click("#new-chat");
 await pick("ゲンさん");
 await page.click("#screen-image");
-assert.equal(await page.locator("#character").isVisible(), false);
+assert.equal(await page.locator("#character").innerText(), "キャラクター: なし"); // 「画像」で選ぶキャラクターは別
 await page.click("#screen-chat");
 assert.match(await page.locator("#character").innerText(), /ゲンさん/);
 await page.click("#new-chat");
