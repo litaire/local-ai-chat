@@ -1,4 +1,4 @@
-// おすすめモデル。sizeGB は配布ページ記載のおおよそのサイズ。
+// おすすめモデル。sizeGB は配布ページ記載のおおよそのサイズ。weakAtSearch は、検索の機能を自分では呼び出せないモデル。
 export const CATALOG = [
   {
     id: "gemma4-e2b", name: "Gemma 4 E2B", tier: "軽量", sizeGB: 2.6, license: "Apache 2.0",
@@ -36,25 +36,29 @@ export const CATALOG = [
     description: "VRAM 16GB＋メモリ32GB向け。最も高品質だが、VRAMに収まらない分は遅くなる",
   },
   {
-    id: "nemo-aurora", name: "NemoAurora RP 12B", tier: "創作・ロールプレイ", sizeGB: 7.5, license: "CC BY-NC 4.0（商用利用は不可）",
+    id: "nemo-aurora", weakAtSearch: true, name: "NemoAurora RP 12B", tier: "創作・ロールプレイ", sizeGB: 7.5, license: "CC BY-NC 4.0（商用利用は不可）",
     licenseUrl: "https://huggingface.co/Aratako/NemoAurora-RP-12B",
     uri: "hf:Aratako/NemoAurora-RP-12B-GGUF:Q4_K_M",
     description: "日本語の物語や、役になりきる会話が得意。VRAM 12GB以上のPC向けで、8GBでは一部がCPUで動いて遅くなる。設定の「回答のランダムさ」は低め（0.3前後）がおすすめ",
   },
   {
     // v1.3は、元のモデルが壊れていて文章にならない（2026-12-25に2つの配布元で確認）
-    id: "nemo-rpmax", name: "Mistral Nemo 12B RPMax v1.2", tier: "創作・ロールプレイ", sizeGB: 7.5, license: "Apache 2.0",
+    id: "nemo-rpmax", weakAtSearch: true, name: "Mistral Nemo 12B RPMax v1.2", tier: "創作・ロールプレイ", sizeGB: 7.5, license: "Apache 2.0",
     licenseUrl: "https://huggingface.co/ArliAI/Mistral-Nemo-12B-ArliAI-RPMax-v1.2",
     uri: "hf:ArliAI/Mistral-Nemo-12B-ArliAI-RPMax-v1.2-GGUF:Q4_K_M",
     description: "言い回しの繰り返しを減らした、物語や役になりきる会話向け。英語が中心で、日本語も使える。VRAM 12GB以上のPC向けで、8GBでは遅くなる",
   },
 ];
 
+const bareName = (file) => file?.replace(/\.gguf$/i, "").replace(/^hf_[^_]+_/, "") ?? "";
+
+/** ファイル名に合う、一覧のモデル。 */
+export const findInCatalog = (file) => CATALOG.find(({ uri }) => bareName(file).toLowerCase().startsWith(uri.split(/[/:]/)[2].replace(/-GGUF$/, "").toLowerCase()));
+
 /** 画面に出す、短いモデル名。一覧にあるモデルならその名前、ほかはファイル名から配布者と量子化の種類を除く。 */
 export function shortModelName(file) {
-  const name = file?.replace(/\.gguf$/i, "").replace(/^hf_[^_]+_/, "") ?? "";
-  const known = CATALOG.find(({ uri }) => name.toLowerCase().startsWith(uri.split(/[/:]/)[2].replace(/-GGUF$/, "").toLowerCase()));
-  return known?.name ?? name.replace(/[-._](UD-)?(I?Q\d\w*|BF16|F16)$/i, "");
+  const name = bareName(file);
+  return findInCatalog(file)?.name ?? name.replace(/[-._](UD-)?(I?Q\d\w*|BF16|F16)$/i, "");
 }
 
 const GB = 1024 ** 3;

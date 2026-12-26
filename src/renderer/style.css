@@ -129,3 +129,4 @@ progress { width: 100%; accent-color: var(--accent); }
 .project textarea { width: 100%; resize: vertical; } .project .note { margin: 4px 0 8px; } .project .model { padding: 6px 0; }
 #hardware { white-space: pre-line; }
 .project #project-folder { margin: 4px 0; overflow-wrap: anywhere; }
+#web-advice { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; font-size: 13px; color: var(--muted); } #web-advice[hidden] { display: none; } #web-advice button { padding: 2px 10px; font-size: 13px; }

@@ -7,6 +7,7 @@ import { projectFilesPrompt, projectInstructions } from "./project.js";
 import { IMAGE_ANSWER_PROMPT, IMAGE_GUIDE_PROMPT } from "./image-request.js";
 import { MEMORY_EDIT_PROMPT, MEMORY_OFF_PROMPT, memoryPrompt } from "./memory.js";
 import { FILE_TOOLS, MEMORY_TOOLS, PROJECT_TOOLS, WEB_TOOLS, filePrompt, webPrompt } from "./tool-defs.js";
+import { ASK_PLACE, NOTHING_FOUND, SEARCH_PLAN_SCHEMA, chooseQuery, onlyAnnounces, searchFailed, searchPlanPrompt, searchPlanQuestion, withResults } from "./web-request.js";
 
 const port = process.parentPort;
 const send = (message) => port.postMessage(message);
@@ -18,6 +19,7 @@ let loading = null; // 読み込み中の Promise
 let generating = null; // { id, controller }
 const MAX_TOOL_CALLS = 25;
 const LARGE_MODEL_BYTES = 6e9;
+const MAX_SEARCH_TEMPERATURE = 0.3; // 検索結果の数字や名前を取り違えないようにする
 const toolCalls = new Map(); // toolId -> 結果を受け取る関数
 let nextToolId = 1;
 const downloads = new Map(); // id -> AbortController
@@ -96,10 +98,10 @@ async function loadModel({ modelPath, contextSize, gpu }, signal) {
   }
 }
 
-/** ファイル操作とWeb検索は本体側に依頼し、結果だけを受け取る。 */
-function buildFunctions(defs, id, signal, readLimit, onTool) {
+/** ファイル操作とWeb検索を本体側に依頼し、結果だけを受け取る関数を作る。 */
+function toolRequester(id, signal, readLimit, onTool) {
   let count = 0;
-  const request = (name, params) => new Promise((resolve) => {
+  return (name, params) => new Promise((resolve) => {
     if (++count > MAX_TOOL_CALLS) return resolve({ error: "1回の回答で使える操作の上限に達しました。ここまでの結果をまとめてください" });
     const toolId = nextToolId++;
     const startedAt = performance.now();
@@ -115,7 +117,48 @@ function buildFunctions(defs, id, signal, readLimit, onTool) {
     toolCalls.set(toolId, finish);
     send({ type: "tool-call", id, toolId, name, params, readLimit });
   });
-  return Object.fromEntries(Object.entries(defs).map(([name, def]) => [name, { ...def, handler: (params) => request(name, cleanQuery(params)) }]));
+}
+
+const buildFunctions = (defs, request) => Object.fromEntries(Object.entries(defs).map(([name, def]) => [name, { ...def, handler: (params) => request(name, cleanQuery(params)) }]));
+
+/** 決まった形のJSONを1つ書かせる。 */
+async function askJson({ model, sequence }, { system, question, schema, signal, maxTokens }) {
+  const chatWrapper = resolveChatWrapper(model, {
+    warningLogs: false,
+    customWrapperSettings: { qwen: { thoughts: "discourage" }, gemma4: { reasoning: false }, harmony: { reasoningEffort: "low" } },
+  });
+  const grammar = await llama.createGrammarForJsonSchema(schema);
+  const session = new LlamaChatSession({ contextSequence: sequence, chatWrapper, systemPrompt: system });
+  try {
+    return grammar.parse(await session.prompt(question, { signal, grammar, temperature: 0, maxTokens, budgets: { thoughtTokens: 0 } }));
+  } finally {
+    session.dispose({ disposeSequence: false });
+  }
+}
+
+/**
+ * モデルに任せず、アプリが検索する。検索を呼び出さずに「調べます」とだけ答えるモデルがあるため。
+ * 結果を使って答えられるなら { results, page }、決まった文章で答えるなら { reply }、許可されなければ { denied } を返す。
+ */
+async function searchFirst({ id, search, messages, web, facts, request, signal }) {
+  send({ type: "stage", id, stage: "search-plan" });
+  const plan = await askJson(loaded, {
+    system: searchPlanPrompt(web.today), question: searchPlanQuestion(messages, facts), schema: SEARCH_PLAN_SCHEMA, signal, maxTokens: 150,
+  }).catch((error) => {
+    if (signal.aborted) throw error;
+    return null; // 言葉を決められなくても、質問の文章で検索する
+  });
+  const query = chooseQuery(search, plan, messages, facts);
+  if (!query) return { reply: ASK_PLACE };
+  const { results, error, denied } = await request("web_search", { query, kind: search.kind });
+  signal.throwIfAborted();
+  if (denied) return { denied };
+  if (error) return { reply: searchFailed(error) };
+  if (!results.length) return { reply: NOTHING_FOUND };
+  // 自分でページを開けないモデルのために、いちばん関係のありそうなページを読んでおく
+  const page = web.weak ? await request("web_read", { url: results[0].url }) : null;
+  signal.throwIfAborted();
+  return { results, page: page?.content ? page : null };
 }
 
 async function generate({ id, messages, settings, modelPath, folders, project, web, memory, imageTopic }) {
@@ -132,84 +175,123 @@ async function generate({ id, messages, settings, modelPath, folders, project, w
     const attached = attachedFiles(messages);
     const attachedLength = attached.reduce((sum, file) => sum + file.text.length, 0);
     const namesOnly = attachedLength > context.contextSize * 8 || attached.reduce((sum, file) => sum + countTokens(file.text), 0) > context.contextSize * 0.4;
-    const { prompt } = toPrompt(messages, "", { namesOnly });
-    const promptTokens = countTokens(prompt);
+    const { prompt: question } = toPrompt(messages, "", { namesOnly });
+    const questionTokens = countTokens(question);
     const projectFiles = [...(namesOnly ? attached : []), ...(project?.files ?? [])];
     // 参考ファイルは、収まるなら全文を渡し、長ければツールで必要な部分だけを読ませる
     const fullFiles = projectFiles.length ? projectFilesPrompt(projectFiles, { full: true }) : "";
-    const projectTools = namesOnly || fullFiles.length > context.contextSize * 8 || countTokens(fullFiles) + promptTokens > context.contextSize * 0.5;
-    const useTools = Boolean(folders || web || memory?.canEdit || (projectFiles.length && projectTools));
-    // 考える過程がないと、モデルがツールを呼び出さずに済ませてしまうことが多い
-    const thinking = settings.thinking || useTools;
-    const system = [
-      settings.systemPrompt,
-      memory?.texts.length && memoryPrompt(memory.texts),
-      project && projectInstructions(project),
-      projectFiles.length && (projectTools ? projectFilesPrompt(projectFiles, { full: false }) : fullFiles),
-      folders && filePrompt(folders.names, folders.files),
-      web && webPrompt(web.today),
-      memory?.canEdit && MEMORY_EDIT_PROMPT,
-      memory?.off && MEMORY_OFF_PROMPT,
-      { guide: IMAGE_GUIDE_PROMPT, answer: IMAGE_ANSWER_PROMPT }[imageTopic],
-    ].filter(Boolean).join("\n\n");
-    const { history } = toPrompt(messages, system, { namesOnly });
-    if (promptTokens + countTokens(system) > context.contextSize * 0.75) {
-      throw new Error("入力が長すぎます。添付、文章、指示を減らすか、設定でコンテキスト長を増やしてください。");
-    }
-    let chatWrapper = resolveChatWrapper(model, {
-      warningLogs: false,
-      customWrapperSettings: {
-        qwen: { thoughts: thinking ? "auto" : "discourage" },
-        gemma4: { reasoning: thinking },
-        harmony: { reasoningEffort: thinking ? "high" : "low" },
-      },
-    });
-    if (useTools && chatWrapper.wrapperName === "Gemma 4") chatWrapper = new Gemma4ToolChatWrapper({ reasoning: thinking });
-    // Web検索だけなら、回答を早く始められるよう短くする。Gemma 4の12B以上は、考えなくても正しく検索できる
-    const webOnly = !folders && !(projectFiles.length && projectTools);
-    const toolThoughtTokens = !webOnly ? 1024 : chatWrapper.wrapperName === "Gemma 4" && model.size > LARGE_MODEL_BYTES ? 0 : 512;
-    session = new LlamaChatSession({ contextSequence: sequence, chatWrapper });
-    session.setChatHistory(history);
-    send({ type: "status", id, status: "generating" });
-    let tokens = 0;
-    let firstTokenAt = 0;
-    let lastTokenAt = 0;
-    let writingMs = 0; // 検索や確認の待ち時間を除いた、文章を書いていた時間
+    const projectTools = projectFiles.length > 0 && (namesOnly || fullFiles.length > context.contextSize * 8 || countTokens(fullFiles) + questionTokens > context.contextSize * 0.5);
+
     let toolMs = 0;
-    const onTool = (ms) => {
+    let lastTokenAt = 0;
+    let webUsed = false;
+    const ask = toolRequester(id, controller.signal, Math.floor(context.contextSize * 0.25), (ms) => {
       lastTokenAt = 0;
       toolMs += ms;
-    };
-    const result = await session.promptWithMeta(prompt, {
-      signal: controller.signal,
-      stopOnAbortSignal: true,
-      temperature: settings.temperature,
-      maxTokens: settings.maxTokens,
-      ...(useTools && {
-        functions: buildFunctions({ ...(folders && FILE_TOOLS), ...(projectFiles.length && projectTools && PROJECT_TOOLS), ...(web && WEB_TOOLS), ...(memory?.canEdit && MEMORY_TOOLS) }, id, controller.signal, Math.floor(context.contextSize * 0.25), onTool),
-        documentFunctionParams: true,
-        maxParallelFunctionCalls: 1,
-      }),
-      topP: 0.95,
-      topK: 64,
-      // gpt-oss は思考を完全には切れないため、上限は設けず reasoningEffort で抑える
-      budgets: settings.thinking || chatWrapper.wrapperName === "Harmony" ? undefined : { thoughtTokens: useTools ? toolThoughtTokens : 0 },
-      onResponseChunk: (chunk) => {
-        const now = performance.now();
-        firstTokenAt ||= now;
-        if (lastTokenAt) {
-          writingMs += now - lastTokenAt;
-          tokens += chunk.tokens.length;
-        }
-        lastTokenAt = now;
-        if (chunk.text) send({ type: "chunk", id, kind: chunk.type === "segment" ? "thought" : "text", text: chunk.text });
-      },
     });
-    return {
-      stopReason: result.stopReason,
-      tokensPerSecond: tokens && writingMs ? tokens / (writingMs / 1000) : null,
-      stats: { ...info, waitMs: readyAt - startedAt, readMs: firstTokenAt ? firstTokenAt - readyAt : null, toolMs, tokens },
+    const request = (name, params) => {
+      if (name.startsWith("web_")) webUsed = true;
+      return ask(name, params);
     };
+
+    /** found は、アプリが先に検索した結果。なければ、検索するかどうかをモデルに任せる。 */
+    const answer = async (found) => {
+      const prompt = found?.results ? withResults(question, found) : question;
+      // 検索を任せられないモデルには、結果だけを渡して答えさせる
+      const webTools = web && !(found?.results && web.weak);
+      const useTools = Boolean(folders || webTools || memory?.canEdit || projectTools);
+      // 考える過程がないと、モデルがツールを呼び出さずに済ませてしまうことが多い
+      const thinking = settings.thinking || useTools;
+      const system = [
+        settings.systemPrompt,
+        memory?.texts.length && memoryPrompt(memory.texts),
+        project && projectInstructions(project),
+        projectFiles.length && (projectTools ? projectFilesPrompt(projectFiles, { full: false }) : fullFiles),
+        folders && filePrompt(folders.names, folders.files),
+        web && (webTools ? webPrompt(web.today) : `今日は${web.today}です。`),
+        memory?.canEdit && MEMORY_EDIT_PROMPT,
+        memory?.off && MEMORY_OFF_PROMPT,
+        { guide: IMAGE_GUIDE_PROMPT, answer: IMAGE_ANSWER_PROMPT }[imageTopic],
+      ].filter(Boolean).join("\n\n");
+      const { history } = toPrompt(messages, system, { namesOnly });
+      if (countTokens(prompt) + countTokens(system) > context.contextSize * 0.75) {
+        throw new Error("入力が長すぎます。添付、文章、指示を減らすか、設定でコンテキスト長を増やしてください。");
+      }
+      let chatWrapper = resolveChatWrapper(model, {
+        warningLogs: false,
+        customWrapperSettings: {
+          qwen: { thoughts: thinking ? "auto" : "discourage" },
+          gemma4: { reasoning: thinking },
+          harmony: { reasoningEffort: thinking ? "high" : "low" },
+        },
+      });
+      if (useTools && chatWrapper.wrapperName === "Gemma 4") chatWrapper = new Gemma4ToolChatWrapper({ reasoning: thinking });
+      // Web検索だけなら、回答を早く始められるよう短くする。Gemma 4の12B以上は、考えなくても正しく検索できる
+      const webOnly = !folders && !projectTools;
+      const toolThoughtTokens = !webOnly ? 1024 : chatWrapper.wrapperName === "Gemma 4" && model.size > LARGE_MODEL_BYTES ? 0 : 512;
+      session?.dispose({ disposeSequence: false });
+      session = new LlamaChatSession({ contextSequence: sequence, chatWrapper });
+      session.setChatHistory(history);
+      send({ type: "status", id, status: "generating" });
+      const promptedAt = performance.now();
+      let tokens = 0;
+      let firstTokenAt = 0;
+      let writingMs = 0; // 検索や確認の待ち時間を除いた、文章を書いていた時間
+      let text = "";
+      lastTokenAt = 0;
+      const result = await session.promptWithMeta(prompt, {
+        signal: controller.signal,
+        stopOnAbortSignal: true,
+        temperature: found?.results ? Math.min(settings.temperature, MAX_SEARCH_TEMPERATURE) : settings.temperature,
+        maxTokens: settings.maxTokens,
+        ...(useTools && {
+          functions: buildFunctions({ ...(folders && FILE_TOOLS), ...(projectTools && PROJECT_TOOLS), ...(webTools && WEB_TOOLS), ...(memory?.canEdit && MEMORY_TOOLS) }, request),
+          documentFunctionParams: true,
+          maxParallelFunctionCalls: 1,
+        }),
+        topP: 0.95,
+        topK: 64,
+        // gpt-oss は思考を完全には切れないため、上限は設けず reasoningEffort で抑える
+        budgets: settings.thinking || chatWrapper.wrapperName === "Harmony" ? undefined : { thoughtTokens: useTools ? toolThoughtTokens : 0 },
+        onResponseChunk: (chunk) => {
+          const now = performance.now();
+          firstTokenAt ||= now;
+          if (lastTokenAt) {
+            writingMs += now - lastTokenAt;
+            tokens += chunk.tokens.length;
+          }
+          lastTokenAt = now;
+          if (!chunk.text) return;
+          if (chunk.type !== "segment") text += chunk.text;
+          send({ type: "chunk", id, kind: chunk.type === "segment" ? "thought" : "text", text: chunk.text });
+        },
+      });
+      return {
+        text,
+        stopReason: result.stopReason,
+        tokensPerSecond: tokens && writingMs ? tokens / (writingMs / 1000) : null,
+        stats: { ...info, waitMs: readyAt - startedAt, readMs: firstTokenAt ? firstTokenAt - promptedAt : null, toolMs, tokens },
+      };
+    };
+
+    const searchAndAnswer = async (search) => {
+      const facts = [...(memory?.texts ?? []), project?.instructions, settings.systemPrompt].filter(Boolean);
+      const found = await searchFirst({ id, search, messages, web, facts, request, signal: controller.signal });
+      if (!found.reply) return answer(found);
+      send({ type: "chunk", id, kind: "text", text: found.reply });
+      return { stopReason: "eogToken", tokensPerSecond: null };
+    };
+
+    if (web?.search) {
+      const { text: _text, ...result } = await searchAndAnswer(web.search);
+      return result;
+    }
+    const { text, ...result } = await answer(null);
+    if (!web || webUsed || result.stopReason === "abort" || !onlyAnnounces(text)) return result;
+    // 「調べます」とだけ言って終わったら、その返事を取り消し、検索して答え直す
+    send({ type: "retry", id });
+    const { text: _text, ...retried } = await searchAndAnswer(web.fallback);
+    return retried;
   } catch (error) {
     if (controller.signal.aborted) return { stopReason: "abort", tokensPerSecond: null };
     throw error;
@@ -224,22 +306,13 @@ async function decide({ id, modelPath, settings, system, question, schema }) {
   if (generating) throw new Error("別の回答を生成中です");
   const controller = new AbortController();
   generating = { id, controller };
-  let session;
   try {
-    const { model, sequence } = await ensureModel({ modelPath, contextSize: settings.contextSize, gpu: settings.gpu }, controller.signal);
-    const chatWrapper = resolveChatWrapper(model, {
-      warningLogs: false,
-      customWrapperSettings: { qwen: { thoughts: "discourage" }, gemma4: { reasoning: false }, harmony: { reasoningEffort: "low" } },
-    });
-    const grammar = await llama.createGrammarForJsonSchema(schema);
-    session = new LlamaChatSession({ contextSequence: sequence, chatWrapper, systemPrompt: system });
-    const text = await session.prompt(question, { signal: controller.signal, grammar, temperature: 0, maxTokens: 800, budgets: { thoughtTokens: 0 } });
-    return grammar.parse(text);
+    const current = await ensureModel({ modelPath, contextSize: settings.contextSize, gpu: settings.gpu }, controller.signal);
+    return await askJson(current, { system, question, schema, signal: controller.signal, maxTokens: 800 });
   } catch (error) {
     if (controller.signal.aborted) return null;
     throw error;
   } finally {
-    session?.dispose({ disposeSequence: false });
     generating = null;
   }
 }
