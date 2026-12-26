@@ -94,7 +94,7 @@ export const IMAGE_MODELS = [
     ],
   },
   {
-    id: "sdxl", name: "Stable Diffusion XL", license: "CreativeML Open RAIL++-M", licenseUrl: "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/blob/main/LICENSE.md", steps: 25, changeRange: [0.1, 0.9],
+    id: "sdxl", name: "Stable Diffusion XL", license: "CreativeML Open RAIL++-M", licenseUrl: "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/blob/main/LICENSE.md", steps: 25, changeRange: [0.55, 0.95],
     description: "2023年からの定番モデル。英語の指示だけに対応するため、日本語は会話用のモデルで英語に直してから描きます。文字は苦手です。VRAM 8GB以上がおすすめです",
     english: true,
     options: ["--cfg-scale", "7.0", "--sampling-method", "euler_a", "--negative-prompt", "blurry, low quality, deformed, watermark"],
@@ -107,7 +107,7 @@ export const IMAGE_MODELS = [
     ],
   },
   {
-    id: "animagine-xl", name: "Animagine XL 4.0", license: "CreativeML Open RAIL++-M", licenseUrl: "https://huggingface.co/cagliostrolab/animagine-xl-4.0", steps: 28, changeRange: [0.1, 0.9],
+    id: "animagine-xl", name: "Animagine XL 4.0", license: "CreativeML Open RAIL++-M", licenseUrl: "https://huggingface.co/cagliostrolab/animagine-xl-4.0", steps: 28, changeRange: [0.55, 0.95],
     description: `アニメ風のイラスト向け。イラスト用の3つの中では、使用条件がゆるく、迷ったらこれがおすすめです。${ILLUSTRATION_NOTE}`,
     english: true, tags: true, quality: "safe, masterpiece, high score, great score, absurdres",
     options: ["--cfg-scale", "5.0", "--sampling-method", "euler_a", "--negative-prompt", "nsfw, lowres, bad anatomy, bad hands, text, error, missing finger, extra digits, fewer digits, cropped, worst quality, low quality, low score, bad score, average score, signature, watermark, username, blurry"],
@@ -120,7 +120,7 @@ export const IMAGE_MODELS = [
     ],
   },
   {
-    id: "illustrious-xl", name: "Illustrious XL 2.0", license: "CreativeML Open RAIL-M", licenseUrl: "https://huggingface.co/OnomaAIResearch/Illustrious-XL-v2.0", steps: 28, changeRange: [0.1, 0.9],
+    id: "illustrious-xl", name: "Illustrious XL 2.0", license: "CreativeML Open RAIL-M", licenseUrl: "https://huggingface.co/OnomaAIResearch/Illustrious-XL-v2.0", steps: 28, changeRange: [0.55, 0.95],
     description: `多くのイラスト用モデルの元になっているモデル。素材に近い仕上がりで、画風は指示しだいです。${ILLUSTRATION_NOTE}`,
     english: true, tags: true, quality: "masterpiece, best quality, absurdres, newest",
     options: ["--cfg-scale", "6.0", "--sampling-method", "euler_a", "--negative-prompt", "nsfw, worst quality, low quality, lowres, bad anatomy, bad hands, extra digits, text, signature, watermark, username, blurry"],
@@ -133,7 +133,7 @@ export const IMAGE_MODELS = [
     ],
   },
   {
-    id: "noobai-xl", name: "NoobAI XL 1.1", license: "Fair AI Public License 1.0-SD（商用利用は不可）", licenseUrl: "https://huggingface.co/Laxhar/noobai-XL-1.1", steps: 28, changeRange: [0.1, 0.9],
+    id: "noobai-xl", name: "NoobAI XL 1.1", license: "Fair AI Public License 1.0-SD（商用利用は不可）", licenseUrl: "https://huggingface.co/Laxhar/noobai-XL-1.1", steps: 28, changeRange: [0.55, 0.95],
     description: `Illustriousを元に、さらに多くのイラストで学習したモデル。作った画像も含めて、商用には使えません。${ILLUSTRATION_NOTE}`,
     terms: "NoobAI XLは、配布元の使用条件に同意すると使えます。主な内容は次のとおりです。\n・モデルも、作った画像も、商用利用や収益化はできない\n・嫌がらせ、偽情報、違法な目的に使わない\n・倫理に反する内容や、人を不快にさせる内容を作らない\n・モデルを改造して配るときは、同じ条件で公開する\n\n全文は、モデル画面の「Fair AI Public License 1.0-SD」から読めます。同意してダウンロードしますか？",
     english: true, tags: true, quality: "masterpiece, best quality, newest, absurdres, highres, safe",
