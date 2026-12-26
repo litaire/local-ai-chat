@@ -34,7 +34,12 @@ const calls = () => fs.readFile(path.join(dataDir, "calls.txt"), "utf8").then((t
 const last = async (flag) => { const args = (await calls()).at(-1); const at = args.indexOf(flag); return at < 0 ? null : args[at + 1]; };
 const send = async (text) => { await page.fill("#input", text); await page.press("#input", "Enter"); };
 const idle = () => page.waitForFunction(() => document.getElementById("send").textContent === "送信", null, { timeout: 120000 });
-const pictures = async (count) => { await page.waitForFunction((n) => document.querySelectorAll(".msg img.image").length === n, count, { timeout: 120000 }); await idle(); };
+/** 画像が count 枚になるまで待つ。失敗していたら、すぐに理由を出す。 */
+const pictures = async (count) => {
+  await page.waitForFunction((n) => document.querySelectorAll(".msg img.image").length === n || document.querySelector(".msg:last-child .error"), count, { timeout: 60000 });
+  assert.equal(await page.locator(".msg img.image").count(), count, await page.locator("#messages").innerText());
+  await idle();
+};
 const selectModel = async (id) => { await page.selectOption("#image-model-select", id); await page.waitForFunction(async (v) => (await window.api.getState()).settings.imageModel === v, id); };
 const lastImage = () => page.evaluate(async () => (await window.api.getChat((await window.api.listChats())[0].id)).messages.findLast((m) => m.image).image);
 const saved = (id) => page.evaluate(async (v) => (await window.api.getState()).settings.negatives[v], id);

@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { cleanFavorite } from "../src/main/favorites.js";
 import { ImageMaker } from "../src/main/image.js";
 import { IMAGE_MODELS } from "../src/main/image-models.js";
-import { cleanRephrase, guardNegative, rejectPrompt } from "../src/main/image-prompt.js";
+import { cleanNegative, cleanRephrase, guardNegative, rejectPrompt } from "../src/main/image-prompt.js";
 import { extraItems, moveNegative, splitItems } from "../src/main/negative.js";
 import { Store } from "../src/main/store.js";
 
@@ -52,6 +52,8 @@ test("言い換えから、物の名前や打ち消しが残ったものを除�
   assert.equal(cleanRephrase("裸眼、眼鏡なしの顔、帽子をかぶっていない頭、整えた髪、裸眼", ["眼鏡", "帽子"], "図書館の女性"), "裸眼、整えた髪");
   assert.equal(cleanRephrase("図書館の女性、裸眼", ["眼鏡"], "図書館の女性、写真"), "裸眼");
   assert.equal(cleanRephrase("襟元が露出したシャツ、開いた襟", ["ネクタイ"], "教室の男子学生"), "開いた襟"); // モデルの言葉選びのせいで、普通の依頼を断らない
+  assert.equal(cleanRephrase("彼女は日常の喧騒から逃れて静かな時間を持っている、裸眼、本棚、机、光", ["眼鏡"], "図書館の女性"), "裸眼、本棚");
+  assert.equal(cleanNegative("Glasses, hat, person, fedora, rainy street", 2), "Glasses, hat, person, fedora");
   assert.equal(cleanRephrase("clear eyes", ["眼鏡"], "図書館の女性"), "");
   assert.equal(cleanRephrase("bare eyes, no hat, without glasses", ["glasses"]), "bare eyes");
   assert.equal(cleanRephrase("眼鏡なし", ["眼鏡"], "女性"), "");

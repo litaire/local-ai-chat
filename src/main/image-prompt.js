@@ -97,27 +97,33 @@ export const negativeQuestion = (items) => `Unwanted things: ${items.join("、")
 /** ネガティブプロンプトが効かないモデルで、「入れたくないもの」を、それがない様子の言葉に言い換える。 */
 export const REPHRASE_PROMPT = `あなたは、画像の説明を補う係です。画像を作るAIは「〜なし」を理解できず、書かれた物を描いてしまいます。「入れたくないもの」が写っていない様子を、その物の名前を使わずに、見える姿の言葉に言い換えて result に書きます。
 - 入れたくない物の名前と、「なし」「ない」「無い」「避ける」は書かない。打ち消さずに、代わりに見えるもの（帽子なら髪、車なら空いた道）を書く
-- 項目ごとに短い言葉を1つ。「、」で区切る
+- 項目ごとに短い言葉を1つ。「、」で区切る。構図が変わらないよう、「顔」「頭」「素顔」は書かない
 - 「画像の説明」にある物や人は変えない。説明にない物や人を足さない
 - 「言語」に書かれた言語で書く
 
 例
-説明: 図書館の女性 / 入れたくないもの: 眼鏡、帽子 → 裸眼の素顔、髪がすべて見える頭
+説明: 図書館の女性 / 入れたくないもの: 眼鏡、帽子 → 裸眼、整えられた髪
 説明: 夜の街 / 入れたくないもの: 人、文字 → 静まり返った無人の通り、まっさらな壁
 説明: 海辺の犬 / 入れたくないもの: ぼやけ、雲 → 細部まで鮮明、晴れわたった青空
 説明: 駅前の通り / 入れたくないもの: 車、看板 → 広く空いた道路、すっきりした壁
-説明: a portrait of a man / 入れたくないもの: glasses、ひげ / 言語: English → bare eyes, clean-shaven smooth face`;
+説明: a portrait of a man / 入れたくないもの: glasses、ひげ / 言語: English → bare eyes, clean-shaven`;
 
 /** failed は、使えなかった前の答え。 */
 export const rephraseQuestion = (prompt, items, failed) => `説明: ${prompt}\n入れたくないもの: ${items.join("、")}\n言語: ${needsEnglish(prompt) ? "日本語" : "English"}${failed ? `\n\n前の答え「${failed}」は、物の名前や「ない」が残っているか、説明と言語が違うため、使えませんでした。見える物の様子だけで書き直してください。` : ""}`;
 
-/** 言い換えのうち、入れたくない物の名前や打ち消しが残ったものと、元の指示（prompt）のくり返しを除く。そのまま渡すと、かえって描かれてしまうため。制限にかかる言葉をモデルが選んだときも、その言葉だけを除く。 */
+const MAX_TAGS_PER_ITEM = 2;
+
+/** 「入れたくないもの」を英語にした答え。小さいモデルが、頼んでいない言葉を続けて書いた分は除く。 */
+export const cleanNegative = (text, count) => splitItems(cleanTranslation(text)).slice(0, count * MAX_TAGS_PER_ITEM).join(", ");
+
+/** 言い換えのうち、入れたくない物の名前や打ち消しが残ったものと、元の指示（prompt）のくり返しを除く。そのまま渡すと、かえって描かれてしまうため。制限にかかる言葉をモデルが選んだときも、その言葉だけを除く。長い文や多すぎる言葉は、元の指示を変えてしまうので使わない。 */
 export function cleanRephrase(text, items, prompt = "") {
   if (needsEnglish(prompt) !== needsEnglish(text)) return ""; // 小さいモデルは、違う言語で書くことがある
+  const longest = needsEnglish(prompt) ? 16 : 40;
   const names = items.map((item) => item.normalize("NFKC").toLowerCase());
   const kept = splitItems(text.replace(/。/g, "、")).filter((phrase) => {
     const plain = phrase.normalize("NFKC").toLowerCase();
-    return !names.some((name) => plain.includes(name)) && !prompt.includes(phrase) && (!rejectPrompt(`${prompt}\n${phrase}`, true) || rejectPrompt(prompt, true)) && !/なし$|無し|無い|ない|ません|ず$|\b(?:no|not|without|never|unwanted)\b/.test(plain);
+    return phrase.length <= longest && !names.some((name) => plain.includes(name)) && !prompt.includes(phrase) && (!rejectPrompt(`${prompt}\n${phrase}`, true) || rejectPrompt(prompt, true)) && !/なし$|無し|無い|ない|ません|ず$|\b(?:no|not|without|never|unwanted)\b/.test(plain);
   });
-  return [...new Set(kept)].join(needsEnglish(text) ? "、" : ", ");
+  return [...new Set(kept)].slice(0, items.length * MAX_TAGS_PER_ITEM).join(needsEnglish(text) ? "、" : ", ");
 }

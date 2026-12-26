@@ -20,7 +20,7 @@ import { attachedFiles } from "./history.js";
 import { ImageMaker } from "./image.js";
 import { MERGE_PROMPT, PLAN_PROMPT, PLAN_SCHEMA, isEcho, joinPrompts, mergeQuestion, planQuestion, previousImage } from "./image-plan.js";
 import {
-  NEGATIVE_PROMPT, PHRASE_SCHEMA, REPHRASE_PROMPT, TAG_PROMPT, TRANSLATE_PROMPT, cleanRephrase, cleanTranslation, guardNegative, needsEnglish, negativeQuestion, rejectPrompt,
+  NEGATIVE_PROMPT, PHRASE_SCHEMA, REPHRASE_PROMPT, TAG_PROMPT, TRANSLATE_PROMPT, cleanNegative, cleanRephrase, cleanTranslation, guardNegative, needsEnglish, negativeQuestion, rejectPrompt,
   rephraseQuestion, translateQuestion,
 } from "./image-prompt.js";
 import { INTENT_PROMPT, INTENT_SCHEMA, asksForImage } from "./image-request.js";
@@ -459,7 +459,9 @@ async function translateNegative(negative, { settings, signal }) {
   const foreign = items.filter(needsEnglish);
   if (!foreign.length) return items.join(", "); // 区切りだけが日本語
   if (!settings.modelFile) throw new Error("このモデルでは、「入れたくないもの」を英語に直す必要があります。会話用のモデルをダウンロードするか、英語で書いてください。");
-  const translated = cleanTranslation(await askPhrase({ system: NEGATIVE_PROMPT, question: negativeQuestion(foreign), settings, signal }));
+  // 小さいモデルは失敗することがあるため、画像の指示と同じ方法でも試す
+  const translated = cleanNegative(await askPhrase({ system: NEGATIVE_PROMPT, question: negativeQuestion(foreign), settings, signal }), foreign.length)
+    || cleanNegative(await translate(foreign.join("、"), { settings, signal }), foreign.length);
   if (!translated) throw new Error("「入れたくないもの」を英語に直せませんでした。もう一度試すか、英語で書いてください。");
   return [...items.filter((item) => !needsEnglish(item)), translated].join(", ");
 }
