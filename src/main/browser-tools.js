@@ -105,7 +105,8 @@ export class BrowserTools {
   /** 操作の後の動きが落ち着くのを待つ。許可のないサイトへ移ろうとして止めていたら、確認してから開く。 */
   async follow() {
     for (let i = 0; i < 5; i++) {
-      const { blocked, failed, refused } = await this.pane.settle();
+      const { blocked, failed, refused, notice } = await this.pane.settle();
+      if (notice) this.notice = notice; // ダウンロードの結果
       if (refused) throw new Error(REFUSED);
       if (!blocked) {
         if (failed) throw new Error(`ページを開けませんでした（${failed}）`);
@@ -123,6 +124,8 @@ export class BrowserTools {
     if (!url) return { ...(note && { note }), error: "まだページを開いていません。browser_open でURLを開いてください" };
     await this.ensureSite(url);
     const page = await this.pane.call("read", { part, near, scroll, limit: this.limit });
+    note = [this.notice, note].filter(Boolean).join("。");
+    this.notice = null;
     const more = page.part < page.parts ? `続きは browser_read で part に ${page.part + 1} を指定すると読めます` : "";
     return {
       url: page.url, title: page.title, ...(tabs.length > 1 && { tabs: tabs.map((t, i) => `${i + 1}: ${t.title || t.url}${t.active ? "（表示中）" : ""}`).join(" / ") }),

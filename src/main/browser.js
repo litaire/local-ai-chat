@@ -40,7 +40,7 @@ export class BrowserPane {
     this.active = null;
     this.bounds = null;
     this.signal = null; // 最後に始めたAIの操作の、停止の合図
-    this.run = null; // { allows, confirm, signal, postAllowed, asking }
+    this.run = null; // { allows, confirm, signal, postAllowed, asking, notice }
   }
 
   /* ---------- 準備 ---------- */
@@ -70,7 +70,8 @@ export class BrowserPane {
 
   /** AIの操作で始まったダウンロードは、止めておいて確認する。本人の操作なら、保存先を選ぶ画面が出る。 */
   async #download(item) {
-    const { signal, confirm } = this.run;
+    const { run } = this;
+    const { signal, confirm } = run;
     const name = path.basename(item.getFilename());
     const temp = path.join(app.getPath("temp"), `localchat-${randomUUID()}`);
     item.setSavePath(temp);
@@ -78,7 +79,10 @@ export class BrowserPane {
     const finished = new Promise((resolve) => { item.once("done", (_e, state) => resolve(state)); });
     try {
       const url = item.getURL();
-      const allowed = await confirm({ action: "browser-download", site: isWeb(url) ? siteOf(url) : "", url: url.slice(0, 500), name, size: item.getTotalBytes() });
+      const answered = confirm({ action: "browser-download", site: isWeb(url) ? siteOf(url) : "", url: url.slice(0, 500), name, size: item.getTotalBytes() });
+      // 答えが出る前にAIの回答が終わると、確認画面が閉じてしまうため、操作の側でも待つ
+      run.asking = answered.then((yes) => { run.notice = yes ? `「${name}」のダウンロードを始めました` : `ユーザーが許可しなかったため、「${name}」はダウンロードしていません`; }, () => {});
+      const allowed = await answered;
       if (!allowed || signal.aborted) return item.cancel();
       item.resume();
       if (await finished !== "completed") return this.notify({ type: "browser-message", text: `「${name}」をダウンロードできませんでした` });
@@ -255,7 +259,7 @@ export class BrowserPane {
   /** allows は、移動してよいURLかを答える関数。confirm は、本人に確認する関数。 */
   begin({ allows, confirm, signal }) {
     this.signal = signal;
-    this.run = { allows, confirm, signal, postAllowed: false, asking: null };
+    this.run = { allows, confirm, signal, postAllowed: false, asking: null, notice: null };
     signal.addEventListener("abort", () => contents(this.active)?.stop(), { once: true });
   }
 
@@ -309,6 +313,8 @@ export class BrowserPane {
     if (!tab.blocked && !tab.failed) await this.call("quiet").catch(() => {}); // 移動が始まって途切れたときは、次の確認で待つ
     if (tab.view.webContents.isLoadingMainFrame() && Date.now() < until) return this.settle();
     const { blocked, failed, refused } = tab;
+    const notice = this.run?.notice;
+    if (this.run) this.run.notice = null;
     tab.blocked = tab.failed = tab.refused = null;
     if (refused) {
       // 送信を取り消すとエラーの画面になるため、元のページを開き直す
@@ -316,7 +322,7 @@ export class BrowserPane {
       await this.settle();
       return { refused: true };
     }
-    return { blocked, failed };
+    return { blocked, failed, notice };
   }
 
   dispose() {

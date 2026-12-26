@@ -12,9 +12,10 @@ const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "ローカルAI-"));
 await fs.mkdir(path.join(dataDir, "models"));
 await fs.mkdir(path.join(dataDir, "downloads"));
 for (const name of ["gemma-4-12b-it-qat-UD-Q4_K_XL.gguf", "Mistral-Nemo-12B-ArliAI-RPMax-v1.2-Q4_K_M.gguf", "unused.gguf"]) await fs.writeFile(path.join(dataDir, "models", name), "");
+// SHOTS_DIR を指定すると、画面全体を2倍の細かさで撮る（xvfbの画面は 2800x1800x24 にする）
 const env = { ...process.env, LOCALCHAT_DATA_DIR: dataDir };
 delete env.NODE_OPTIONS;
-const app = await electron.launch({ args: [".", "--no-sandbox"], env });
+const app = await electron.launch({ args: [".", "--no-sandbox", ...(process.env.SHOTS_DIR ? ["--force-device-scale-factor=2"] : [])], env });
 const page = await app.firstWindow();
 page.setDefaultTimeout(12000);
 const errors = [];
@@ -100,6 +101,7 @@ const results = () => app.evaluate(() => globalThis.results);
 const requests = (method) => app.evaluate((_, m) => globalThis.requests.filter((r) => r.method === m), method);
 /** 確認画面が出るのを待ち、文章を確かめて答える。 */
 const confirm = async (pattern, allow = true, name = null) => {
+  await page.waitForTimeout(100);
   await page.waitForSelector("#confirm-dialog[open]", { timeout: 12000 }).catch(async (error) => {
     console.log(await page.locator("#messages").innerText(), JSON.stringify(await results()).slice(0, 1500));
     throw error;
@@ -107,6 +109,7 @@ const confirm = async (pattern, allow = true, name = null) => {
   const text = await page.locator("#confirm-dialog").innerText();
   assert.match(text, pattern);
   if (name) await shot(name);
+  if (/ダウンロード/.test(text)) await page.waitForTimeout(1500); // 迷っている間に、確認画面が閉じない
   await page.click(allow ? "#confirm-allow" : "#confirm-deny");
   await page.waitForFunction((before) => !document.getElementById("confirm-dialog").open || document.getElementById("confirm-dialog").innerText !== before, text);
 };
@@ -201,6 +204,7 @@ for (const allow of [false, true]) {
   await ask("カタログをダウンロードして", [["open", { url: SHOP }], ["click", { find: "カタログ" }]]);
   await confirm(/catalog\.pdf/, allow, allow ? null : "download");
   await done();
+  assert.match((await results())[1].note, allow ? /ダウンロードを始めました/ : /許可しなかった/);
   await page.waitForTimeout(500);
   assert.deepEqual(await fs.readdir(path.join(dataDir, "downloads")), allow ? ["catalog.pdf"] : []);
 }
