@@ -123,10 +123,15 @@ progress { width: 100%; accent-color: var(--accent); }
 .sources a { border: 1px solid var(--line); border-radius: 8px; padding: 1px 10px; text-decoration: none; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 [hidden] { display: none !important; }
 #prompt-text { white-space: pre-line; overflow-wrap: anywhere; }
-#project-bar { display: flex; margin-bottom: 6px; } #project-bar button { border: 0; padding: 2px 8px; font-size: 13px; color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#context-bar { display: flex; gap: 6px; margin-bottom: 6px; } #context-bar > button { padding: 2px 10px; font-size: 13px; white-space: nowrap; }
+#project-bar { display: flex; flex: 1; min-width: 0; } #project-bar button { border: 0; padding: 2px 8px; font-size: 13px; color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project { max-width: 780px; margin: 0 auto; } .project h1 { font-size: 22px; margin: 0; flex: 1; min-width: 0; overflow-wrap: anywhere; } .project h2 { font-size: 15px; margin: 24px 0 4px; }
 .project .title { display: flex; gap: 8px; align-items: flex-start; } .project .title button { white-space: nowrap; }
 .project textarea { width: 100%; resize: vertical; } .project .note { margin: 4px 0 8px; } .project .model { padding: 6px 0; }
 #hardware { white-space: pre-line; }
 .project #project-folder { margin: 4px 0; overflow-wrap: anywhere; }
+.summary-note { max-width: 780px; margin: 0 auto 24px; padding: 8px 14px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 10px; font-size: 13px; color: var(--muted); }
+.summary-note div { white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0; color: var(--text); } .summary-note textarea, #carry-text { width: 100%; resize: vertical; margin-top: 6px; }
+.summary-note .row { margin-top: 6px; }
+.merged textarea { width: 100%; resize: vertical; } .merged p { margin: 0 0 4px; font-weight: 600; }
 #web-advice { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; font-size: 13px; color: var(--muted); } #web-advice[hidden] { display: none; } #web-advice button { padding: 2px 10px; font-size: 13px; }

@@ -37,7 +37,13 @@
   </header>
   <section id="messages"></section>
   <footer>
-    <div id="project-bar" class="chat-only"></div>
+    <div id="context-bar">
+      <div id="project-bar" class="chat-only"></div>
+      <button id="carry-chat" class="chat-only" title="ここまでを要約して、新しいチャットに引き継ぎます">この続きから新しいチャット</button>
+      <button id="carry-image" class="chat-only" title="ここまでの内容を画像の指示にまとめて、「画像」に引き継ぎます">画像に引き継ぐ</button>
+      <button id="merge-prompt" class="image-only" title="最初から今までに頼んだ条件を、1つの指示にまとめます">プロンプトをまとめる</button>
+      <button id="carry-back" class="image-only" title="画像に頼んだ条件をまとめて、新しいチャットに引き継ぎます">チャットに引き継ぐ</button>
+    </div>
     <div id="web-advice" class="chat-only" hidden></div>
     <div id="attachments" class="chat-only"></div>
     <div id="image-source" class="image-only" hidden>
@@ -100,6 +106,14 @@
 <dialog id="compare-dialog" closedby="any">
   <div class="dialog-head"><h2>元の画像との見比べ</h2><button data-close aria-label="閉じる">✕</button></div>
   <div id="compare"></div>
+</dialog>
+<dialog id="carry-dialog">
+  <div class="dialog-head"><h2 id="carry-title"></h2><button data-close aria-label="閉じる">✕</button></div>
+  <p id="carry-note" class="note"></p>
+  <p id="carry-status" role="status"></p>
+  <progress id="carry-progress"></progress>
+  <textarea id="carry-text" rows="14" maxlength="8000" aria-label="引き継ぐ内容"></textarea>
+  <div class="row end"><button data-close>キャンセル</button><button id="carry-start" class="primary"></button></div>
 </dialog>
 <dialog id="settings-dialog" closedby="any">
   <div class="dialog-head"><h2>設定</h2><button data-close aria-label="閉じる">✕</button></div>
