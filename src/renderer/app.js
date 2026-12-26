@@ -186,9 +186,12 @@ function bindChatDrag() {
   };
   // 1回目のクリックで開くと一覧が描き直され、dblclick は届かないことがあるため、同じ行を続けて押したかで見分ける
   let clicked = {};
-  list.addEventListener("click", (event) => {
-    const item = event.target.closest(".open")?.closest("[data-item]");
-    if (!item || !event.detail) return; // キーボードで押したとき
+  document.addEventListener("click", (event) => {
+    const item = event.target.closest("#history .open")?.closest("[data-item]");
+    if (!item || !event.detail) { // ほかの場所を押したか、キーボードで押したとき
+      clicked = {};
+      return;
+    }
     const again = clicked.item === item.dataset.item && event.timeStamp - clicked.time < DOUBLE_CLICK_MS;
     clicked = again ? {} : { item: item.dataset.item, time: event.timeStamp };
     if (!again) return;
@@ -240,10 +243,23 @@ function renderChats() {
   $("chat-list").replaceChildren(...visible.filter((c) => !findProject(c.projectId)).map(chatItem));
 }
 
-async function refreshChats() {
-  chats = sortChats(await api.listChats(), settings.chatOrder);
-  renderChats();
+/** 一覧を読み直す処理にする。続けて呼ばれたとき、先に始めた古い結果が後から届いても、新しい結果を上書きしない。 */
+function latestFirst(read, apply) {
+  let started = 0;
+  let applied = 0;
+  return async () => {
+    const turn = ++started;
+    const result = await read();
+    if (turn < applied) return;
+    applied = turn;
+    apply(result);
+  };
 }
+
+const refreshChats = latestFirst(() => api.listChats(), (list) => {
+  chats = sortChats(list, settings.chatOrder);
+  renderChats();
+});
 
 const loadChat = (id) => (running?.chat.id === id ? running.chat : api.getChat(id));
 
@@ -366,11 +382,11 @@ async function removeChat({ id, title }) {
 }
 
 /* ---------- プロジェクト ---------- */
-async function refreshProjects() {
-  projects = await api.listProjects();
+const refreshProjects = latestFirst(() => api.listProjects(), (list) => {
+  projects = list;
   renderProjectBar();
   renderChats();
-}
+});
 
 async function createProject() {
   const name = await ask("新しいプロジェクトの名前", "");
@@ -846,6 +862,7 @@ async function openRedraw(chatId, file, { same = false } = {}) {
     closeImageDialogs();
     await goToDrawing(target);
     if (base) await rememberChange(change);
+    if (running) return; // 待つ間に、別の生成が始まった
     if (!chat) startImageChat(prompt, drawing);
     await draw(drawing);
   };
@@ -1213,6 +1230,7 @@ async function drawMerged({ content, requests, character, negative, modelId }) {
   if (running || !prompt) return;
   if (!currentImageModel()) return openModels("image");
   await goToDrawing(chat);
+  if (running) return;
   const drawing = { ...requestedDrawing(prompt, null, $("image-size").value), prompt, requests: [...requests, prompt], whole: requests.length, character }; // 見た目は、まとめた内容に入っている
   if (negative !== undefined) drawing.negative = withImageModel({ negative, modelId }, drawing.modelId).negative.trim();
   if (!chat) startImageChat(prompt, drawing);
@@ -1509,6 +1527,7 @@ function editMessage(index) {
       // 以前の版の記録には base がないため、直前の画像を元にする
       const before = previousImage(chat.messages.slice(0, index));
       const image = !drawing || message.base === null ? null : message.base ? (await findSource(chat, message.base))?.image ?? before : before;
+      if (running) return; // 元の画像を探す間に、もう一度押された
       message.content = content;
       message.createdAt = Date.now();
       chat.messages.length = index + 1;
@@ -1611,7 +1630,8 @@ function updateStep(run, { step, steps }) {
 const describeStage = ({ stage, name, params }) => (name?.startsWith("browser_") ? { browser_open: "ページを開いています…", browser_handoff: "あなたの操作を待っています…" }[name] ?? "ブラウザを操作しています…" : { web_search: `「${params?.query}」をWebで検索しています…`, web_read: "見つかったページを読んでいます…" }[name]
   ?? (stage === "search-plan" ? "検索する言葉を決めています…" : undefined));
 
-function describeTool({ name, params = {}, result }) {
+function describeTool({ name, params: given, result }) {
+  const params = given ?? {}; // モデルが、内容なしで呼び出すことがある
   const target = params.path || "作業フォルダ";
   const label = {
     list_files: `一覧を確認: ${target}`, search_files: `検索: ${params.query}`, read_file: `読み取り: ${target}`,
@@ -2405,10 +2425,10 @@ function fillScopes(select, current = {}, here = null) {
   return select;
 }
 
-async function refreshMemories() {
-  memories = await api.listMemories();
+const refreshMemories = latestFirst(() => api.listMemories(), (list) => {
+  memories = list;
   renderMemories();
-}
+});
 
 async function openMemory() {
   await refreshMemories();
@@ -3084,7 +3104,7 @@ function bindEvents() {
 async function start() {
   const state = await api.getState();
   imageModels = await api.listImageModels();
-  memories = await api.listMemories();
+  memories = await api.listMemories().catch(() => []);
   ({ settings, chats, projects, characters, models, catalog } = state);
   chats = sortChats(chats, settings.chatOrder);
   $("version").textContent = `バージョン ${state.version}`;

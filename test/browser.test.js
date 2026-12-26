@@ -151,3 +151,15 @@ test("長くなったら、古いページの文章から省く", () => {
 test("ブラウザ操作の印は、一覧のモデルに付いている", () => {
   assert.ok(CATALOG.some((m) => m.browser));
 });
+
+test("ホスト名の最後の点や、全角の文字、間の空白で、判定をすり抜けない", () => {
+  assert.equal(siteOf("https://www.x.com./a"), "x.com");
+  assert.equal(pageUrl("https://x.com./a"), "https://x.com/a");
+  for (const url of ["http://localhost./", "http://printer.local./", "http://router.home.arpa/"]) assert.equal(pageUrl(url), null, url);
+  assert.equal(judgeClick({ label: "購　入" }), "self");
+  assert.equal(judgeClick({ label: "ＢＵＹ" }), "self");
+  assert.equal(judgeClick({ label: "メニューを削除" }), "confirm");
+  assert.equal(judgeClick({ label: "申し込む", link: "https://a.jp/" }), "confirm");
+  assert.equal(judgeClick({ label: "メニュー" }), "free");
+  assert.ok(hasCardNumber("４２４２ ４２４２ ４２４２ ４２４２"));
+});

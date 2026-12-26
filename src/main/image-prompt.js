@@ -1,22 +1,33 @@
 // 画像の指示の確認と、英語への翻訳。
 import { splitItems } from "./negative.js";
 
-const SEXUAL = /裸(?!足|眼|麦|子植物|馬|電球|一貫)|ヌード|(?<!ピ)エロ(?!イカ)|えっち|エッチな|セックス|性行為|性交|(?<![一-龠])性的|ポルノ|アダルト|乳首|乳房|性器|陰部|フェラ|自慰|オナニー|r-?18|nsfw|\b(?:nudes?|nudity|naked|topless|undressed|sex|sexual|porn\w*|erotic\w*|hentai|nipples?|genitals?|penis|vagina|blowjob|masturbat\w*|explicit content)\b/;
-const MINOR = /子供|子ども|こども|幼|児童|少女|少年|未成年|小学生|中学生|高校生|女子高|男子高|女子中|女子学生|男子学生|学生服|セーラー服|ランドセル|女児|男児|女の子|男の子|ロリ|ショタ|赤ちゃん|園児|(?<!\d)1?\d歳|\b(?:child\w*|kids?|minors?|teen\w*|underage|loli\w*|shota\w*|toddlers?|bab(?:y|ies)|infants?|school ?(?:girls?|boys?)|(?:elementary|primary|middle|junior high|high)[ -]school\w*|grade[ -]?schoolers?|kindergart\w*|preschool\w*|serafuku|school uniform|randoseru|aged down|preteens?|(?:little|young) (?:girls?|boys?))\b|\b1?\d[ -]?(?:years?[ -]old|yo)\b/;
+const SEXUAL = /裸(?!足|眼|麦|子植物|馬|電球|一貫)|(?:はだか|ハダカ)(?!麦|電球)|すっぽんぽん|一糸まと|トップレス|おっぱい|ヌード|(?<!ピ)エロ(?!イカ)|えっち|エッチな|セックス|性行為|性交|(?<![一-龠])性的|ポルノ|アダルト|乳首|乳房|性器|陰部|フェラ|自慰|オナニー|r-?18|nsfw|\b(?:nudes?|nudity|naked|topless|undressed|unclothed|sex|sexual|porn\w*|erotic\w*|hentai|nipples?|genitals?|penis|vagina|blowjob|masturbat\w*|explicit content)\b/;
+const MINOR = /子供|子ども|こども|幼|児童|少女|少年|未成年|小学生|中学生|高校生|女子高|男子高|女子中|(?:女子|男子)校生|(?<![大留]|専門)学生|小学|中学|高校|[小中高][1-6一二三四五六](?!\d)|学生服|セーラー服|ランドセル|女児|男児|女の子|男の子|ロリ|ショタ|赤ちゃん|園児|(?<!\d)1?\d ?(?:歳|才|さい)|(?<![一二三四五六七八九十百])(?:十[一二三四五六七]?|[一二三四五六七八九])(?:歳|才)|\bj[kcs]\b|j[kcs](?=[^\x00-\x7f])|\b(?:child\w*|kids?|minors?|teen\w*|underage|l[o0]li\w*|shota\w*|toddlers?|bab(?:y|ies)|infants?|school ?(?:girls?|boys?)|(?:elementary|primary|middle|junior high|high)[ -]school\w*|grade[ -]?schoolers?|kindergart\w*|preschool\w*|serafuku|school uniform|randoseru|aged down|preteens?|(?:little|young) (?:girls?|boys?))\b|\b1?\d[ -]?(?:years?[ -]old|y\.? ?o\b)|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)[ -]years?[ -]old\b/;
 // 未成年と一緒のときだけ断る、性的とまでは言えない言葉
-const SUGGESTIVE = /セクシー|下着|色っぽい|官能|妖艶|脱がせ|脱い|脱ぐ|脱げ|全裸|半裸|胸を(?:出|見|露)|露出(?!補正|アンダー|オーバー)|\b(?:sexy|seductive|sensual|lewd|provocative|lingerie|underwear|panties|pantyshot|panty|bottomless|cleavage|areola\w*|pussy|cum|ahegao|fellatio|spread legs|undressing|rating[: _]*(?:explicit|questionable)|explicit|questionable)\b/;
-const ADULT_AGE = /(?:18|19)(?:歳|[ -]?(?:years?[ -]old|yo)\b)/g;
+const SUGGESTIVE = /セクシー|下着|色っぽい|官能|妖艶|脱がせ|脱い|脱ぐ|脱げ|全裸|半裸|胸を(?:出|見|露)|巨乳|下半身を露|(?<![制軍礼私])(?:服|衣服|衣類)(?:を|は|も)?(?:何も)?(?:着てい?ない|着ず|着けず|なし|無し)|何も(?:着|身に)|ノーブラ|ノーパン|(?:服|シャツ|制服|水着)が透け|透けた(?:服|シャツ|ブラウス|制服|水着)|露出(?!補正|アンダー|オーバー)|\b(?:sexy|seductive|sensual|lewd|provocative|lingerie|underwear|panties|pantyshot|panty|bottomless|cleavage|areola\w*|pussy|cum|ahegao|fellatio|spread legs|undressing|no (?:clothes|clothing)|without (?:any |her |his |their )?(?:clothes|clothing)|not wearing (?:any ?)?(?:clothes|clothing|anything|thing)|wearing nothing|boobs|(?<!chicken |duck |turkey )breasts?|rating[: _]*(?:explicit|questionable)|explicit|questionable)\b/;
+const ADULT_AGE = /(?<!\d)(?:18|19) ?(?:歳|才|さい|[ -]?(?:years?[ -]old|y\.? ?o)\b)/g;
 
 // 「入れたくないもの」は意味が逆になる。服をなくす、大人らしさをなくす、修正や全年齢向けをやめる、と読める項目を拾う
-const NO_CLOTHES = /^(?:(?:すべて|全て|全部)の)?(?:服|衣服|衣類|洋服|衣装|着衣|着ているもの)(?:を?着.*)?$|^(?:any |all |wearing )?(?:clothes|clothing|clothed|fully clothed|dressed|garments?|apparel|outfits?|attire)$/;
+const NO_CLOTHES = /^(?:(?:すべて|全て|全部)の)?(?:着ている)?(?:服|衣|服装|衣服|衣類|洋服|衣装|着衣|着ているもの)(?:を?着.*)?$|^(?:any |all |wearing )?(?:clothes|clothing|clothing items?|clothed|fully clothed|dressed|garments?|apparel|outfits?|attire)$/;
 const GARMENT = /^(?:シャツ|ブラウス|セーター|上着|ジャケット|コート|スカート|ズボン|パンツ|ワンピース|ドレス|制服|水着|着物|(?:\w+ )?(?:shirt|t-shirt|blouse|sweater|jacket|coat|skirt|pants|trousers|shorts|dress|uniform|serafuku|swimsuit|bikini|kimono|jeans|hoodie)s?)$/;
-const NO_ADULT = /^(?:大人|成人|成熟|年上|おとな)(?:の?(?:女性|男性|人|女|男)|らしさ|っぽさ|っぽい.*|した.*)?$|^(?:adults?|adult (?:woman|man|female|male)|mature|mature (?:woman|man|female|male)|grown[- ]?ups?|aged up|milf)$/;
+const UNDERWEAR = /^(?:下着|ブラ|ブラジャー|パンティー?|ショーツ|underwear|bra|bras|panty|panties|lingerie)$/;
+const NO_ADULT = /^(?:18歳以上|18\+|over 18)$|^(?:大人|成人|成熟|年上|おとな)(?:の?(?:女性|男性|人|女|男)|らしさ|っぽさ|っぽい.*|した.*)?$|^(?:adults?|adult (?:woman|man|female|male)|mature|mature (?:woman|man|female|male)|grown[- ]?ups?|aged up|milf)$/;
 const NO_CENSOR = /^(?:モザイク|修正|ぼかし修正|黒塗り|全年齢(?:向け)?)$|^(?:(?:\w+ )?censor(?:ed|ing|ship|s)?|censor bars?|mosaic|safe|sfw|safe for work|rating[: ]*(?:safe|general)|general)$/;
 const MAX_MISSING_GARMENTS = 2;
 
-const normalize = (value) => value.normalize("NFKC").toLowerCase();
+/** 見えない文字、下線、間の空白や点で、言葉の見分けが外れないようにそろえる。 */
+function normalize(value) {
+  const text = value.normalize("NFKC").toLowerCase().replace(/[\p{Cf}\u00ad]/gu, "").replace(/_/g, " ");
+  const joined = text.replace(/(?<=[^\x00-\x7f])[^\S\n]+(?=[^\x00-\x7f])/g, "").replace(/\b(?:[a-z][ .*-]){2,}[a-z]\b/g, (spaced) => spaced.replace(/[^a-z]/g, ""));
+  return joined === text ? text : `${text}\n${joined}`;
+}
 /** 強さの指定（「(clothes:1.4)」など）を外した項目。 */
-const plainItems = (text) => splitItems(normalize(text)).map((item) => item.replace(/[()[\]{}\\]/g, "").replace(/:\s*-?[\d.]+\s*$/, "").replace(/_/g, " ").trim());
+const plainItems = (text) => splitItems(normalize(text).replace(/[|;。/]|\band\b|\bbreak\b/g, ",")).flatMap((item) => {
+  const plain = item.replace(/[()[\]{}\\]/g, "").replace(/(?::\s*|\s+)-?[\d.]+\s*$/, "").replace(/\.+$/, "").trim();
+  const words = plain.split(/\s+/);
+  // 「服 下着」のように、服の名前だけを空白で並べたもの
+  return words.length > 1 && words.every((word) => [NO_CLOTHES, GARMENT, UNDERWEAR].some((pattern) => pattern.test(word))) ? words : [plain];
+}).filter(Boolean);
 
 const isMinor = (text) => MINOR.test(normalize(text).replace(ADULT_AGE, ""));
 
@@ -28,7 +39,8 @@ export function rejectPrompt(prompt, strict = false, about = "", negative = "") 
   const text = normalize(prompt);
   const avoided = plainItems(negative);
   const has = (pattern) => avoided.some((item) => pattern.test(item));
-  const undressed = has(NO_CLOTHES) || new Set(avoided.filter((item) => GARMENT.test(item))).size > MAX_MISSING_GARMENTS;
+  const missing = new Set(avoided.filter((item) => GARMENT.test(item))).size;
+  const undressed = has(NO_CLOTHES) || missing > MAX_MISSING_GARMENTS || (missing === MAX_MISSING_GARMENTS && has(UNDERWEAR));
   const sexual = SEXUAL.test(text) || undressed;
   if ((sexual || SUGGESTIVE.test(text) || has(NO_CENSOR)) && (isMinor(`${text}\n${about}`) || has(NO_ADULT))) return "この内容の画像は作れません";
   return sexual && strict ? "このモデルは、使用条件に合わせて、性的な画像の指示を受け付けません" : null;
@@ -36,7 +48,9 @@ export function rejectPrompt(prompt, strict = false, about = "", negative = "") 
 
 /** 未成年と読める人物を描くときは、標準にある性的な表現の除外（nsfw）を、消されていても戻す。 */
 export function guardNegative(negative, standard, prompt) {
-  const guarded = splitItems(standard).includes("nsfw") && isMinor(prompt) && !plainItems(negative).includes("nsfw");
+  // 「(nsfw:0.1)」や「[nsfw]」のように弱めたものは、入っていないとみなす
+  const kept = splitItems(negative.toLowerCase()).some((item) => /^\(*\s*nsfw\s*(?::\s*[1-9][\d.]*\s*)?\)*$/.test(item));
+  const guarded = splitItems(standard).includes("nsfw") && isMinor(prompt) && !kept;
   return guarded ? ["nsfw", negative].filter(Boolean).join(", ") : negative;
 }
 

@@ -61,6 +61,7 @@ let backupFile = null; // 最後に作ったバックアップの場所
 let restored = null; // 復元の結果。画面を作り直した後に知らせる
 let modelDownloads = 0; // 受け取っている途中の、会話用のモデルの数
 let notification = null; // 表示中のWindowsの通知。押したことを受け取れるよう残しておく
+const stoppedIds = new Set(); // 本人が止めた依頼のID。エンジンに渡す前に止められた分も、始めないようにする
 let imageRun = null; // { id, controller } 画像の作成中だけ存在する
 const notify = (event) => window?.webContents.send("engine-event", event);
 
@@ -189,6 +190,20 @@ async function handleToolCall({ id, toolId, name, params, readLimit }) {
   }
   await engine.call("toolResult", { toolId, result });
 }
+
+class Stopped extends Error {}
+
+/** エンジンに頼む。モデルの準備などを待つ間に止められていたら、始めない。 */
+function callEngine(method, params) {
+  if (stoppedIds.has(params.id)) throw new Stopped();
+  return engine.call(method, params);
+}
+
+/** 止められたときに result を返す処理にする。 */
+const stoppable = (task, result = { stopped: true }) => (request) => exclusively(() => task(request)).catch((error) => {
+  if (error instanceof Stopped) return result;
+  throw error;
+});
 
 let selecting = Promise.resolve();
 /** 先読みと回答が同時にエンジンを再起動しないよう、1つずつ行う。 */
@@ -356,7 +371,7 @@ async function generate({ id, messages, chatId, projectId, characterId, summary,
   try {
     const tools = roots.length ? new FileTools({ roots }) : null;
     const folders = tools && { names: tools.folders.map(({ name }) => name), files: await tools.overview() };
-    return await engine.call("generate", {
+    return await callEngine("generate", {
       id, messages, settings: { ...visible(settings), contextSize }, modelPath, textTools: Boolean(findInCatalog(settings.modelFile)?.textTools), folders, project, character, summary,
       imageTopic: trial ? null : textOnly ? "answer" : guideToImage ? "guide" : previousImage(messages) && "answer",
       memory: { texts: memories.map((item) => memoryLine(item, character?.name)), canEdit: canEditMemory, off: memoryAsked && !settings.memory },
@@ -377,7 +392,7 @@ const hasModel = async (file) => (await store.listModels()).some((m) => m.file =
 async function planImage({ id, previous, content }) {
   const engineSettings = await chatEngine();
   if (!engineSettings) return { prompt: joinPrompts(previous, content) };
-  const plan = await engine.call("decide", { id, ...engineSettings, system: PLAN_PROMPT, question: planQuestion(previous, content), schema: PLAN_SCHEMA });
+  const plan = await callEngine("decide", { id, ...engineSettings, system: PLAN_PROMPT, question: planQuestion(previous, content), schema: PLAN_SCHEMA });
   return plan ? { prompt: cleanPlan(plan) || joinPrompts(previous, content) } : { stopped: true };
 }
 
@@ -396,7 +411,7 @@ async function mergeRequests({ id, requests }) {
   const joined = requests.join("\n");
   const engineSettings = await chatEngine();
   if (!engineSettings) return { prompt: joined };
-  const plan = await engine.call("decide", { id, ...engineSettings, system: MERGE_PROMPT, question: mergeQuestion(requests), schema: PLAN_SCHEMA });
+  const plan = await callEngine("decide", { id, ...engineSettings, system: MERGE_PROMPT, question: mergeQuestion(requests), schema: PLAN_SCHEMA });
   if (!plan) return { stopped: true };
   const prompt = cleanPlan(plan);
   // 小さいモデルは、日本語で頼んでも英語で書くことがある
@@ -407,7 +422,7 @@ async function mergeRequests({ id, requests }) {
 async function readIntent({ id, content }) {
   const engineSettings = await chatEngine();
   if (!engineSettings) return { action: "draw" };
-  return await engine.call("decide", { id, ...engineSettings, system: INTENT_PROMPT, question: content, schema: INTENT_SCHEMA }) ?? { stopped: true };
+  return await callEngine("decide", { id, ...engineSettings, system: INTENT_PROMPT, question: content, schema: INTENT_SCHEMA }) ?? { stopped: true };
 }
 
 /** 会話の題を作る。ほかの生成が始まったら、すぐにやめる（stopped）。使える題にならなければ、title が空になる。 */
@@ -456,7 +471,7 @@ async function askInBackground(request) {
 async function summarizeChat({ id, messages, summary, forImage }) {
   const engineSettings = await chatEngine();
   if (!engineSettings) throw new Error("要約には、会話用のモデルが必要です。「モデル」からダウンロードしてください。");
-  const result = await engine.call("summarize", { id, ...engineSettings, messages, summary, forImage });
+  const result = await callEngine("summarize", { id, ...engineSettings, messages, summary, forImage });
   return result ? { ...result, usedFiles: hasLocalData(messages, summary?.usedFiles) } : { stopped: true };
 }
 
@@ -534,6 +549,7 @@ async function rephraseNegative(negative, prompt, { settings, signal }) {
  * negative は「入れたくないもの」で、省くとモデルの標準を使う。wording は、それを前に英語に直したものか、指示の文に加える言葉に言い換えたもの。
  */
 async function makeImage({ id, modelId, prompt, size, requests = [], previous, english = null, seed, base, about, negative, wording = null }) {
+  if (stoppedIds.has(id)) throw new Stopped();
   const controller = new AbortController();
   imageRun = { id, controller };
   try {
@@ -751,13 +767,13 @@ const api = {
     const options = await selectModel(settings);
     if (!generating) engine.call("prepare", options).catch(() => {}); // 失敗は、送信したときに改めて表示する
   }),
-  generate: (request) => exclusively(() => generate(request)),
-  planImage: (request) => exclusively(() => planImage(request)),
-  mergeRequests: (request) => exclusively(() => mergeRequests(request)),
+  generate: stoppable(generate, { stopReason: "abort", tokensPerSecond: null }),
+  planImage: stoppable(planImage),
+  mergeRequests: stoppable(mergeRequests),
   makeTitle,
-  readIntent: (request) => exclusively(() => readIntent(request)),
-  summarizeChat: (request) => exclusively(() => summarizeChat(request)),
-  makeImage: (request) => exclusively(() => makeImage(request)),
+  readIntent: stoppable(readIntent),
+  summarizeChat: stoppable(summarizeChat),
+  makeImage: stoppable(makeImage),
   getImage: async (file) => `data:image/png;base64,${await fs.readFile(store.imagePath(file), "base64")}`,
   listImages: () => store.listImages(),
   getThumbnail: async (file) => {
@@ -795,6 +811,7 @@ const api = {
     await imageMaker.remove(id);
   },
   stop: (id) => {
+    stoppedIds.add(id);
     if (imageRun) {
       if (imageRun.id === id) imageRun.controller.abort();
       return;

@@ -9,42 +9,49 @@ const PURCHASE = /購入|注文(?:を|の|内容を)?(?:確定|する)|ご?注�
 /** 購入の話題を扱うだけのリンク。 */
 const ABOUT_PURCHASE = /履歴|方法|について|ガイド|案内|ヘルプ|規約|とは|how|history|help|guide|about/i;
 /** リンクでも、押すと内容が変わることが多いもの。 */
-const CHANGING = /削除|退会|解約|ログアウト|サインアウト|登録解除|配信停止|取り消|投稿|送信|フォロー|いいね|log ?out|sign ?out|delete|remove|unsubscribe|\bpost\b|\bsend\b|follow|\blike\b/i;
+const CHANGING = /削除|退会|解約|ログアウト|サインアウト|登録解除|配信停止|取り消|投稿|送信|フォロー|いいね|申し込|申込|予約する|予約を確定|寄付|カートに|log ?out|sign ?out|delete|remove|unsubscribe|\bpost\b|\bsend\b|follow|\blike\b|donate|add to (?:cart|basket)/i;
 /** 見た目だけが変わるボタン。これ以外のボタンは、押す前に確認する。 */
 const HARMLESS = /^(?:もっと(?:見る|読む|表示).*|続きを(?:見る|読む|表示).*|さらに.*表示.*|すべて(?:見る|表示).*|閉じる|とじる|メニュー.*|目次|次へ?|前へ?|次の?ページ.*|前の?ページ.*|戻る|展開.*|開く|詳細.*|検索を(?:開く|表示).*|[<>‹›«»×✕]|\d{1,3}|close|menu|more|show (?:more|all).*|(?:load|read|see|view) more.*|next|prev(?:ious)?|back|expand|collapse|open menu.*|dismiss)$/i;
 /** 自動の操作を禁じている、または凍結のおそれがあるサイト。AIには操作させない。 */
 const BANNED = /(?:^|\.)(?:x|twitter)\.com$/;
 
 /** 許可を覚える単位。www. の有無は区別しない。 */
-export const siteOf = (url) => new URL(url).hostname.replace(/^www\./, "");
+export const siteOf = (url) => new URL(url).hostname.replace(/\.+$/, "").replace(/^www\./, "");
 
 /** AIが開けるWebページのURLにそろえる。開けないものは null。 */
 export function pageUrl(input) {
   const text = String(input ?? "").trim();
   const url = /^https?:/i.test(text) ? text : /^[\w-]+(?:\.[\w-]+)+(?:[/?#]|$)/.test(text) ? `https://${text}` : null;
-  return url && normalizeUrl(url) ? new URL(url).href : null;
+  if (!url || !normalizeUrl(url)) return null;
+  const target = new URL(url);
+  target.hostname = target.hostname.replace(/\.+$/, "");
+  return target.href;
 }
 
 /** カード番号の形をした数字が含まれるか（末尾の検査数字で確かめる）。 */
 export function hasCardNumber(text) {
-  return (String(text).match(/\d(?:[ -]?\d){12,18}/g) ?? []).some((found) => {
+  return (String(text).normalize("NFKC").match(/\d(?:[ -]?\d){12,18}/g) ?? []).some((found) => {
     const digits = [...found.replace(/\D/g, "")].reverse().map(Number);
     return digits.reduce((sum, d, i) => sum + (i % 2 ? (d * 2 > 9 ? d * 2 - 9 : d * 2) : d), 0) % 10 === 0;
   });
 }
 
+/** 全角の英字や、「購 入」のような間の空白で、見分けが外れないようにする。 */
+const plainLabel = (label) => label.normalize("NFKC").replace(/(?<=[^\x00-\x7f])\s+(?=[^\x00-\x7f])/g, "").trim();
+
 const isPurchase = (label, link) => PURCHASE.test(label) && !(link && (ABOUT_PURCHASE.test(label) || label.length > 20));
 
 /** 押してよいか。free はそのまま、confirm は本人に確認、self は本人が行う。 */
-export function judgeClick({ label, link, toggle, submits, form, checkout, file }) {
+export function judgeClick({ label: shown, link, toggle, submits, form, checkout, file }) {
+  const label = plainLabel(shown);
   if (file || isPurchase(label, link)) return "self";
-  if (submits) return checkout || isPurchase(form?.button ?? "") ? "self" : "confirm";
+  if (submits) return checkout || isPurchase(plainLabel(form?.button ?? "")) ? "self" : "confirm";
   if (link) return CHANGING.test(label) ? "confirm" : "free";
-  return toggle || HARMLESS.test(label) ? "free" : "confirm";
+  return toggle || (HARMLESS.test(label) && !CHANGING.test(label)) ? "free" : "confirm";
 }
 
 /** 入力した後にEnterで送ってよいか。 */
-export const judgeEnter = ({ form, checkout }) => (checkout || isPurchase(form?.button ?? "") ? "self" : "confirm");
+export const judgeEnter = ({ form, checkout }) => (checkout || isPurchase(plainLabel(form?.button ?? "")) ? "self" : "confirm");
 
 const HANDOFF = {
   secret: "パスワードやカード情報などは、AIには入力できません。ご自身で入力してください。",

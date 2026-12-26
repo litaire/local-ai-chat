@@ -49,3 +49,17 @@ test("容量を調べ、使っていないものだけを消す", async (t) => {
   assert.deepEqual((await fs.readdir(store.modelsDir)).sort(), ["chat.gguf", "メモ.txt"].sort()); // 本人が置いたファイルには触らない
   assert.deepEqual((await fs.readdir(imageMaker.modelsDir)).sort(), ["a.gguf", "shared.gguf", "本人のファイル.bin"].sort());
 });
+
+test("読めない会話に出てくる画像は、いらない画像として消さない", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "lc-"));
+  t.after(() => fs.rm(root, { recursive: true }));
+  const store = new Store(root);
+  await store.init();
+  await fs.mkdir(store.imagesDir);
+  const [kept, stray] = ["aaaaaaaa", "bbbbbbbb"].map((id) => `${id}-0000-4000-8000-000000000001.png`);
+  for (const file of [kept, stray]) await fs.writeFile(store.imagePath(file), "x");
+  await fs.writeFile(path.join(store.chatsDir, "broken.json"), `{"id":"broken","messages":[{"image":{"file":"${kept}"`);
+  assert.deepEqual([...await store.usedImages()], [kept]);
+  await new Storage({ store }).removeStrayImages();
+  assert.deepEqual(await fs.readdir(store.imagesDir), [kept]);
+});

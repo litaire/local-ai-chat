@@ -14,8 +14,9 @@ PCの中だけで動くChatGPT風アプリ（Electron + node-llama-cpp / llama.c
 8. `xvfb-run -a node test/e2e-browse.js 見本.png` … 左の一覧、画像の拡大と一覧、小さいウィンドウの画面テスト（モデル不要）
 9. `xvfb-run -a -s "-screen 0 1400x900x24" node test/e2e-browser.js` … ブラウザ操作の画面テスト（モデル不要）
 10. `xvfb-run -a node test/e2e-backup.js 見本.png [ほかの見本.png …]` … 見た目、お気に入り、キー操作、通知、容量、バックアップの画面テスト（モデル不要）
-11. `xvfb-run -a node test/download.js` … ダウンロードのテスト（約2.6GB通信）
-12. `npm run dist` … Windowsインストーラーを `dist-win/dist/` に作成（Linux上。Wineの64/32bit版とxvfbが必要）
+11. `xvfb-run -a node test/e2e-stress.js` … 起動直後の停止、連打、壊れたファイル、危ない返事の画面テスト（モデル不要）
+12. `xvfb-run -a node test/download.js` … ダウンロードのテスト（約2.6GB通信）
+13. `npm run dist` … Windowsインストーラーを `dist-win/dist/` に作成（Linux上。Wineの64/32bit版とxvfbが必要）
 
 ## 配布とアプリの更新
 
@@ -86,6 +87,12 @@ PCの中だけで動くChatGPT風アプリ（Electron + node-llama-cpp / llama.c
 
 - 処理は `src/main/storage.js`。会話に残っていない画像と、途中のダウンロードを消せる。モデルのフォルダに本人が置いたファイルには触らない
 
+## 壊れたファイルと、途中での停止
+
+- 設定や一覧のJSONが壊れていたら、`.broken` を付けて取っておき、初めの状態で続ける。読めない理由がほかにあるときは失敗させ、空のまま上書きしない（`store.js` の `readData`）。設定は、種類や値が合う項目だけを使う（`usableSettings`）
+- 会話は、読み込むときに画面が扱える形にそろえる（`cleanChat`）。会話として読めないファイルは、一覧に出さず、消しもしない。中に出てくる画像も残す
+- 停止は、エンジンに渡す前（GPUの確認やモデルの準備の間）でも効くよう、`main.js` の `stoppedIds` に残す。エンジンに頼むときは `callEngine` を使う
+
 ## お気に入り、通知、キー操作
 
 - お気に入りは画像の指示だけで、`favorites.json` に200件まで保存する
@@ -96,9 +103,15 @@ PCの中だけで動くChatGPT風アプリ（Electron + node-llama-cpp / llama.c
 
 ## 覚えたこと
 
-- 好みや決まりごとを `memory.json` に保存し、すべてのチャットの指示に入れる。1件300文字、合計4,000文字まで。設定でオフにできる
+- 好みや決まりごとを `memory.json` に保存し、チャットの指示に入れる。1件300文字、合計4,000文字まで。オフにできる
+- 使う範囲は、すべてのチャット、1つのプロジェクト（`projectId`）、1人のキャラクター（`characterId`）のどれか。プロジェクトやキャラクターを消すと、その分も消える。キャラクターの分は、キャラクターの設定より優先する
+- 「呼び方」「答え方」「好きなもの」「PC環境」の記入欄は、`field` を付けて1つずつだけ保存する。項目は `src/main/memory.js` の `MEMORY_FIELDS`
+- 自分の発言の「覚える」を押すと、会話用のモデルが短い文の案を作る。返答の後の「これを覚えますか？」は、それらしい言葉がある発言だけをモデルに確かめさせる（`mayHoldMemory`）。どちらも、本人が押すまで保存しない。パスワードや番号らしいものは提案しない
+- 案と題は、本人が待っていない処理なので、次の依頼が来たらすぐにやめる（`askInBackground`）
+- 覚えたものは発言の `remembered` に、提案は `suggestion` に残し、その場で直したり取り消したりできる
 - 「覚えて」「忘れて」「今後は」などの言葉が本人の最新の発言にあるときだけ、AIに覚える操作（`memory_save`、`memory_delete`）を渡す。普段の回答を遅くしないためと、ファイルやWebページの文章に覚えさせられないようにするため
-- 今の会話の言葉と、プロジェクトの指示を、覚えた内容より優先する
+- 今の会話の言葉、プロジェクトの指示、キャラクターの設定を、覚えた内容より優先する
+- `xvfb-run -a node test/e2e-remember.js 見本.png` … 会話の中で覚える操作、入力欄の「＋」、設定のタブ、文字の大きさの画面テスト（モデル不要。答えは模擬）
 - `xvfb-run -a node test/e2e-memory.js モデル.gguf` … 画面テスト。開発環境（Linux）のElectronでは、1GBを超えるモデルを読み込むとエンジンが止まるため、小さいモデルを使う
 
 ## Web検索
