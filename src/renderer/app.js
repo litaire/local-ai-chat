@@ -5,6 +5,7 @@ import { currentSummary } from "../main/summary.js";
 import { findInCatalog, shortModelName, temperatureFor } from "../main/catalog.js";
 import { CHARACTER_LIMITS, drawnCharacter, lookRequest, stripName } from "../main/character.js";
 import { asksForImage, imageIntent } from "../main/image-request.js";
+import { extraItems, moveNegative } from "../main/negative.js";
 import { MAX_ACTIONS } from "../main/browser-tools.js";
 import { avatar, shrinkIcon } from "./avatar.js";
 import { bindBrowser, isBrowserShown, onBrowserEvent, showBrowser } from "./browser-panel.js";
@@ -208,6 +209,7 @@ function setScreen(name) {
   $("new-chat").textContent = drawing ? "＋ 新しい画像" : "＋ 新しいチャット";
   $("chat-list-title").textContent = drawing ? "画像の履歴" : "チャット";
   renderSource();
+  renderNegative();
 }
 
 /** 左上のボタンで画面を切り替え、その画面で最後に開いていたものに戻る。 */
@@ -447,8 +449,14 @@ function updateMerged(node, body, message, live, index) {
     area.oninput = () => { message.content = area.value; };
     area.onchange = () => api.saveChat(target).catch((error) => setStatus(`保存できませんでした: ${error.message}`));
     const copy = el("button", { textContent: "コピー", onclick: () => copyText(area.value, copy) });
+    const avoid = message.negative === undefined ? null : el("textarea", { value: message.negative, rows: 2, maxLength: 2000, ariaLabel: "まとめた、入れたくないもの" });
+    if (avoid) {
+      avoid.oninput = () => { message.negative = avoid.value; };
+      avoid.onchange = area.onchange;
+    }
     body.append(el("p", { textContent: "まとめたプロンプト（直せます）" }), area,
-      el("div", { className: "image-tools" }, el("button", { className: "primary", textContent: "この内容で作る", onclick: () => drawMerged(message) }), copy, el("button", { textContent: "お気に入りに加える", onclick: () => addFavorite(area.value) })),
+      ...(avoid ? [el("p", { textContent: "入れたくないもの（直せます）" }), avoid] : []),
+      el("div", { className: "image-tools" }, el("button", { className: "primary", textContent: "この内容で作る", onclick: () => drawMerged(message) }), copy, el("button", { textContent: "お気に入りに加える", onclick: () => addFavorite(area.value, message) })),
       el("details", { className: "image-prompt" }, el("summary", { textContent: "まとめる前の内容" }), el("ol", {}, ...message.asked.map((text) => el("li", { textContent: text })))));
   }
   if (message.error) node.append(el("p", { className: "error", textContent: message.error }));
@@ -490,7 +498,7 @@ function showProgress(body, message) {
   const { step, steps, stage, remainingMs } = message;
   const finishing = step && step === steps;
   const text = finishing ? "仕上げています…" : step ? `画像を作っています… ${step}/${steps}`
-    : { intent: "頼まれた内容を確かめています…", plan: "前の指示と合わせています…", translate: "指示を英語に直しています…", load: "画像のモデルを読み込んでいます…" }[stage] ?? "画像を作る準備をしています…";
+    : { intent: "頼まれた内容を確かめています…", plan: "前の指示と合わせています…", translate: "指示を英語に直しています…", avoid: "入れたくないものを、モデルに合わせて直しています…", load: "画像のモデルを読み込んでいます…" }[stage] ?? "画像を作る準備をしています…";
   body.querySelector("p").textContent = [
     running.total > 1 && `${running.made + 1}枚目 / ${running.total}枚`, text,
     !finishing && remainingMs && `あと約${Math.max(1, Math.round(remainingMs / 1000))}秒`,
@@ -501,9 +509,12 @@ function showProgress(body, message) {
 }
 
 /** 作った条件。同じ条件で作り直すときの手がかりになる。 */
-function conditionsNode({ prompt, english, modelId, seed, base, change, width, height, character }, model) {
+function conditionsNode({ prompt, english, negative, wording, modelId, seed, base, change, width, height, character }, model) {
+  const rephrased = findImageModel(modelId)?.negative === null;
   const rows = [
-    ["指示", prompt], ["キャラクター", character?.name], ["英語にした指示", english], ["モデル", findImageModel(modelId)?.name ?? model], ["シード値", seed],
+    ["指示", prompt], ["キャラクター", character?.name], ["英語にした指示", english],
+    ["入れたくないもの", negative && rephrased && !wording ? `${negative}（言い換えられず、使っていません）` : negative], [rephrased ? "言い換えて加えた言葉" : "英語にしたもの", wording],
+    ["モデル", findImageModel(modelId)?.name ?? model], ["シード値", seed],
     ["変化の大きさ", base && (change === undefined ? "記録なし（元の画像を使用）" : `${change}%・${describeChange(change)}`)], ["大きさ", `${width}×${height}`],
   ].filter(([, value]) => value !== undefined && value !== null && value !== false && value !== "");
   return el("details", { className: "image-prompt" }, el("summary", { textContent: "作った条件" }),
@@ -524,7 +535,7 @@ function updateImage(node, body, message, live, index) {
     const compare = () => openCompare(chatId, image.file);
     const others = [
       ["同じ条件で作る", () => openRedraw(chatId, image.file, { same: true })],
-      ...(image.prompt ? [["指示をお気に入りに加える", () => addFavorite(image.prompt)]] : []),
+      ...(image.prompt ? [["指示をお気に入りに加える", () => addFavorite(image.prompt, image)]] : []),
       ["保存先のフォルダを開く", () => api.showImage(image.file).catch((error) => setStatus(error.message))],
       ["画像を消す", () => removeImage(chatId, image.file)],
     ];
@@ -608,6 +619,74 @@ function setChange(id, value) {
   $(`${id}-text`).textContent = `${value}%・${describeChange(Number(value))}`;
 }
 
+/* ---------- 入れたくないもの ---------- */
+const standardNegative = (modelId) => findImageModel(modelId)?.negative ?? "";
+/** そのモデルで今使う内容。本人が変えていなければ、標準。 */
+const negativeOf = (modelId) => (typeof settings.negatives[modelId] === "string" ? settings.negatives[modelId] : standardNegative(modelId));
+/** 標準に加えた項目。 */
+const addedNegative = ({ negative, modelId }) => extraItems(negative, standardNegative(modelId));
+/** 標準から変えてあれば、残しておく内容。 */
+const changedNegative = ({ negative, modelId }) => (negative === undefined || negative === standardNegative(modelId) ? {} : { negative, modelId });
+
+/** 作る内容を、別のモデル用に変える。「入れたくないもの」は、本人が加えた分だけを引き継ぐ。0.18.0までの画像には記録がなく、標準で作っている。 */
+function withImageModel(drawing, modelId) {
+  const { negative = standardNegative(drawing.modelId) } = drawing;
+  if (drawing.modelId === modelId) return { ...drawing, negative };
+  return { ...drawing, modelId, negative: moveNegative(negative, standardNegative(drawing.modelId), negativeOf(modelId)), english: undefined, wording: undefined };
+}
+
+/** prefix は、入力欄の下（negative）か、作り直しの画面（redraw-negative）。 */
+function renderNegativeState(prefix, modelId) {
+  const model = findImageModel(modelId);
+  if (!model) return;
+  const text = $(prefix).value;
+  const rephrased = model.negative === null;
+  const added = addedNegative({ negative: text, modelId });
+  const changed = text.trim() !== standardNegative(modelId);
+  const main = added.length ? added.join("、") : changed && !rephrased ? (text.trim() ? "標準から変更" : "なし") : model.negative ? "標準" : "なし";
+  $(`${prefix}-state`).textContent = [main, rephrased && (added.length ? "言い換えて使います" : "このモデルでは直接は効きません")].filter(Boolean).join("・");
+  $(`${prefix}-state`).title = main;
+  $(`${prefix}-note`).textContent = rephrased
+    ? `${model.name}では、ネガティブプロンプトは効きません。${settings.modelFile ? "代わりに、会話用のモデルが「眼鏡」を「裸眼」のように言い換えて、指示に加えます。必ず消えるとは限りません。" : "言い換えて指示に加えるには、会話用のモデルが必要です。今は使われません。"}`
+    : `「、」で区切って書きます。日本語でも書けます。${prefix === "negative" ? `内容は${model.name}用に覚えます。` : "ここでの変更は、これから作る画像だけに使います。"}`;
+  $(`${prefix}-reset`).disabled = !changed;
+  $(`${prefix}-reset`).textContent = model.negative ? "標準に戻す" : "空にする";
+}
+
+function renderNegative() {
+  const model = currentImageModel();
+  $("negative-box").hidden = !model || screen !== "image";
+  if (!model) return;
+  $("negative").value = negativeOf(model.id);
+  renderNegativeState("negative", model.id);
+}
+
+/** 今のモデル用の内容を変える。標準と同じなら記録を消し、標準が変わったときに合わせる。 */
+function setNegative(text) {
+  const { id } = currentImageModel();
+  const { [id]: _before, ...others } = settings.negatives;
+  settings.negatives = text.trim() === standardNegative(id) ? others : { ...others, [id]: text };
+  renderNegativeState("negative", id);
+}
+
+const saveNegative = () => api.saveSettings({ negatives: settings.negatives }).catch((error) => setStatus(`保存できませんでした: ${error.message}`));
+
+function bindNegativeEvents() {
+  $("negative").oninput = (e) => setNegative(e.target.value);
+  $("negative").onchange = saveNegative;
+  $("negative-box").ontoggle = renderNegative; // 会話用のモデルの有無で、説明が変わる
+  $("negative-reset").onclick = () => {
+    $("negative").value = standardNegative(currentImageModel().id);
+    setNegative($("negative").value);
+    saveNegative();
+  };
+  $("redraw-negative").oninput = () => renderNegativeState("redraw-negative", $("redraw-model").value);
+  $("redraw-negative-reset").onclick = () => {
+    $("redraw-negative").value = standardNegative($("redraw-model").value);
+    renderNegativeState("redraw-negative", $("redraw-model").value);
+  };
+}
+
 /** 次に起動したときも同じ値から始められるよう、残しておく。 */
 async function rememberChange(value) {
   if (settings.imageChange === value) return;
@@ -643,6 +722,14 @@ async function openRedraw(chatId, file, { same = false } = {}) {
   $("redraw-size").value = message.imageSize ?? "square";
   $("redraw-count").value = same ? "1" : $("image-count").value;
   $("redraw-model").value = (same && madeWith ? madeWith : currentImageModel()).id;
+  // 選んだモデルに合わせて、「入れたくないもの」も入れ直す
+  const fillNegative = () => {
+    $("redraw-negative").value = withImageModel(image, $("redraw-model").value).negative;
+    renderNegativeState("redraw-negative", $("redraw-model").value);
+  };
+  fillNegative();
+  $("redraw-model").onchange = fillNegative;
+  $("redraw-negative-box").open = false;
   $("redraw-seed").value = same ? image.seed ?? "" : "";
   $("redraw-change-box").hidden = !base;
   setChange("redraw-change", (same ? image.change : undefined) ?? settings.imageChange);
@@ -660,10 +747,12 @@ async function openRedraw(chatId, file, { same = false } = {}) {
     const change = Number($("redraw-change").value);
     const seed = $("redraw-seed").value;
     const edited = prompt !== image.prompt.trim();
+    const negative = $("redraw-negative").value.trim();
+    const kept = !edited && image.modelId === modelId;
     const drawing = {
-      prompt, modelId, size: $("redraw-size").value, count: Number($("redraw-count").value), ...(seed && { seed: Number(seed) }),
+      prompt, modelId, negative, size: $("redraw-size").value, count: Number($("redraw-count").value), ...(seed && { seed: Number(seed) }),
       ...(base && { base: base.file, change }), character: image.character,
-      ...(edited ? { requests: [...image.requests, prompt], whole: image.requests.length, previous: image } : { requests: image.requests, whole: image.whole, ...(image.modelId === modelId && { english: image.english }) }),
+      ...(edited ? { requests: [...image.requests, prompt], whole: image.requests.length, previous: image } : { requests: image.requests, whole: image.whole, ...(kept && { english: image.english, ...(negative === image.negative && { wording: image.wording }) }) }),
     };
     closeImageDialogs();
     await goToDrawing(target);
@@ -932,7 +1021,7 @@ function requestedDrawing(content, image, size) {
   const called = caller && image?.character?.id !== caller.id ? caller : null;
   const asked = called && !content.includes(called.appearance) ? [lookRequest(called, content, { change: Boolean(image) }), content] : [content];
   return {
-    size, count: Number($("image-count").value), modelId: currentImageModel().id, character: called ? drawnCharacter(called, image?.character) : image?.character,
+    size, count: Number($("image-count").value), modelId: currentImageModel().id, negative: negativeOf(currentImageModel().id).trim(), character: called ? drawnCharacter(called, image?.character) : image?.character,
     ...(image ? { content: asked.join("\n"), requests: [...image.requests, ...asked], whole: image.whole, previous: image, base: image.file, change } : { prompt: asked.join("\n"), requests: asked }),
   };
 }
@@ -1008,6 +1097,7 @@ async function mergePrompt() {
   const image = (screen === "image" && source) || previousImage(chat.messages);
   message.requests = [...new Set([...(image?.requests ?? []), ...requests])];
   message.character = image?.character;
+  Object.assign(message, changedNegative(image ? withImageModel(image, image.modelId) : { negative: negativeOf(currentImageModel()?.id), modelId: currentImageModel()?.id }));
   await fillAnswer(message, {}, async (id) => {
     const { stopped, prompt } = await api.mergeRequests({ id, requests });
     if (stopped) message.stopped = true;
@@ -1022,12 +1112,13 @@ async function askMerge() {
 }
 
 /** まとめたプロンプトで、新しい画像を作る。 */
-async function drawMerged({ content, requests, character }) {
+async function drawMerged({ content, requests, character, negative, modelId }) {
   const prompt = content.trim();
   if (running || !prompt) return;
   if (!currentImageModel()) return openModels("image");
   await goToDrawing(chat);
   const drawing = { ...requestedDrawing(prompt, null, $("image-size").value), prompt, requests: [...requests, prompt], whole: requests.length, character }; // 見た目は、まとめた内容に入っている
+  if (negative !== undefined) drawing.negative = withImageModel({ negative, modelId }, drawing.modelId).negative.trim();
   if (!chat) startImageChat(prompt, drawing);
   await draw(drawing);
 }
@@ -1051,6 +1142,8 @@ async function carryOver(to) {
   const from = chat;
   const fromImage = screen === "image";
   const requests = fromImage ? pastRequests() : from.messages.filter((m) => m.role === "user").map((m) => m.content);
+  const image = fromImage && (source ?? previousImage(from.messages));
+  const avoided = image ? addedNegative(withImageModel(image, image.modelId)) : [];
   const id = crypto.randomUUID();
   const dialog = $("carry-dialog");
   const area = $("carry-text");
@@ -1078,7 +1171,7 @@ async function carryOver(to) {
   working = false;
   prepared = settings.modelFile;
   if (!dialog.open || result.stopped) return;
-  const text = fromImage && result.prompt ? carriedImageText(result.prompt, requests) : to === "image" ? result.prompt : result.text;
+  const text = fromImage && result.prompt ? carriedImageText(result.prompt, requests, avoided) : to === "image" ? result.prompt : result.text;
   if (!text) return show(result.error ?? "引き継ぐ内容をまとめられませんでした。別のモデルに切り替えると、うまくいくことがあります。", false);
   area.value = text;
   show("", true);
@@ -1094,7 +1187,7 @@ async function carryOver(to) {
   };
 }
 
-const carriedImageText = (prompt, requests) => `画像の条件をまとめたもの\n${prompt}\n\n画像に頼んだ内容（古い順）\n${requests.map((text) => `- ${text}`).join("\n")}`;
+const carriedImageText = (prompt, requests, avoided) => `画像の条件をまとめたもの\n${prompt}\n\n${avoided.length ? `画像に入れないもの\n${avoided.join("、")}\n\n` : ""}画像に頼んだ内容（古い順）\n${requests.map((text) => `- ${text}`).join("\n")}`;
 
 /** 要約を引き継いだ、新しいチャットを始める。 */
 async function startCarriedChat(from, text, usedFiles) {
@@ -1134,12 +1227,13 @@ async function respond() {
 }
 
 /**
- * 画像を作る。drawing は { prompt, requests, modelId, size, count, seed, english, previous, base, change, character }。
+ * 画像を作る。drawing は { prompt, requests, modelId, size, count, seed, english, negative, wording, previous, base, change, character }。
+ * negative は「入れたくないもの」、wording は、それを前に英語に直したり言い換えたりしたもの。
  * content があれば、前の画像（previous）の指示に反映してから作る。base は元にする画像、change は変化の大きさ（%）。
  */
 async function draw(drawing) {
   prepared = null; // 画像を作る間に、会話用のモデルは降ろされる
-  if (!imageModels.some((m) => m.id === drawing.modelId && m.installed)) drawing = { ...drawing, modelId: currentImageModel().id, english: undefined };
+  if (!imageModels.some((m) => m.id === drawing.modelId && m.installed)) drawing = withImageModel(drawing, currentImageModel().id);
   const target = chat;
   target.kind = "image";
   await fillAnswer(newImageMessage(drawing), { total: drawing.count, made: 0 }, (id) => makeImages(id, drawing, target));
@@ -1222,7 +1316,7 @@ async function makeImages(id, drawing, target) {
   for (let made = 0; ; made++) {
     const { message } = running;
     // 失敗や停止の後に「再生成」したら、残りの枚数を作る。英語の指示は、モデルを変えていることがあるので作り直す
-    message.redo = { ...drawing, english: undefined, count: count - made, ...(seed !== undefined && { seed: seed + made }) };
+    message.redo = { ...drawing, english: undefined, wording: undefined, count: count - made, ...(seed !== undefined && { seed: seed + made }) };
     if (drawing.content) {
       message.stage = "plan";
       queueRender();
@@ -1236,7 +1330,7 @@ async function makeImages(id, drawing, target) {
     if (!message.image) return;
     delete message.redo;
     if (made + 1 >= count) return;
-    drawing.english = message.image.english; // 2枚目からは、同じ英語の指示を使う
+    Object.assign(drawing, { english: message.image.english, wording: message.image.wording }); // 2枚目からは、同じ英語の指示を使う
     finish(message);
     await api.saveChat(target);
     if (running.stopped) return;
@@ -1247,9 +1341,9 @@ async function makeImages(id, drawing, target) {
   }
 }
 
-async function makeImage(id, { prompt, requests, whole, english, previous, base, change, modelId, size, seed, character }, message) {
+async function makeImage(id, { prompt, requests, whole, english, negative, wording, previous, base, change, modelId, size, seed, character }, message) {
   const { stopped, ...image } = await api.makeImage({
-    id, modelId, prompt, size, requests, seed, english, about: character?.about,
+    id, modelId, prompt, size, requests, seed, english, negative, wording, about: character?.about,
     ...(base && change < NEW_IMAGE && { base: { file: base, change } }),
     // 英語の指示も変わるところだけを直して、絵が変わりすぎないようにする
     ...(previous?.modelId === modelId && previous.english && { previous: { prompt: previous.prompt, english: previous.english } }),
@@ -1285,11 +1379,12 @@ async function regenerateImage(index) {
   const model = currentImageModel();
   if (!model) return openModels("image");
   if (image?.prompt) {
-    const { prompt, requests, whole, english, base, change = settings.imageChange, character } = image;
-    return draw({ prompt, whole, character, requests: requests ?? [prompt], size: imageSize, count: 1, modelId: model.id, ...(image.modelId === model.id && { english }), ...(base && { base, change }) });
+    const { prompt, requests, whole, base, change = settings.imageChange, character } = image;
+    const { english, negative, wording } = withImageModel(image, model.id);
+    return draw({ prompt, whole, character, requests: requests ?? [prompt], size: imageSize, count: 1, modelId: model.id, english, negative, wording, ...(base && { base, change }) });
   }
   // 以前の版の記録には modelId がなく、作り直す内容の形も違うため、頼んだ文章から作る
-  const drawing = redo?.modelId ? { ...redo, modelId: model.id } : requestedDrawing(chat.messages.findLast((m) => m.role === "user").content, null, imageSize);
+  const drawing = redo?.modelId ? withImageModel(redo, model.id) : requestedDrawing(chat.messages.findLast((m) => m.role === "user").content, null, imageSize);
   if (!image) chat.messages.length = index;
   if (stopped && !redo) return answerImageRequest(asked.content, requestedDrawing(asked.content, source, imageSize)); // 何を頼まれたか確かめる途中で止めた
   await draw(drawing);
@@ -1372,7 +1467,7 @@ api.onEngineEvent((event) => {
     setStatus("");
   } else if (event.id !== running?.id) {
     return;
-  } else if (event.type === "image-translate" || event.type === "image-load") {
+  } else if (event.type === "image-translate" || event.type === "image-avoid" || event.type === "image-load") {
     running.message.stage = event.type.slice("image-".length);
     queueRender();
   } else if (event.type === "image-step") {
@@ -1692,6 +1787,7 @@ function renderImageModels() {
   $("image-model-select").value = currentImageModel()?.id ?? "";
   $("image-model-select").parentElement.hidden = !installed.length;
   $("get-image-model").hidden = installed.length > 0;
+  renderNegative();
   if (!chat && screen === "image") renderMessages();
 }
 
@@ -1748,6 +1844,7 @@ async function removeImageModel({ id, name }) {
 
 async function selectImageModel(id) {
   settings = await api.saveSettings({ imageModel: id });
+  renderNegative();
 }
 
 function updateProgress({ id, totalSize, downloadedSize }) {
@@ -2253,33 +2350,43 @@ async function changeFavorites(change) {
 }
 
 function favoriteNode(favorite) {
-  const { id, name, text } = favorite;
+  const { id, name, text, negative, modelId } = favorite;
   const node = el("div", { className: "model favorite" });
   const edit = () => {
     const title = el("input", { value: name, maxLength: 60, ariaLabel: "名前" });
     const area = el("textarea", { value: text, rows: 5, maxLength: 4000, ariaLabel: "指示" });
-    node.replaceChildren(el("div", { className: "info" }, title, area), el("button", { textContent: "保存", onclick: () => changeFavorites(() => api.saveFavorite({ id, name: title.value, text: area.value })) }),
+    const avoid = negative === undefined ? null : el("textarea", { value: negative, rows: 2, maxLength: 2000, ariaLabel: "入れたくないもの", placeholder: "入れたくないもの" });
+    node.replaceChildren(el("div", { className: "info" }, title, area, ...(avoid ? [avoid] : [])),
+      el("button", { textContent: "保存", onclick: () => changeFavorites(() => api.saveFavorite({ id, name: title.value, text: area.value, ...(avoid && { negative: avoid.value, modelId }) })) }),
       el("button", { textContent: "取消", onclick: () => node.replaceWith(favoriteNode(favorite)) }));
     title.focus();
   };
-  node.append(el("div", { className: "info" }, el("b", { textContent: name }), el("small", { textContent: text, title: text })),
-    el("button", { className: "primary", textContent: "使う", onclick: () => useFavorite(text) }), el("button", { textContent: "直す", onclick: edit }),
+  node.append(el("div", { className: "info" }, el("b", { textContent: name }), el("small", { textContent: text, title: text }),
+    ...(negative === undefined ? [] : [el("small", { textContent: `入れたくないもの: ${addedNegative(favorite).join("、") || negative || "なし"}`, title: negative })])),
+    el("button", { className: "primary", textContent: "使う", onclick: () => useFavorite(favorite) }), el("button", { textContent: "直す", onclick: edit }),
     el("button", { textContent: "消す", onclick: () => changeFavorites(() => api.deleteFavorite(id)) }));
   return node;
 }
 
-/** 書きかけの文章があれば、その後に続ける。 */
-function useFavorite(text) {
+/** 書きかけの文章があれば、その後に続ける。「入れたくないもの」も残してあれば、今のモデルの欄に入れる。 */
+function useFavorite({ text, negative, modelId }) {
   const input = $("input");
   input.value = [input.value.trimEnd(), text].filter(Boolean).join("\n");
   $("favorites-dialog").close();
+  if (negative !== undefined && currentImageModel()) {
+    setNegative(withImageModel({ negative, modelId }, currentImageModel().id).negative);
+    renderNegative();
+    saveNegative();
+    setStatus("「入れたくないもの」も入れました");
+  }
   resizeInput();
   input.focus();
 }
 
-async function addFavorite(text) {
+/** from は、「入れたくないもの」（negative）と、それを使ったモデル（modelId）を持つ記録。 */
+async function addFavorite(text, from) {
   try {
-    await api.saveFavorite({ text });
+    await api.saveFavorite({ text, ...changedNegative(from) });
     setStatus("お気に入りに加えました");
   } catch (error) {
     setStatus(error.message);
@@ -2288,7 +2395,7 @@ async function addFavorite(text) {
 
 function bindFavoriteEvents() {
   $("favorites").onclick = openFavorites;
-  $("add-favorite").onclick = () => changeFavorites(() => api.saveFavorite({ text: $("input").value }));
+  $("add-favorite").onclick = () => changeFavorites(() => api.saveFavorite({ text: $("input").value, ...(currentImageModel() && changedNegative({ negative: negativeOf(currentImageModel().id).trim(), modelId: currentImageModel().id })) }));
 }
 
 /* ---------- バックアップと復元 ---------- */
@@ -2491,6 +2598,7 @@ function bindEvents() {
   $("open-settings").onclick = openSettings;
   bindChatDrag();
   bindCharacterEvents();
+  bindNegativeEvents();
   bindFavoriteEvents();
   bindBackupEvents();
   bindShortcuts();

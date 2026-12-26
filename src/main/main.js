@@ -19,9 +19,13 @@ import { chooseGpu } from "./gpu.js";
 import { attachedFiles } from "./history.js";
 import { ImageMaker } from "./image.js";
 import { MERGE_PROMPT, PLAN_PROMPT, PLAN_SCHEMA, isEcho, joinPrompts, mergeQuestion, planQuestion, previousImage } from "./image-plan.js";
-import { TAG_PROMPT, TRANSLATE_PROMPT, cleanTranslation, needsEnglish, rejectPrompt, translateQuestion } from "./image-prompt.js";
+import {
+  NEGATIVE_PROMPT, PHRASE_SCHEMA, REPHRASE_PROMPT, TAG_PROMPT, TRANSLATE_PROMPT, cleanRephrase, cleanTranslation, guardNegative, needsEnglish, negativeQuestion, rejectPrompt,
+  rephraseQuestion, translateQuestion,
+} from "./image-prompt.js";
 import { INTENT_PROMPT, INTENT_SCHEMA, asksForImage } from "./image-request.js";
 import { mentionsMemory, runMemoryTool } from "./memory.js";
+import { MAX_NEGATIVE, splitItems } from "./negative.js";
 import { runProjectTool } from "./project.js";
 import { Storage } from "./storage.js";
 import { Store } from "./store.js";
@@ -433,12 +437,54 @@ async function translate(prompt, { tags, previous, settings, signal }) {
   return cleanTranslation(text, { tags });
 }
 
+/** 会話用のモデルに、画像の指示の一部を書かせる。 */
+async function askPhrase({ system, question, settings, signal }) {
+  const id = randomUUID();
+  const stop = () => engine.call("stop", { id }).catch(() => {});
+  signal.addEventListener("abort", stop);
+  try {
+    const { modelPath, contextSize } = await whenSelected(() => selectModel(settings));
+    signal.throwIfAborted();
+    const answer = await engine.call("decide", { id, modelPath, settings: { ...visible(settings), contextSize }, system, question, schema: PHRASE_SCHEMA });
+    signal.throwIfAborted();
+    return answer?.result ?? "";
+  } finally {
+    signal.removeEventListener("abort", stop);
+  }
+}
+
+/** 「入れたくないもの」のうち、英語でない項目を英語に直し、残りとつなげる。 */
+async function translateNegative(negative, { settings, signal }) {
+  const items = splitItems(negative);
+  const foreign = items.filter(needsEnglish);
+  if (!foreign.length) return items.join(", "); // 区切りだけが日本語
+  if (!settings.modelFile) throw new Error("このモデルでは、「入れたくないもの」を英語に直す必要があります。会話用のモデルをダウンロードするか、英語で書いてください。");
+  const translated = cleanTranslation(await askPhrase({ system: NEGATIVE_PROMPT, question: negativeQuestion(foreign), settings, signal }));
+  if (!translated) throw new Error("「入れたくないもの」を英語に直せませんでした。もう一度試すか、英語で書いてください。");
+  return [...items.filter((item) => !needsEnglish(item)), translated].join(", ");
+}
+
+/** ネガティブプロンプトが効かないモデルのために、「入れたくないもの」を、それがない様子の言葉に言い換える。できなければ空になる。 */
+async function rephraseNegative(negative, prompt, { settings, signal }) {
+  if (!settings.modelFile) return "";
+  const items = splitItems(negative);
+  let failed = "";
+  for (let i = 0; i < 2; i++) {
+    const answer = await askPhrase({ system: REPHRASE_PROMPT, question: rephraseQuestion(prompt, items, failed), settings, signal });
+    const phrases = cleanRephrase(answer, items, prompt);
+    if (phrases) return phrases;
+    failed = answer.slice(0, 200);
+  }
+  return "";
+}
+
 /**
  * requests は、この画像に至るまでにユーザーが頼んだ文章。少しずつ頼まれても見落とさないよう、まとめて確かめる。
  * previous は、直す前の画像の { prompt, english }。seed を省くと、毎回違う絵になる。
  * base（{ file, change }）があれば、その画像を元に描き直す。about は、描くキャラクターの設定で、制限の確認だけに使う。
+ * negative は「入れたくないもの」で、省くとモデルの標準を使う。wording は、それを前に英語に直したものか、指示の文に加える言葉に言い換えたもの。
  */
-async function makeImage({ id, modelId, prompt, size, requests = [], previous, english = null, seed, base, about }) {
+async function makeImage({ id, modelId, prompt, size, requests = [], previous, english = null, seed, base, about, negative, wording = null }) {
   const controller = new AbortController();
   imageRun = { id, controller };
   try {
@@ -446,8 +492,14 @@ async function makeImage({ id, modelId, prompt, size, requests = [], previous, e
     const { gpu } = settings;
     const model = imageMaker.find(modelId);
     if (!await imageMaker.isInstalled(modelId)) throw new Error("画像を作るモデルがありません。「モデル」からダウンロードしてください。");
+    const rephrased = model.negative === null; // ネガティブプロンプトが効かないので、指示の文に加える
+    negative = String(negative ?? model.negative ?? "").trim();
+    if (negative.length > MAX_NEGATIVE) throw new Error(`「入れたくないもの」は${MAX_NEGATIVE.toLocaleString("ja-JP")}文字までです`);
+    const needsWording = splitItems(negative).length > 0 && (rephrased || (model.english && needsEnglish(negative)));
+    if (!needsWording) wording = null;
+    const asked = () => [...requests, prompt, english ?? "", rephrased ? wording ?? "" : ""].join("\n");
     const check = () => {
-      const refused = rejectPrompt([...requests, prompt, english ?? ""].join("\n"), model.filter, about);
+      const refused = rejectPrompt(asked(), model.filter, about, rephrased ? negative : `${negative}\n${wording ?? ""}`);
       if (refused) throw new Error(refused);
     };
     check();
@@ -460,6 +512,12 @@ async function makeImage({ id, modelId, prompt, size, requests = [], previous, e
       if (!english) throw new Error("指示を英語に直せませんでした。もう一度試すか、英語で書いてください。");
       check();
     }
+    if (needsWording && !wording) {
+      notify({ type: "image-avoid", id });
+      const options = { settings, signal: controller.signal };
+      wording = rephrased ? await rephraseNegative(negative, prompt, options) : await translateNegative(negative, options);
+      check();
+    }
     // 会話用のモデルを降ろして、VRAMを空ける。次に入力を始めたときに読み込み直す
     await whenSelected(async () => {
       await gpuReady;
@@ -469,11 +527,15 @@ async function makeImage({ id, modelId, prompt, size, requests = [], previous, e
     const source = base && { file: store.imagePath(base.file), change: base.change };
     if (source) await fs.access(source.file).catch(() => { throw new Error("元の画像が見つかりません。変化の大きさを100%にすると、同じ指示で新しく作れます。"); });
     notify({ type: "image-load", id });
+    const text = english ?? prompt;
     const image = await imageMaker.make({
-      modelId, prompt: english ?? prompt, size, seed, gpu, base: source, device: engine.gpuDevice, signal: controller.signal,
+      modelId, size,
+      prompt: rephrased && wording ? `${text.replace(/[。、,.\s]+$/, "")}${needsEnglish(text) ? "。" : ", "}${wording}` : text,
+      negative: rephrased ? "" : guardNegative(wording ?? negative, model.negative, `${asked()}\n${about ?? ""}`),
+      seed, gpu, base: source, device: engine.gpuDevice, signal: controller.signal,
       onStep: (step) => notify({ type: "image-step", id, ...step }),
     });
-    return { ...image, modelId, prompt, requests, ...(english && { english }) };
+    return { ...image, modelId, prompt, requests, negative, ...(english && { english }), ...(wording && { wording }) };
   } catch (error) {
     if (controller.signal.aborted) return { stopped: true };
     throw error;

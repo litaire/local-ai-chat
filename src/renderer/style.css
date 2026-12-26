@@ -179,3 +179,5 @@ footer { position: relative; } #to-bottom { position: absolute; right: 28px; bot
 kbd { font: inherit; font-size: 13px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 6px; padding: 1px 8px; background: var(--soft); margin-inline: 2px; }
 #backup-status { white-space: pre-line; overflow-wrap: anywhere; } .choice { display: flex; gap: 10px; align-items: baseline; margin-top: 12px; } .choice small { display: block; color: var(--muted); }
 #storage-list .size { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.negative { margin-bottom: 8px; font-size: 13px; } .negative summary { cursor: pointer; width: fit-content; } .negative summary span { margin-left: 8px; color: var(--muted); }
+.negative textarea { display: block; width: 100%; margin-top: 6px; resize: vertical; font-size: 14px; } .negative-foot { display: flex; align-items: start; gap: 12px; margin-top: 6px; } .negative-foot .note { flex: 1; margin: 0; } .negative-foot button { white-space: nowrap; font-size: 13px; } #redraw-negative-box { margin: 10px 0 0; }

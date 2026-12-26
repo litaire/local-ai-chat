@@ -58,6 +58,11 @@
       <label><span>この画像を元に直す・変化の大きさ <output id="image-change-text"></output></span><input id="image-change" type="range" min="0" max="100" step="5"></label>
       <button id="source-clear" title="前の画像を使わず、新しい画像を作ります">元にしない</button>
     </div>
+    <details id="negative-box" class="image-only negative">
+      <summary>入れたくないもの<span id="negative-state"></span></summary>
+      <textarea id="negative" rows="3" maxlength="2000" placeholder="例: 眼鏡、帽子、文字" aria-label="入れたくないもの"></textarea>
+      <div class="negative-foot"><p id="negative-note" class="note"></p><button id="negative-reset">標準に戻す</button></div>
+    </details>
     <div id="composer">
       <button id="favorites" class="image-only" title="よく使う指示のお気に入り" aria-label="指示のお気に入り">☆</button>
       <button id="attach" class="chat-only" title="ファイルを添付（テキスト、PDF、Word、Excel）" aria-label="ファイルを添付">＋</button>
@@ -115,6 +120,11 @@
   <form id="redraw-form">
     <div class="dialog-head"><h2 id="redraw-title">画像を作り直す</h2><button type="button" data-close aria-label="閉じる">✕</button></div>
     <label>指示（書き直せます）<textarea id="redraw-prompt" rows="5" maxlength="4000" required></textarea></label>
+    <details id="redraw-negative-box" class="negative">
+      <summary>入れたくないもの<span id="redraw-negative-state"></span></summary>
+      <textarea id="redraw-negative" rows="3" maxlength="2000" placeholder="例: 眼鏡、帽子、文字" aria-label="作り直すときの、入れたくないもの"></textarea>
+      <div class="negative-foot"><p id="redraw-negative-note" class="note"></p><button type="button" id="redraw-negative-reset">標準に戻す</button></div>
+    </details>
     <div class="row">
       <label>枚数<select id="redraw-count"><option value="1">1枚</option><option value="2">2枚</option><option value="3">3枚</option><option value="4">4枚</option></select></label>
       <label>形<select id="redraw-size"><option value="square">正方形</option><option value="wide">横長</option><option value="tall">縦長</option></select></label>
