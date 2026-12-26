@@ -134,7 +134,7 @@ test("壊れたファイルは、取っておいてから初めの状態で続�
   assert.equal((await store.getSettings()).temperature, DEFAULT_SETTINGS.temperature);
   assert.deepEqual([await store.chatFolders(), await store.listMemories(), await store.listFavorites(), await store.getBrowser("a")], [{}, [], [], { on: false, sites: [] }]);
   await store.saveSettings({ theme: "dark" });
-  await store.addMemory("左利き");
+  await store.addMemory({ text: "左利き" });
   assert.equal(await fs.readFile(path.join(root, "settings.json.broken"), "utf8"), '{"temperature": 0.3');
   assert.equal((await fs.readdir(root)).filter((name) => name.endsWith(".broken")).length, 5);
 });
@@ -145,7 +145,7 @@ test("読めない理由がほかにあるときは、空とみなして上書�
   const store = new Store(root);
   await store.init();
   await fs.mkdir(store.memoryFile); // 読もうとすると EISDIR になる
-  await assert.rejects(store.addMemory("左利き"));
+  await assert.rejects(store.addMemory({ text: "左利き" }));
   assert.ok((await fs.stat(store.memoryFile)).isDirectory());
 });
 

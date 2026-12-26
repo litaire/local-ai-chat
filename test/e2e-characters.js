@@ -170,6 +170,7 @@ await page.selectOption("#model-select", VENICE);
 await page.click("#prompt-dialog button.primary");
 await page.waitForFunction(async (file) => (await window.api.getState()).settings.modelFile === file, VENICE);
 await page.click("#open-settings");
+await page.click("#set-tab-ai");
 assert.equal(await page.inputValue("#set-temp"), "0.15");
 await shot("temperature");
 await page.locator("#set-temp").fill("0.3");

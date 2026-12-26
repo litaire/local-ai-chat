@@ -132,7 +132,9 @@ await page.locator(".image-tools").getByText("この画像を直す").last().cli
 await visibleInside(["send", "input", "image-size", "image-count", "image-change", "source-clear", "get-image-model"]);
 await shot("browse-small-image");
 await page.click("#screen-chat");
-await visibleInside(["send", "input", "attach", "model-select", "web", "folder"]);
+await visibleInside(["send", "input", "plus", "model-select"]);
+await page.click("#plus");
+await visibleInside(["attach", "web", "browser", "folder"]);
 await shot("browse-small");
 
 assert.deepEqual(errors, []);

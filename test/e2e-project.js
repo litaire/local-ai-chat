@@ -66,14 +66,14 @@ const saved = () => page.evaluate(async () => { const { chats } = await window.a
 assert.equal((await saved()).messages[1].usedFiles, true);
 
 // 作業フォルダ: プロジェクトの設定がチャットの初期値になり、チャット側で変えたり戻したりできる
-const folder = () => page.locator("#folder button").first().innerText();
-const folderIs = (text) => page.waitForFunction((t) => document.querySelector("#folder button")?.textContent === t, text);
+const folder = () => page.evaluate(() => document.querySelector("#folder button > span").firstChild.textContent);
+const folderIs = (text) => page.waitForFunction((t) => document.querySelector("#folder button > span")?.firstChild.textContent === t, text);
 const chooseFolder = async (name) => {
   const dir = path.join(dataDir, "..", `${path.basename(dataDir)}-${name}`, name);
   await fs.mkdir(dir, { recursive: true });
   await app.evaluate(({ dialog }, p) => { dialog.showOpenDialog = async () => ({ filePaths: [p] }); }, dir);
 };
-const openFolders = () => page.click("#folder button");
+const openFolders = async () => { await page.click("#plus"); await page.click("#folder button"); };
 const closeFolders = () => page.locator("#folder-dialog [data-close]").click();
 assert.equal(await folder(), "フォルダを使う");
 await page.click("#project-bar button");
@@ -113,7 +113,7 @@ await closeFolders();
 await page.click("#new-chat");
 await folderIs("フォルダを使う");
 await chooseFolder("新規用");
-await page.click("#folder button");
+await openFolders();
 await folderIs("フォルダ: 新規用");
 await send("こんにちは");
 await page.click("#new-chat");

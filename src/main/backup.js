@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { cleanCharacter } from "./character.js";
 import { checkFavoriteCount, cleanFavorite } from "./favorites.js";
-import { checkMemorySize, cleanMemory } from "./memory.js";
+import { MEMORY_FIELDS, checkMemorySize, cleanMemory, cleanScope } from "./memory.js";
 import { DEFAULT_SETTINGS, ID_PATTERN, IMAGE_PATTERN, imagesOf, move, usableSettings, writeAtomic } from "./store.js";
 import { TAR_END, readTar, tarEntry } from "./tar.js";
 
@@ -39,7 +39,7 @@ const CHECKS = {
   characters: (character) => Boolean(cleanCharacter(character)),
   "settings.json": isObject,
   "folders.json": isObject,
-  "memory.json": (items) => items.every(({ id, text }) => typeof id === "string" && cleanMemory(text)) && (checkMemorySize(items), true),
+  "memory.json": (items) => items.every(({ id, text, field, ...scope }) => typeof id === "string" && cleanMemory(text) && cleanScope(scope) && (field === undefined || Object.hasOwn(MEMORY_FIELDS, field))) && (checkMemorySize(items), true),
   "favorites.json": (items) => items.every((item) => typeof item.id === "string" && cleanFavorite(item)) && (checkFavoriteCount(items), true),
 };
 
@@ -278,7 +278,7 @@ export class Backup {
       if (Object.hasOwn(folders, chat.id)) await store.setChatFolders(chat.id, folders[chat.id]);
       added.chats++;
     }
-    for (const { text } of await readJson(path.join(incoming, "memory.json"), [])) await store.addMemory(text).catch(() => { left++; });
+    for (const { id: _id, ...item } of await readJson(path.join(incoming, "memory.json"), [])) await store.addMemory(item).catch(() => { left++; });
     for (const { id: _id, ...favorite } of (await readJson(path.join(incoming, "favorites.json"), [])).reverse()) await store.saveFavorite(favorite).catch(() => { left++; });
     await this.close();
     return { added, missingFolders, left };

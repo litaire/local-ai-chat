@@ -7,6 +7,17 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<svg hidden>
+  <symbol id="i-character" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/></symbol>
+  <symbol id="i-model" viewBox="0 0 24 24"><path d="M12 2.5 20.5 7v10L12 21.5 3.5 17V7z"/><path d="M3.5 7 12 11.5 20.5 7M12 11.5v10"/></symbol>
+  <symbol id="i-memory" viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4.5L6 21z"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M3 7h9M18 7h3M3 17h3M12 17h9"/><circle cx="15" cy="7" r="3"/><circle cx="9" cy="17" r="3"/></symbol>
+  <symbol id="i-attach" viewBox="0 0 24 24"><path d="m20 11-8.5 8.5a5 5 0 0 1-7-7L13 4a3.4 3.4 0 0 1 4.8 4.8l-8.4 8.4a1.7 1.7 0 0 1-2.4-2.4L14.5 7.3"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6a1.5 1.5 0 0 1 1.5-1.5H9L11.5 7h8A1.5 1.5 0 0 1 21 8.5V18a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18z"/></symbol>
+  <symbol id="i-think" viewBox="0 0 24 24"><path d="M9 18h6M10 21.5h4M8.5 15A6.5 6.5 0 1 1 15.5 15c-.6.5-.5 1.5-.5 3H9c0-1.5.1-2.5-.5-3z"/></symbol>
+  <symbol id="i-web" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18"/></symbol>
+  <symbol id="i-browser" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M6.5 6.5h.01M9.5 6.5h.01"/></symbol>
+</svg>
 <aside id="sidebar">
   <div id="screens" role="tablist" aria-label="画面の切り替え"><button id="screen-chat" role="tab">チャット</button><button id="screen-image" role="tab">画像</button></div>
   <button id="new-chat" class="primary" title="Ctrl+N">＋ 新しいチャット</button>
@@ -20,21 +31,16 @@
   </div>
   <button id="update-notice" hidden></button>
   <div class="side-foot">
-    <button id="open-characters">キャラクター</button>
-    <button id="open-models">モデル</button>
-    <button id="open-memory">覚えたこと</button>
-    <button id="open-settings">設定</button>
+    <button id="open-characters"><svg class="icon" aria-hidden="true"><use href="#i-character"/></svg>キャラクター</button>
+    <button id="open-models"><svg class="icon" aria-hidden="true"><use href="#i-model"/></svg>モデル</button>
+    <button id="open-memory"><svg class="icon" aria-hidden="true"><use href="#i-memory"/></svg>覚えたこと</button>
+    <button id="open-settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>設定</button>
   </div>
 </aside>
 <main>
   <header>
     <button id="character"></button>
     <select id="model-select" class="chat-only" aria-label="使用するモデル"></select>
-    <label class="switch chat-only"><input type="checkbox" id="thinking"> じっくり考える</label>
-    <label class="switch chat-only"><input type="checkbox" id="web"> Web検索</label>
-    <label class="switch chat-only" title="AIが、アプリの中のブラウザでサイトを開いて操作します。チャットごとに選べます"><input type="checkbox" id="browser"> ブラウザ操作</label>
-    <button id="browser-show" class="chat-only" hidden>ブラウザを表示</button>
-    <span id="folder" class="chat-only"></span>
     <label class="switch image-only">モデル<select id="image-model-select"></select></label>
     <button id="get-image-model" class="image-only">画像のモデルを入れる</button>
     <span id="engine-status" role="status"></span>
@@ -48,8 +54,15 @@
     <button id="to-bottom" hidden title="一番下へ（Ctrl+End）" aria-label="一番下へ">↓</button>
     <div id="context-bar">
       <div id="project-bar" class="chat-only"></div>
+      <div id="active-tools" class="chat-only" role="group" aria-label="使っている機能"></div>
+      <button id="browser-show" class="chat-only" hidden>ブラウザを表示</button>
       <button id="carry-chat" class="chat-only" title="ここまでを要約して、新しいチャットに引き継ぎます">この続きから新しいチャット</button>
       <button id="carry-image" class="chat-only" title="ここまでの内容を画像の指示にまとめて、「画像」に引き継ぎます">画像に引き継ぐ</button>
+      <details id="negative-box" class="image-only negative">
+        <summary>入れたくないもの<span id="negative-state"></span></summary>
+        <textarea id="negative" rows="3" maxlength="2000" placeholder="例: 眼鏡、帽子、文字" aria-label="入れたくないもの"></textarea>
+        <div class="negative-foot"><p id="negative-note" class="note"></p><button id="negative-reset">標準に戻す</button></div>
+      </details>
       <button id="merge-prompt" class="image-only" title="最初から今までに頼んだ条件を、1つの指示にまとめます">プロンプトをまとめる</button>
       <button id="carry-back" class="image-only" title="画像に頼んだ条件をまとめて、新しいチャットに引き継ぎます">チャットに引き継ぐ</button>
     </div>
@@ -62,14 +75,9 @@
       <label><span>この画像を直す・変化の大きさ <output id="image-change-text"></output></span><input id="image-change" type="range" min="0" max="100" step="5"></label>
       <button id="source-clear" title="この画像を使わず、新しい画像を作ります">新しく作る</button>
     </div>
-    <details id="negative-box" class="image-only negative">
-      <summary>入れたくないもの<span id="negative-state"></span></summary>
-      <textarea id="negative" rows="3" maxlength="2000" placeholder="例: 眼鏡、帽子、文字" aria-label="入れたくないもの"></textarea>
-      <div class="negative-foot"><p id="negative-note" class="note"></p><button id="negative-reset">標準に戻す</button></div>
-    </details>
     <div id="composer">
       <button id="favorites" class="image-only" title="よく使う指示のお気に入り" aria-label="指示のお気に入り">☆</button>
-      <button id="attach" class="chat-only" title="ファイルを添付（テキスト、PDF、Word、Excel）" aria-label="ファイルを添付">＋</button>
+      <button id="plus" class="chat-only" title="ファイルの添付、Web検索など" aria-label="ファイルの添付、Web検索など" aria-haspopup="true">＋</button>
       <textarea id="input" rows="1"></textarea>
       <select id="image-size" class="image-only" aria-label="画像の形"><option value="square">正方形</option><option value="wide">横長</option><option value="tall">縦長</option></select>
       <select id="image-count" class="image-only" aria-label="作る枚数"><option value="1">1枚</option><option value="2">2枚</option><option value="3">3枚</option><option value="4">4枚</option></select>
@@ -100,6 +108,13 @@
   <div id="browser-view"><p id="browser-empty" class="note"></p><img id="browser-picture" alt="" hidden></div>
 </section>
 <div id="item-menu" popover></div>
+<div id="plus-menu" popover role="group" aria-label="ファイルと機能">
+  <button id="attach"><svg class="icon" aria-hidden="true"><use href="#i-attach"/></svg><span>ファイルを添付<small>テキスト、PDF、Word、Excel</small></span></button>
+  <div id="folder"></div>
+  <label><svg class="icon" aria-hidden="true"><use href="#i-think"/></svg><span>じっくり考える<small>時間をかけて考えてから答えます</small></span><input type="checkbox" id="thinking"></label>
+  <label><svg class="icon" aria-hidden="true"><use href="#i-web"/></svg><span>Web検索<small>新しい情報を調べて答えます</small></span><input type="checkbox" id="web"></label>
+  <label><svg class="icon" aria-hidden="true"><use href="#i-browser"/></svg><span>ブラウザ操作<small>AIがサイトを開いて操作します。このチャットだけの設定です</small></span><input type="checkbox" id="browser"></label>
+</div>
 <dialog id="gallery-dialog" closedby="any">
   <div class="dialog-head"><h2>作った画像</h2><button data-close aria-label="閉じる">✕</button></div>
   <div class="gallery-bar"><button id="gallery-select">選んで消す</button><span id="gallery-count" role="status"></span><button id="gallery-all" hidden>すべて選ぶ</button><button id="gallery-remove" class="danger" hidden>選んだ画像を消す</button></div>
@@ -164,21 +179,46 @@
 </dialog>
 <dialog id="settings-dialog" closedby="any">
   <div class="dialog-head"><h2>設定</h2><button data-close aria-label="閉じる">✕</button></div>
-  <label>AIへの共通指示（システムプロンプト）<textarea id="set-system" rows="5"></textarea></label>
-  <label>回答のランダムさ（temperature）: <output id="temp-out"></output><input id="set-temp" type="range" min="0" max="1.5" step="0.05"></label>
-  <p id="temp-note" class="note" hidden></p>
-  <label>コンテキスト長（長いほど会話を多く覚え、メモリを使います）
-    <select id="set-context"><option>16384</option><option>32768</option><option>65536</option></select></label>
-  <label>計算に使う装置<select id="set-gpu"><option value="auto">自動（GPU優先）</option><option value="cpu">CPUのみ</option></select></label>
-  <label>Web検索のAPIキー（Tavily、省略可）<input id="set-key" type="password" autocomplete="off"></label>
-  <p class="note">キーなしでも使えますが、回数に制限があります。<a href="https://app.tavily.com" target="_blank">app.tavily.com</a> で登録すると、無料で月1,000回分まで使えます。</p>
-  <label class="switch" id="remove-key-row"><input type="checkbox" id="remove-key"> 登録済みのキーを削除する</label>
-  <div class="row"><button id="clear-browser">ブラウザのログイン情報と閲覧の記録を消す</button><span id="clear-browser-result" class="note" role="status"></span></div>
-  <label>テーマ<select id="set-theme"><option value="system">PCの設定に合わせる</option><option value="light">ライト</option><option value="dark">ダーク</option></select></label>
-  <label class="switch"><input type="checkbox" id="set-notify"> 別のアプリを使っている間に、画像や長い返答ができたら、Windowsの通知で知らせる</label>
-  <div class="row wrap"><button type="button" id="open-backup">バックアップと復元</button><button type="button" id="open-storage">容量の管理</button><button type="button" id="open-shortcuts">ショートカットキー</button></div>
-  <p id="version" class="note"></p>
-  <div class="row end"><button id="open-update">アプリの更新</button><button id="save-settings" class="primary">保存</button></div>
+  <div class="tabs" role="tablist"><button id="set-tab-basic" role="tab" aria-controls="set-panel-basic">基本</button><button id="set-tab-ai" role="tab" aria-controls="set-panel-ai">AIの動作</button><button id="set-tab-web" role="tab" aria-controls="set-panel-web">Web検索</button><button id="set-tab-data" role="tab" aria-controls="set-panel-data">データ</button><button id="set-tab-update" role="tab" aria-controls="set-panel-update">アプリの更新</button></div>
+  <div id="set-panel-basic" class="set-panel" role="tabpanel" aria-labelledby="set-tab-basic">
+    <label>テーマ<select id="set-theme"><option value="system">PCの設定に合わせる</option><option value="light">ライト</option><option value="dark">ダーク</option></select></label>
+    <label>文字の大きさ<select id="set-font"><option value="small">小</option><option value="medium">標準</option><option value="large">大</option></select></label>
+    <label class="switch"><input type="checkbox" id="set-notify"> 別のアプリを使っている間に、画像や長い返答ができたら、Windowsの通知で知らせる</label>
+    <div class="row"><button type="button" id="open-shortcuts">ショートカットキーの一覧</button></div>
+  </div>
+  <div id="set-panel-ai" class="set-panel" role="tabpanel" aria-labelledby="set-tab-ai">
+    <label>AIへの共通指示（システムプロンプト）<textarea id="set-system" rows="5"></textarea></label>
+    <label>回答のランダムさ（temperature）: <output id="temp-out"></output><input id="set-temp" type="range" min="0" max="1.5" step="0.05"></label>
+    <p id="temp-note" class="note" hidden></p>
+    <label>コンテキスト長（長いほど会話を多く覚え、メモリを使います）
+      <select id="set-context"><option>16384</option><option>32768</option><option>65536</option></select></label>
+    <label>計算に使う装置<select id="set-gpu"><option value="auto">自動（GPU優先）</option><option value="cpu">CPUのみ</option></select></label>
+  </div>
+  <div id="set-panel-web" class="set-panel" role="tabpanel" aria-labelledby="set-tab-web">
+    <label>Web検索のAPIキー（Tavily、省略可）<input id="set-key" type="password" autocomplete="off"></label>
+    <p class="note">キーなしでも使えますが、回数に制限があります。<a href="https://app.tavily.com" target="_blank">app.tavily.com</a> で登録すると、無料で月1,000回分まで使えます。</p>
+    <label class="switch" id="remove-key-row"><input type="checkbox" id="remove-key"> 登録済みのキーを削除する</label>
+    <h3>アプリの中のブラウザ</h3>
+    <div class="row"><button type="button" id="clear-browser">ログイン情報と閲覧の記録を消す</button><span id="clear-browser-result" class="note" role="status"></span></div>
+  </div>
+  <div id="set-panel-data" class="set-panel" role="tabpanel" aria-labelledby="set-tab-data">
+    <h3>バックアップと復元</h3>
+    <p class="note">会話や画像、設定を1つのファイルにまとめます。別のPCへの引っ越しにも使えます。</p>
+    <div class="row"><button type="button" id="open-backup">バックアップと復元を開く</button></div>
+    <h3>容量の管理</h3>
+    <p class="note">モデルや画像が使っている容量を調べて、いらないものを消せます。</p>
+    <div class="row"><button type="button" id="open-storage">容量の管理を開く</button></div>
+  </div>
+  <div id="set-panel-update" class="set-panel" role="tabpanel" aria-labelledby="set-tab-update">
+    <p id="version"></p>
+    <p id="update-status" role="status"></p>
+    <ul id="update-notes"></ul>
+    <progress id="update-progress" max="1" hidden></progress>
+    <p class="note">起動したときと、この画面を開いたときに、新しい版があるかをGitHubに確認します。更新は、ボタンを押したときだけ行います。</p>
+    <div class="row"><button type="button" id="check-update">もう一度確認</button><button type="button" id="cancel-update">中止</button><button type="button" id="run-update" class="primary">更新して再起動</button></div>
+  </div>
+  <p id="settings-error" class="error" role="alert"></p>
+  <div class="row end"><button id="save-settings" class="primary">保存</button></div>
 </dialog>
 <dialog id="characters-dialog" closedby="any">
   <div class="dialog-head"><h2>キャラクター</h2><button data-close aria-label="閉じる">✕</button></div>
@@ -217,10 +257,21 @@
 </dialog>
 <dialog id="memory-dialog" closedby="any">
   <div class="dialog-head"><h2>覚えたこと</h2><button data-close aria-label="閉じる">✕</button></div>
-  <p class="note">好みや決まりごとを、すべてのチャットで使います。チャットで「〜と覚えておいて」「〜は忘れて」と頼むこともできます。内容はこのPCに保存されます。Web検索を使うと、検索語に含まれることがあります。</p>
+  <p class="note">ここに書いたことを、AIが会話の最初から踏まえて答えます。内容はこのPCに保存されます。Web検索を使うと、検索語に含まれることがあります。</p>
   <label class="switch"><input type="checkbox" id="use-memory"> 覚えたことを使う</label>
+  <label class="switch"><input type="checkbox" id="suggest-memory"> 好みや決まりごとを書いたとき、返答の下で「これを覚えますか？」と聞く</label>
+  <h3>あなたについて</h3>
+  <div id="memory-fields">
+    <label>呼び方<input id="memory-call" maxlength="300" placeholder="例: みさきさん"></label>
+    <label>答え方<input id="memory-style" maxlength="300" placeholder="例: 結論から先に、箇条書きで短く"></label>
+    <label>好きなもの<input id="memory-likes" maxlength="300" placeholder="例: RPG、コーヒー、猫"></label>
+    <label>PC環境<input id="memory-pc" maxlength="300" placeholder="例: Windows 11、メモリ32GB"></label>
+  </div>
+  <p id="memory-status" class="note" role="status">書いて別の場所を押すと、保存されます。</p>
+  <h3>ほかに覚えていること</h3>
+  <p class="note">自分の発言の下の「覚える」や、チャットでの「〜と覚えておいて」でも増やせます。</p>
   <div id="memory-list"></div>
-  <form id="memory-form" class="row"><input id="memory-input" maxlength="300" placeholder="例: 回答は箇条書きで、短くまとめる" aria-label="覚えてほしいこと"><button class="primary">追加</button></form>
+  <form id="memory-form"><input id="memory-input" maxlength="300" placeholder="例: 金額は円で書く" aria-label="覚えてほしいこと"><select id="memory-scope" aria-label="使う範囲"></select><button class="primary">追加</button></form>
   <p id="memory-error" class="error" role="alert"></p>
   <div class="row end"><button id="clear-memory">すべて消す</button></div>
 </dialog>
@@ -266,14 +317,6 @@
   <p id="storage-total"></p>
   <p id="storage-status" class="error" role="status"></p>
   <div id="storage-list"></div>
-</dialog>
-<dialog id="update-dialog" closedby="any">
-  <div class="dialog-head"><h2>アプリの更新</h2><button data-close aria-label="閉じる">✕</button></div>
-  <p id="update-status" role="status"></p>
-  <ul id="update-notes"></ul>
-  <progress id="update-progress" max="1" hidden></progress>
-  <p class="note">起動したときと、この画面を開いたときに、新しい版があるかをGitHubに確認します。更新は、ボタンを押したときだけ行います。</p>
-  <div class="row end"><button id="check-update">もう一度確認</button><button id="cancel-update">中止</button><button id="run-update" class="primary">更新して再起動</button></div>
 </dialog>
 <dialog id="confirm-dialog">
   <h2 id="confirm-title"></h2>

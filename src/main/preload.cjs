@@ -6,7 +6,7 @@ const methods = [
   "pickAttachments", "decodeAttachment", "answerConfirm", "getFolders", "addFolder", "removeFolder", "inheritFolders", "setSearchKey",
   "listProjects", "createProject", "updateProject", "deleteProject", "addProjectFiles", "removeProjectFile",
   "listCharacters", "saveCharacter", "deleteCharacter",
-  "listMemories", "addMemory", "updateMemory", "deleteMemory", "clearMemories",
+  "listMemories", "addMemory", "setMemoryField", "draftMemory", "updateMemory", "deleteMemory", "clearMemories",
   "getBrowser", "setBrowser", "setBrowserBounds", "browserCommand", "browserTakeOver", "browserResume", "browserPicture", "clearBrowser", "showBrowserDownload",
   "listFavorites", "saveFavorite", "deleteFavorite",
   "createBackup", "openBackup", "applyBackup", "closeBackup", "cancelBackup", "undoRestore", "showBackup", "takeRestored",

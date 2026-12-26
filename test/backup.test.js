@@ -39,7 +39,7 @@ async function filled(t) {
   await store.setChatFolders("c-1", ["/ない/x"]);
   await store.setChatFolders("c-2", []);
   await store.saveCharacter({ id: "m-1", name: "ミナ", appearance: "栗色の髪" });
-  await store.addMemory("短く答える");
+  await store.addMemory({ text: "短く答える" });
   await store.saveFavorite({ text: "夕焼けの海" });
   await store.saveSettings({ theme: "dark", searchKey: "ひみつ", chatOrder: ["c-1"] });
   await fs.writeFile(path.join(pc.root, "browser.json"), "{}");
@@ -95,7 +95,7 @@ test("今のデータに加えるときは、同じ会話の新しいほうを�
   await to.store.saveChat(chat("c-1", 5, "もっと古い話", old));
   await to.store.saveChat(chat("c-2", 99, "新しい犬の話", kept));
   await to.store.saveCharacter({ id: "m-1", name: "ミナ改" });
-  await to.store.addMemory("短く答える");
+  await to.store.addMemory({ text: "短く答える" });
   await to.backup.open(from.file);
   const { added, missingFolders, left } = await to.backup.merge();
   assert.deepEqual([added, missingFolders, left], [{ chats: 1, projects: 1, characters: 0, images: 1 }, 2, 0]);
