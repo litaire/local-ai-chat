@@ -112,7 +112,7 @@ const compact = (text) => text.replace(/[\s、。，．,.!！]/g, "").toLowerCas
 /** モデルの答えを、画面に出す案にする。使えないものと、覚えていること（known）と同じものは空にする。 */
 export function cleanMemoryDraft(answer, known = []) {
   if (!answer || answer.kind === "none") return "";
-  const text = String(answer.text ?? "").replace(/\s+/g, " ").trim().replace(/^[「『"]([^「」『』"]*)[」』"]$/, "$1").replace(/。$/, "");
+  const text = String(answer.text ?? "").replace(/\s+/g, " ").trim().replace(/^[「『"]([^「」『』"]*)[」』"]$/, "$1").replace(/^(?:ユーザー|私|僕|俺)は、?/, "").replace(/。$/, "");
   return text.length < 2 || text.length > MAX_ITEM || SECRET.test(text) || known.some((other) => compact(other).includes(compact(text))) ? "" : text;
 }
 

@@ -102,6 +102,7 @@ test("覚えるかの提案は、好みや本人のことを書いたときだ�
   for (const text of ["明日の天気は？", "富士山の高さを教えて", "僕のパスワードはabcです", "私のカード番号は1234567890123456"]) assert.ok(!mayHoldMemory(text), text);
   assert.ok(!mayHoldMemory("猫が好きと覚えて", { tools: [{ name: "memory_save" }] }));
   assert.equal(cleanMemoryDraft({ kind: "fact", text: "「猫が好き。」" }), "猫が好き");
+  assert.equal(cleanMemoryDraft({ text: "ユーザーは猫が好き" }), "猫が好き");
   assert.equal(cleanMemoryDraft({ kind: "none", text: "猫が好き" }), "");
   assert.equal(cleanMemoryDraft({ text: "猫が好き" }, ["猫が好き。犬も好き"]), "");
   assert.equal(cleanMemoryDraft({ text: "パスワードはabc" }), "");
