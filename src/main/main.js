@@ -14,9 +14,9 @@ import { FileTools, MAX_DOCUMENT_BYTES, rejectOverlap, rejectRoot } from "./file
 import { chooseGpu } from "./gpu.js";
 import { attachedFiles } from "./history.js";
 import { ImageMaker } from "./image.js";
-import { PLAN_PROMPT, planActions, planQuestion, planSchema, previousImage } from "./image-plan.js";
+import { PLAN_PROMPT, PLAN_SCHEMA, joinPrompts, planQuestion, previousImage } from "./image-plan.js";
 import { TAG_PROMPT, TRANSLATE_PROMPT, cleanTranslation, needsEnglish, rejectPrompt, translateQuestion } from "./image-prompt.js";
-import { asksForImage, canMakeImage } from "./image-request.js";
+import { asksForImage } from "./image-request.js";
 import { mentionsMemory, runMemoryTool } from "./memory.js";
 import { runProjectTool } from "./project.js";
 import { Store } from "./store.js";
@@ -234,7 +234,7 @@ async function readAttachment(name, buffer) {
   return text == null ? { name, error: "読めるのは、テキスト形式、PDF、Word（.docx）、Excel（.xlsx）だけです" } : { name, text };
 }
 
-async function generate({ id, messages, chatId, projectId, canDraw }) {
+async function generate({ id, messages, chatId, projectId }) {
   const settings = await store.getSettings();
   const { modelPath, contextSize } = await whenSelected(() => selectModel(settings));
   const { paths: roots } = await store.getFolders({ chatId, projectId });
@@ -256,7 +256,7 @@ async function generate({ id, messages, chatId, projectId, canDraw }) {
     const folders = tools && { names: tools.folders.map(({ name }) => name), files: await tools.overview() };
     return await engine.call("generate", {
       id, messages, settings: { ...visible(settings), contextSize }, modelPath, folders, project,
-      imageTopic: canDraw ? (canMakeImage(messages.at(-1)) || previousImage(messages)) && "answer" : asksForImage(messages.at(-1)) && "guide",
+      imageTopic: asksForImage(messages.at(-1)) ? "guide" : previousImage(messages) && "answer",
       memory: { texts: memories.map((m) => m.text), canEdit: canEditMemory, off: memoryAsked && !settings.memory },
       web: web && { today: new Date().toLocaleDateString("ja-JP", { year: "numeric", month: "long", day: "numeric", weekday: "long" }) },
     });
@@ -265,19 +265,15 @@ async function generate({ id, messages, chatId, projectId, canDraw }) {
   }
 }
 
-/** 最後の発言に、文章で答えるか、新しい画像を作るか、前の画像を直すかを、会話用のモデルに決めさせる。 */
-async function planImage({ id, messages, forced }) {
-  const { content } = messages.at(-1);
+/** 前の画像の指示（previous）に、頼まれた直し（content）を反映した、新しい指示を作る。 */
+async function planImage({ id, previous, content }) {
   const settings = await store.getSettings();
-  const actions = planActions(messages, forced);
-  if (!actions) return { action: "answer" };
-  if (actions.length === 1 || !settings.modelFile) return { action: "new", prompt: content };
+  if (!settings.modelFile) return { prompt: joinPrompts(previous, content) };
   const { modelPath, contextSize } = await whenSelected(() => selectModel(settings));
   const plan = await engine.call("decide", {
-    id, modelPath, settings: { ...visible(settings), contextSize }, system: PLAN_PROMPT, question: planQuestion(messages), schema: planSchema(actions),
+    id, modelPath, settings: { ...visible(settings), contextSize }, system: PLAN_PROMPT, question: planQuestion(previous, content), schema: PLAN_SCHEMA,
   });
-  if (!plan) return { stopped: true };
-  return { action: plan.action, prompt: plan.prompt.trim() || content };
+  return plan ? { prompt: plan.prompt.trim() || joinPrompts(previous, content) } : { stopped: true };
 }
 
 /** 会話用のモデルで、画像の指示を英語に直す。previous は、直す前の指示とその英語。直せなければ空になる。 */
@@ -307,7 +303,7 @@ async function translate(prompt, { tags, previous, settings, signal }) {
 /**
  * requests は、この画像に至るまでにユーザーが頼んだ文章。少しずつ頼まれても見落とさないよう、まとめて確かめる。
  * previous は、直す前の画像の { prompt, english }。seed を省くと、毎回違う絵になる。
- * base（{ file, strength }）があれば、その画像を元に描き直す。
+ * base（{ file, change }）があれば、その画像を元に描き直す。
  */
 async function makeImage({ id, modelId, prompt, size, requests = [], previous, english = null, seed, base }) {
   const controller = new AbortController();
@@ -337,10 +333,11 @@ async function makeImage({ id, modelId, prompt, size, requests = [], previous, e
       await engine.restart();
     });
     controller.signal.throwIfAborted();
-    const source = base && store.imagePath(base.file);
-    const hasSource = source && await fs.access(source).then(() => true, () => false); // 会話を直して消えていれば、指示だけで作る
+    const source = base && { file: store.imagePath(base.file), change: base.change };
+    if (source) await fs.access(source.file).catch(() => { throw new Error("元の画像が見つかりません。変化の大きさを100%にすると、同じ指示で新しく作れます。"); });
+    notify({ type: "image-load", id });
     const image = await imageMaker.make({
-      modelId, prompt: english ?? prompt, size, seed, gpu, base: hasSource ? { file: source, strength: base.strength } : undefined, device: engine.gpuDevice, signal: controller.signal,
+      modelId, prompt: english ?? prompt, size, seed, gpu, base: source, device: engine.gpuDevice, signal: controller.signal,
       onStep: (step) => notify({ type: "image-step", id, ...step }),
     });
     return { ...image, modelId, prompt, requests, ...(english && { english }) };

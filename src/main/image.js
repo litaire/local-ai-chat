@@ -4,11 +4,10 @@ import { randomInt, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fetchFile } from "./fetch-file.js";
+import { NEW_IMAGE, changeOptions, isChange } from "./image-change.js";
 import { IMAGE_MODELS } from "./image-models.js";
 import { rejectPrompt } from "./image-prompt.js";
 
-/** 前の画像を元に直すとき、どのくらい描き変えるか。大きいほど、前の画像から離れる。 */
-export const STRENGTHS = { small: 0.55, medium: 0.75, large: 0.9 };
 export const IMAGE_SIZES = { square: [1024, 1024], wide: [1344, 768], tall: [768, 1344] };
 const MAX_PROMPT = 4000;
 
@@ -90,15 +89,16 @@ export class ImageMaker {
     }
   }
 
-  /** 画像を1枚作り、保存したファイル名などを返す。base（{ file, strength }）があれば、その画像を元に描き直す。device は使うGPUの番号で、null なら sd-cli が専用GPUを優先して選ぶ。 */
+  /** 画像を1枚作り、保存したファイル名などを返す。base（{ file, change }）があれば、その画像を元に描き直す。change は変化の大きさ（%）。device は使うGPUの番号で、null なら sd-cli が専用GPUを優先して選ぶ。 */
   async make({ modelId, prompt, size, seed = randomInt(2 ** 31), base, gpu, device, signal, onStep }) {
     const text = String(prompt ?? "").trim();
     if (!text) throw new Error("作りたい画像の説明を入力してください");
     if (text.length > MAX_PROMPT) throw new Error(`説明は${MAX_PROMPT}文字までです`);
     if (!Number.isInteger(seed) || seed < 0) throw new Error("不正なシードです");
-    if (base && !Object.hasOwn(STRENGTHS, base.strength)) throw new Error("不正な直し方です");
+    if (base && (!isChange(base.change) || base.change === NEW_IMAGE)) throw new Error("変化の大きさが正しくありません");
     if (!Object.hasOwn(IMAGE_SIZES, size)) throw new Error("不正な画像の大きさです");
-    const { files, options, steps, filter, quality } = this.find(modelId);
+    const model = this.find(modelId);
+    const { files, options, filter, quality } = model;
     const refused = rejectPrompt(text, filter);
     if (refused) throw new Error(refused);
     if (!await this.isInstalled(modelId)) throw new Error("画像を作るモデルがありません。「モデル」からダウンロードしてください。");
@@ -106,11 +106,12 @@ export class ImageMaker {
     const file = `${randomUUID()}.png`;
     const output = path.join(this.imagesDir, file);
     await fs.mkdir(this.imagesDir, { recursive: true });
+    const { steps, strength } = base ? changeOptions(base.change, model) : model;
     const args = [
       ...files.flatMap((item) => [item.flag, this.#path(item)]),
       "--prompt", quality ? `${text}, ${quality}` : text, ...options, "--steps", String(steps),
       "-W", String(width), "-H", String(height), "--seed", String(seed),
-      ...(base ? ["--init-img", base.file, "--strength", String(STRENGTHS[base.strength])] : []),
+      ...(base ? ["--init-img", base.file, "--strength", String(strength)] : []),
       "--disable-image-metadata", "-o", output, ...(gpu === "cpu" ? ["--backend", "cpu"] : []),
     ];
     const startedAt = performance.now();

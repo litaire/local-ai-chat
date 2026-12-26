@@ -26,10 +26,11 @@ const SDXL_VAE = {
 /**
  * 画像を作るモデル。files の flag は、sd-cli に渡すときの引数。同じ name のファイルは、モデルの間で共用する。
  * english は英語の指示だけに対応するもの。tags は、そのうちDanbooruのタグの形が向くもの。quality は、指示の後に付ける言葉。terms は、ダウンロードの前に同意を求める使用条件。filter は、性的な画像の指示を受け付けないもの。
+ * changeRange は、「変化の大きさ」の5%と95%にあたるノイズの割合（image-change.js）。
  */
 export const IMAGE_MODELS = [
   {
-    id: "z-image", name: "Z-Image Turbo", license: "Apache 2.0", licenseUrl: "https://huggingface.co/Tongyi-MAI/Z-Image-Turbo", steps: 8,
+    id: "z-image", name: "Z-Image Turbo", license: "Apache 2.0", licenseUrl: "https://huggingface.co/Tongyi-MAI/Z-Image-Turbo", steps: 8, changeRange: [0.65, 0.94],
     description: "速く、軽いモデル。画像の中の日本語の文字が得意です。VRAM 8GB以上がおすすめです",
     options: ["--cfg-scale", "1.0"],
     files: [
@@ -48,7 +49,7 @@ export const IMAGE_MODELS = [
     ],
   },
   {
-    id: "krea-2", name: "Krea 2 Turbo", license: "Krea 2 Community License", licenseUrl: "https://huggingface.co/Comfy-Org/Krea-2/blob/main/LICENSE.pdf", steps: 8,
+    id: "krea-2", name: "Krea 2 Turbo", license: "Krea 2 Community License", licenseUrl: "https://huggingface.co/Comfy-Org/Krea-2/blob/main/LICENSE.pdf", steps: 8, changeRange: [0.65, 0.94],
     description: "表現の幅が広い、大きめのモデル。日本語の指示も、画像の中の日本語の文字も使えます。VRAM 12GB以上がおすすめで、8GBでは遅くなります",
     terms: "Krea 2は、Krea社の使用条件に同意すると使えます。主な内容は次のとおりです。\n・仕事での利用は、年間の売上が100万ドル未満の場合だけ無料\n・違法な内容や、Kreaの利用規約で禁止された内容を作らない\n・不適切な内容を防ぐ仕組みを使う（このアプリでは、性的な画像の指示を受け付けません）\n\n全文は、モデル画面の「Krea 2 Community License」から読めます。同意してダウンロードしますか？",
     filter: true,
@@ -69,7 +70,7 @@ export const IMAGE_MODELS = [
     ],
   },
   {
-    id: "moss-image", name: "MOSS-Image SFT", license: "Apache 2.0", licenseUrl: "https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT", steps: 20,
+    id: "moss-image", name: "MOSS-Image SFT", license: "Apache 2.0", licenseUrl: "https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT", steps: 20, changeRange: [0.65, 0.94],
     description: "指示に沿うよう仕上げた標準版。日本語の指示も、画像の中の日本語の文字も使えます。1枚に、Z-Image Turboの数倍の時間がかかります。VRAM 8GB以上がおすすめです",
     options: ["--cfg-scale", "3.0"],
     files: [
@@ -81,7 +82,7 @@ export const IMAGE_MODELS = [
     ],
   },
   {
-    id: "moss-image-base", name: "MOSS-Image Base", license: "Apache 2.0", licenseUrl: "https://huggingface.co/OpenMOSS-Team/MOSS-Image-Base", steps: 20,
+    id: "moss-image-base", name: "MOSS-Image Base", license: "Apache 2.0", licenseUrl: "https://huggingface.co/OpenMOSS-Team/MOSS-Image-Base", steps: 20, changeRange: [0.65, 0.94],
     description: "仕上げの学習をする前の版で、作り込みの少ない画風。SFTと一部のファイルを共用します。VRAM 8GB以上がおすすめです",
     options: ["--cfg-scale", "3.0"],
     files: [
@@ -93,7 +94,7 @@ export const IMAGE_MODELS = [
     ],
   },
   {
-    id: "sdxl", name: "Stable Diffusion XL", license: "CreativeML Open RAIL++-M", licenseUrl: "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/blob/main/LICENSE.md", steps: 25,
+    id: "sdxl", name: "Stable Diffusion XL", license: "CreativeML Open RAIL++-M", licenseUrl: "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/blob/main/LICENSE.md", steps: 25, changeRange: [0.1, 0.9],
     description: "2023年からの定番モデル。英語の指示だけに対応するため、日本語は会話用のモデルで英語に直してから描きます。文字は苦手です。VRAM 8GB以上がおすすめです",
     english: true,
     options: ["--cfg-scale", "7.0", "--sampling-method", "euler_a", "--negative-prompt", "blurry, low quality, deformed, watermark"],
@@ -106,7 +107,7 @@ export const IMAGE_MODELS = [
     ],
   },
   {
-    id: "animagine-xl", name: "Animagine XL 4.0", license: "CreativeML Open RAIL++-M", licenseUrl: "https://huggingface.co/cagliostrolab/animagine-xl-4.0", steps: 28,
+    id: "animagine-xl", name: "Animagine XL 4.0", license: "CreativeML Open RAIL++-M", licenseUrl: "https://huggingface.co/cagliostrolab/animagine-xl-4.0", steps: 28, changeRange: [0.1, 0.9],
     description: `アニメ風のイラスト向け。イラスト用の3つの中では、使用条件がゆるく、迷ったらこれがおすすめです。${ILLUSTRATION_NOTE}`,
     english: true, tags: true, quality: "safe, masterpiece, high score, great score, absurdres",
     options: ["--cfg-scale", "5.0", "--sampling-method", "euler_a", "--negative-prompt", "nsfw, lowres, bad anatomy, bad hands, text, error, missing finger, extra digits, fewer digits, cropped, worst quality, low quality, low score, bad score, average score, signature, watermark, username, blurry"],
@@ -119,7 +120,7 @@ export const IMAGE_MODELS = [
     ],
   },
   {
-    id: "illustrious-xl", name: "Illustrious XL 2.0", license: "CreativeML Open RAIL-M", licenseUrl: "https://huggingface.co/OnomaAIResearch/Illustrious-XL-v2.0", steps: 28,
+    id: "illustrious-xl", name: "Illustrious XL 2.0", license: "CreativeML Open RAIL-M", licenseUrl: "https://huggingface.co/OnomaAIResearch/Illustrious-XL-v2.0", steps: 28, changeRange: [0.1, 0.9],
     description: `多くのイラスト用モデルの元になっているモデル。素材に近い仕上がりで、画風は指示しだいです。${ILLUSTRATION_NOTE}`,
     english: true, tags: true, quality: "masterpiece, best quality, absurdres, newest",
     options: ["--cfg-scale", "6.0", "--sampling-method", "euler_a", "--negative-prompt", "nsfw, worst quality, low quality, lowres, bad anatomy, bad hands, extra digits, text, signature, watermark, username, blurry"],
@@ -132,7 +133,7 @@ export const IMAGE_MODELS = [
     ],
   },
   {
-    id: "noobai-xl", name: "NoobAI XL 1.1", license: "Fair AI Public License 1.0-SD（商用利用は不可）", licenseUrl: "https://huggingface.co/Laxhar/noobai-XL-1.1", steps: 28,
+    id: "noobai-xl", name: "NoobAI XL 1.1", license: "Fair AI Public License 1.0-SD（商用利用は不可）", licenseUrl: "https://huggingface.co/Laxhar/noobai-XL-1.1", steps: 28, changeRange: [0.1, 0.9],
     description: `Illustriousを元に、さらに多くのイラストで学習したモデル。作った画像も含めて、商用には使えません。${ILLUSTRATION_NOTE}`,
     terms: "NoobAI XLは、配布元の使用条件に同意すると使えます。主な内容は次のとおりです。\n・モデルも、作った画像も、商用利用や収益化はできない\n・嫌がらせ、偽情報、違法な目的に使わない\n・倫理に反する内容や、人を不快にさせる内容を作らない\n・モデルを改造して配るときは、同じ条件で公開する\n\n全文は、モデル画面の「Fair AI Public License 1.0-SD」から読めます。同意してダウンロードしますか？",
     english: true, tags: true, quality: "masterpiece, best quality, newest, absurdres, highres, safe",

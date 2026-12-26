@@ -46,11 +46,11 @@ await launch();
 assert.equal(await page.locator("#model-select option").innerText(), "Gemma 4 12B");
 
 // 並べ替え。別のまとまりには入らない
-assert.deepEqual(await titles("#chat-list"), ["会話a", "会話b", "会話c", "会話d", "居酒屋の絵"]);
+assert.deepEqual(await titles("#chat-list"), ["会話a", "会話b", "会話c", "会話d"]);
 await drag(chatRow("会話d"), chatRow("会話a"), 3);
-assert.deepEqual(await titles("#chat-list"), ["会話d", "会話a", "会話b", "会話c", "居酒屋の絵"]);
+assert.deepEqual(await titles("#chat-list"), ["会話d", "会話a", "会話b", "会話c"]);
 await drag(chatRow("会話a"), chatRow("会話c"), 30);
-const order = ["会話d", "会話b", "会話c", "会話a", "居酒屋の絵"];
+const order = ["会話d", "会話b", "会話c", "会話a"];
 assert.deepEqual(await titles("#chat-list"), order);
 
 // プロジェクトは矢印で開き、ほかの会話に移っても開いたまま
@@ -78,7 +78,10 @@ assert.deepEqual(await titles("#project-list"), ["旅y", "旅x"]); // 検索中�
 assert.equal(await chatRow("旅x").getAttribute("draggable"), "false");
 await page.fill("#search", "");
 
-// 画像の拡大。外側のクリックで閉じる
+// 画像だけの会話は「画像」に出る。画像の拡大は、外側のクリックで閉じる
+await page.click("#screen-image");
+assert.deepEqual(await titles("#chat-list"), ["居酒屋の絵"]);
+assert.equal(await page.locator("#project-list").isVisible(), false);
 await chatRow("居酒屋の絵").locator(".open").click();
 await page.locator(".msg img.image").last().click();
 await page.waitForFunction(() => document.getElementById("viewer-image").naturalWidth > 0);
@@ -116,21 +119,20 @@ assert.ok(await page.evaluate(() => { // 選んだ画像のメッセージが見
 // 最小の大きさでも、送信ボタンと上の設定が画面の中にある
 await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(720, 500));
 await page.waitForFunction(() => innerWidth <= 720);
-for (const id of ["send", "input", "image-button", "model-select", "web", "folder"]) {
-  assert.ok(await page.evaluate((name) => {
-    const { left, right, top, bottom } = document.getElementById(name).getBoundingClientRect();
-    return left >= 0 && right <= innerWidth && top >= 0 && bottom <= innerHeight;
-  }, id), id);
-}
-assert.ok(await page.evaluate(() => { const i = document.getElementById("input"); return i.offsetHeight === i.clientHeight && i.offsetWidth === i.clientWidth; })); // スクロールバーが出ない
+const visibleInside = async (ids) => {
+  for (const id of ids) {
+    assert.ok(await page.evaluate((name) => {
+      const { left, right, top, bottom, width } = document.getElementById(name).getBoundingClientRect();
+      return width > 0 && left >= 0 && right <= innerWidth && top >= 0 && bottom <= innerHeight;
+    }, id), id);
+  }
+  assert.ok(await page.evaluate(() => { const i = document.getElementById("input"); return i.offsetHeight === i.clientHeight && i.offsetWidth === i.clientWidth; })); // スクロールバーが出ない
+};
+await visibleInside(["send", "input", "image-size", "image-count", "image-change", "source-clear", "get-image-model"]);
+await shot("browse-small-image");
+await page.click("#screen-chat");
+await visibleInside(["send", "input", "attach", "model-select", "web", "folder"]);
 await shot("browse-small");
-await page.click("#image-button");
-const panel = await page.locator("#image-panel").boundingBox();
-assert.ok(panel.x >= 0 && panel.y >= 0 && panel.x + panel.width <= 720 && panel.y + panel.height <= 500);
-await shot("browse-image-panel");
-await page.click("#get-image-model");
-await page.locator("#models-dialog[open]").waitFor();
-assert.equal(await page.locator("#image-panel").isVisible(), false);
 
 assert.deepEqual(errors, []);
 await app.close();

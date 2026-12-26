@@ -219,7 +219,7 @@ async function generate({ id, messages, settings, modelPath, folders, project, w
   }
 }
 
-/** 決まった形のJSONだけを返させる。画像の依頼の振り分けに使う。止められたら null を返す。 */
+/** 決まった形のJSONだけを返させる。画像の指示の書き直しに使う。止められたら null を返す。 */
 async function decide({ id, modelPath, settings, system, question, schema }) {
   if (generating) throw new Error("別の回答を生成中です");
   const controller = new AbortController();
