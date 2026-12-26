@@ -77,7 +77,7 @@ function createAgent() {
       const value = valueOf(el);
       return `[${number} 入力]${label}＝${isSecret(el) ? `（本人が入力する欄${value ? "・入力済み" : ""}）` : `「${short(value, 60)}」`}${note}`;
     }
-    if (isLink(el)) return `[${number}]${label || "リンク"}${note}`;
+    if (isLink(el)) return `[${number}]${label || `名前なし（${short(el.closest("a[href]").host + el.closest("a[href]").pathname, 40)}）`}${note}`;
     return `[${number} ボタン]${label || "名前なし"}${note}`;
   }
 
@@ -115,6 +115,7 @@ function createAgent() {
       if (node.nodeName === "BR") return newline();
       if (node.ariaHidden === "true" && !node.matches(CONTROL)) return;
       if (!isVisible(node)) return;
+      const start = text.length;
       const style = getComputedStyle(node);
       const block = BLOCK.test(style.display);
       if (block) {
@@ -123,7 +124,7 @@ function createAgent() {
       }
       const pointing = style.cursor === "pointer";
       // 役割の書かれていないボタンは、マウスの形で見分ける
-      const plain = pointing && !pointer && !node.querySelector(CONTROL) && clean(node.innerText).length <= LABEL && Boolean(labelOf(node)) && node.nodeName !== "LABEL";
+      const plain = pointing && !pointer && !node.querySelector(CONTROL) && clean(node.innerText).length <= LABEL && Boolean(labelOf(node)) && node.nodeName !== "LABEL" && !node.closest("pre, code");
       if (node.matches(CONTROL) || plain) {
         if (!block) places.push([text.length, node]);
         if (text && !/\s$/.test(text)) text += " ";
@@ -136,6 +137,12 @@ function createAgent() {
         if (node.nodeName === "LI") text += "- ";
         if (/^T[DH]$/.test(node.nodeName) && node.previousElementSibling) add(" | ");
         for (const child of childrenOf(node)) visit(child, pointing);
+      }
+      // 表の1行は、文章でも1行にする
+      const row = node.nodeName === "TR" && text.slice(start);
+      if (row && row.length < 600 && row.trim().includes("\n")) {
+        text = `${text.slice(0, start)}${row.startsWith("\n") ? "\n" : ""}${row.trim().replace(/\s*\n\s*/g, " ")}`;
+        for (const place of places) if (place[0] > start) place[0] = start;
       }
       if (block) newline();
     }

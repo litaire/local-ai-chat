@@ -139,7 +139,11 @@ export class BrowserPane {
     });
     // AIの操作中は、画面のスクロールだけを受け付ける。操作するには「自分で操作する」を押してもらう
     page.on("before-mouse-event", (event, mouse) => { if (this.run && !/^mouse(?:Wheel|Move|Enter|Leave)$/.test(mouse.type)) event.preventDefault(); });
-    page.on("before-input-event", (event) => { if (this.run) event.preventDefault(); });
+    page.on("before-input-event", (event, input) => {
+      if (!this.run) return;
+      event.preventDefault();
+      if (input.type === "keyDown" && input.key === "Escape") this.notify({ type: "browser-stop" }); // アプリの画面と同じく、Escで止める
+    });
     page.on("will-prevent-unload", (event) => event.preventDefault());
     page.on("select-client-certificate", (event, _url, _list, callback) => { event.preventDefault(); callback(); });
     page.on("did-fail-load", (_event, code, description, _url, isMainFrame) => { if (isMainFrame && code !== ABORTED) tab.failed = description || String(code); });

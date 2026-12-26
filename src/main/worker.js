@@ -24,6 +24,7 @@ let loading = null; // 読み込み中の Promise
 let generating = null; // { id, controller }
 const MAX_TOOL_CALLS = 25;
 const MAX_BROWSER_CALLS = 45; // ブラウザの操作そのものの上限は、browser-tools.js で数える
+const THOUGHT_END = "<channel|>";
 const LARGE_MODEL_BYTES = 6e9;
 const MAX_SEARCH_TEMPERATURE = 0.3; // 検索結果の数字や名前を取り違えないようにする
 const toolCalls = new Map(); // toolId -> 結果を受け取る関数
@@ -309,7 +310,17 @@ async function generate({ id, messages, settings, modelPath, textTools, folders,
           }
           lastTokenAt = now;
           if (!chunk.text) return;
-          if (chunk.type !== "segment") text += chunk.text;
+          if (chunk.type !== "segment") {
+            text += chunk.text;
+            // Gemma 4は、操作の後に、考えた内容を返事として書き始めることがある。終わりの記号が出たら、それまでの分を取り消す
+            const leaked = text.lastIndexOf(THOUGHT_END);
+            if (leaked >= 0) {
+              text = text.slice(leaked + THOUGHT_END.length);
+              send({ type: "retry", id });
+              if (text) send({ type: "chunk", id, kind: "text", text });
+              return;
+            }
+          }
           send({ type: "chunk", id, kind: chunk.type === "segment" ? "thought" : "text", text: chunk.text });
         },
       });

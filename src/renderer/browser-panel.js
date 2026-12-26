@@ -83,6 +83,7 @@ function render() {
 export function onBrowserEvent(event) {
   if (event.type === "browser-state") state = event.state;
   else if (event.type === "browser-control") control = event.control ? { ...control, ...event, reason: event.reason ?? null } : null;
+  else if (event.type === "browser-stop") return options.onStop();
   else if (event.type === "browser-message") return showMessage(event.text, event.saved);
   render();
   if (control) options.onControl();
