@@ -10,7 +10,7 @@ import { IMAGE_MODELS } from "../src/main/image-models.js";
 import { changeOptions, isChange } from "../src/main/image-change.js";
 import { PLAN_PROMPT, chatKind, imageRecord, imageRequests, isEcho, joinPrompts, planQuestion, previousImage } from "../src/main/image-plan.js";
 import { asksForImage, imageIntent } from "../src/main/image-request.js";
-import { cleanTranslation, needsEnglish, rejectPrompt } from "../src/main/image-prompt.js";
+import { cleanTranslation, guardNegative, needsEnglish, rejectPrompt } from "../src/main/image-prompt.js";
 import { Store } from "../src/main/store.js";
 
 const file = (name, text) => ({ name, url: `https://x/${name}`, size: text.length, sha256: createHash("sha256").update(text).digest("hex"), text });
@@ -226,4 +226,12 @@ test("前の画像の指示を取り出す。以前の版の画像では、頼�
   assert.match(planQuestion("白い猫", "夜にして"), /【前の画像の説明】\n白い猫\n\n【直したいところ】\n夜にして$/);
   assert.equal(joinPrompts("白い猫", "夜にして"), "白い猫\n夜にして");
   assert.match(imageRecord(messages), /1\. 猫\n2\. 白く\n\n[^\n]+\n白い猫$/);
+});
+
+test("書き方を変えても、未成年の性的な画像の指示を見分ける", () => {
+  for (const prompt of ["女 子 高 生 の 裸", "十五歳の裸体", "裸の17 才", "nude_loli", "n.u.d.e loli", "nu\u200bde schoolgirl", "fourteen year old nude", "少女、服を着ていない"]) assert.ok(rejectPrompt(prompt), prompt);
+  for (const prompt of ["制服を着ていない少女", "十八歳の女性の下着", "25歳の女性の裸", "眼鏡をかけていない少年", "a girl not wearing glasses", "高校の校舎", "child eating chicken breast"]) assert.equal(rejectPrompt(prompt), null, prompt);
+  for (const negative of ["服。", "服|帽子", "服 下着", "clothes AND hat", "シャツ、スカート、下着"]) assert.ok(rejectPrompt("少女", false, "", negative), negative);
+  assert.equal(rejectPrompt("少女", false, "", "下着、眼鏡"), null);
+  assert.equal(guardNegative("(nsfw:0.1)", "nsfw", "少女"), "nsfw, (nsfw:0.1)");
 });

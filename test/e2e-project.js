@@ -157,7 +157,7 @@ await page.click("#prompt-dialog button.primary");
 await page.waitForFunction(() => document.querySelectorAll("#chat-list .chat-item").length === 2);
 assert.equal(await page.locator("#project-list .chat-item").count(), 0);
 await item("#chat-list", "出張").locator(".open").click();
-assert.equal(await page.locator(".msg").count(), 2);
+await page.waitForFunction(() => document.querySelectorAll(".msg").length === 2);
 assert.deepEqual(errors, []);
 await app.close();
 for (const suffix of ["", "-共通資料", "-個別", "-新規用"]) await fs.rm(dataDir + suffix, { recursive: true });

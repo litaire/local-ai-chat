@@ -5,7 +5,7 @@ import path from "node:path";
 import { cleanCharacter } from "./character.js";
 import { checkFavoriteCount, cleanFavorite } from "./favorites.js";
 import { checkMemorySize, cleanMemory } from "./memory.js";
-import { DEFAULT_SETTINGS, ID_PATTERN, IMAGE_PATTERN, imagesOf, writeAtomic } from "./store.js";
+import { DEFAULT_SETTINGS, ID_PATTERN, IMAGE_PATTERN, imagesOf, move, usableSettings, writeAtomic } from "./store.js";
 import { TAR_END, readTar, tarEntry } from "./tar.js";
 
 const FORMAT = 1;
@@ -22,18 +22,6 @@ const isObject = (value) => value !== null && typeof value === "object" && !Arra
 const readJson = (file, fallback) => fs.readFile(file, "utf8").then(JSON.parse).catch(() => fallback);
 const exists = (file) => fs.access(file).then(() => true, () => false);
 
-/** Windowsでは、ウイルス対策ソフトなどが一時的にファイルをつかんでいることがあるため、少し待ってやり直す。 */
-async function move(from, to) {
-  for (let i = 0; ; i++) {
-    try {
-      return await fs.rename(from, to);
-    } catch (error) {
-      if (i >= 10 || !["EPERM", "EBUSY", "EACCES"].includes(error.code)) throw error;
-      await new Promise((resolve) => { setTimeout(resolve, 200); });
-    }
-  }
-}
-
 function explain(error) {
   if (error.code === "ENOSPC") return new Error("保存先の空き容量が足りません");
   if (["EPERM", "EACCES", "EROFS", "EBUSY"].includes(error.code)) return new Error("ファイルを書き込めませんでした。別の場所を選ぶか、ほかのアプリで開いていないか確認してください。");
@@ -42,9 +30,7 @@ function explain(error) {
 
 /** 種類が元の設定と同じ項目だけを使う。APIキーは暗号化した本人のPCでしか読めないので、今のものを残す。 */
 function cleanSettings(saved, current) {
-  const usable = Object.entries(DEFAULT_SETTINGS).filter(([key, initial]) => key !== "searchKey" && key in saved
-    && (initial === null ? saved[key] === null || typeof saved[key] === "string" : typeof saved[key] === typeof initial && Array.isArray(saved[key]) === Array.isArray(initial) && saved[key] !== null));
-  return { ...DEFAULT_SETTINGS, ...Object.fromEntries(usable.map(([key]) => [key, saved[key]])), searchKey: current.searchKey };
+  return { ...DEFAULT_SETTINGS, ...usableSettings(saved), searchKey: current.searchKey };
 }
 
 const CHECKS = {

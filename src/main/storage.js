@@ -30,7 +30,7 @@ export class Storage {
 
   /** どの会話にも残っていない画像。 */
   async #strayImages() {
-    const used = new Set((await this.store.listImages()).map(({ file }) => file));
+    const used = await this.store.usedImages();
     return (await list(this.store.imagesDir)).filter(({ name }) => !used.has(name));
   }
 

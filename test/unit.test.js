@@ -7,7 +7,7 @@ import { CATALOG, recommendModel, shortModelName } from "../src/main/catalog.js"
 import { decodeText } from "../src/main/decode.js";
 import { chooseGpu, isMixed } from "../src/main/gpu.js";
 import { toPrompt } from "../src/main/history.js";
-import { Store } from "../src/main/store.js";
+import { DEFAULT_SETTINGS, Store, usableSettings } from "../src/main/store.js";
 import { moveChatOrder, sortChats } from "../src/renderer/order.js";
 
 const GB = 1024 ** 3;
@@ -123,4 +123,45 @@ test("作った画像を、新しい順に並べる", async (t) => {
   await store.saveChat({ id: "b", title: "乙", updatedAt: 2, messages: [{ role: "assistant", content: "", image: image(2), createdAt: 9 }, { role: "assistant", content: "", image: { file: "../x.png" } }] });
   const images = await store.listImages();
   assert.deepEqual(images.map((i) => [i.prompt, i.chatId, i.index]), [["絵2", "b", 0], ["絵1", "a", 1]]);
+});
+
+test("壊れたファイルは、取っておいてから初めの状態で続ける", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "lc-"));
+  t.after(() => fs.rm(root, { recursive: true }));
+  for (const [name, text] of [["settings.json", '{"temperature": 0.3'], ["folders.json", "null"], ["memory.json", "{}"], ["favorites.json", "[null]"], ["browser.json", "\0\0"]]) await fs.writeFile(path.join(root, name), text);
+  const store = new Store(root);
+  await store.init();
+  assert.equal((await store.getSettings()).temperature, DEFAULT_SETTINGS.temperature);
+  assert.deepEqual([await store.chatFolders(), await store.listMemories(), await store.listFavorites(), await store.getBrowser("a")], [{}, [], [], { on: false, sites: [] }]);
+  await store.saveSettings({ theme: "dark" });
+  await store.addMemory("左利き");
+  assert.equal(await fs.readFile(path.join(root, "settings.json.broken"), "utf8"), '{"temperature": 0.3');
+  assert.equal((await fs.readdir(root)).filter((name) => name.endsWith(".broken")).length, 5);
+});
+
+test("読めない理由がほかにあるときは、空とみなして上書きしない", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "lc-"));
+  t.after(() => fs.rm(root, { recursive: true }));
+  const store = new Store(root);
+  await store.init();
+  await fs.mkdir(store.memoryFile); // 読もうとすると EISDIR になる
+  await assert.rejects(store.addMemory("左利き"));
+  assert.ok((await fs.stat(store.memoryFile)).isDirectory());
+});
+
+test("使えない値の設定は、初めの値に戻す", () => {
+  assert.deepEqual(usableSettings({ theme: "bogus", gpu: 5, temperature: null, contextSize: "x", negatives: [], chatOrder: "x", modelFile: 1, thinking: true, unknown: 1 }), { thinking: true });
+});
+
+test("形の崩れた会話は、開ける形にそろえる", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "lc-"));
+  t.after(() => fs.rm(root, { recursive: true }));
+  const store = new Store(root);
+  await store.init();
+  const write = (name, value) => fs.writeFile(path.join(store.chatsDir, `${name}.json`), JSON.stringify(value));
+  await write("odd", { id: "odd", updatedAt: "x", messages: [null, { role: "user" }, { role: "assistant", content: 5, tools: "x", createdAt: "x" }] });
+  await write("other", { id: "different", title: "x", messages: [] });
+  await write("none", { id: "none", title: "x" });
+  assert.deepEqual((await store.listChats()).map(({ id, title, updatedAt }) => ({ id, title, updatedAt })), [{ id: "odd", title: "無題", updatedAt: 0 }]);
+  assert.deepEqual((await store.getChat("odd")).messages, [{ role: "user", content: "" }, { role: "assistant", content: "5" }]);
 });

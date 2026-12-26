@@ -14,8 +14,9 @@ PCの中だけで動くChatGPT風アプリ（Electron + node-llama-cpp / llama.c
 8. `xvfb-run -a node test/e2e-browse.js 見本.png` … 左の一覧、画像の拡大と一覧、小さいウィンドウの画面テスト（モデル不要）
 9. `xvfb-run -a -s "-screen 0 1400x900x24" node test/e2e-browser.js` … ブラウザ操作の画面テスト（モデル不要）
 10. `xvfb-run -a node test/e2e-backup.js 見本.png [ほかの見本.png …]` … 見た目、お気に入り、キー操作、通知、容量、バックアップの画面テスト（モデル不要）
-11. `xvfb-run -a node test/download.js` … ダウンロードのテスト（約2.6GB通信）
-12. `npm run dist` … Windowsインストーラーを `dist-win/dist/` に作成（Linux上。Wineの64/32bit版とxvfbが必要）
+11. `xvfb-run -a node test/e2e-stress.js` … 起動直後の停止、連打、壊れたファイル、危ない返事の画面テスト（モデル不要）
+12. `xvfb-run -a node test/download.js` … ダウンロードのテスト（約2.6GB通信）
+13. `npm run dist` … Windowsインストーラーを `dist-win/dist/` に作成（Linux上。Wineの64/32bit版とxvfbが必要）
 
 ## 配布とアプリの更新
 
@@ -85,6 +86,12 @@ PCの中だけで動くChatGPT風アプリ（Electron + node-llama-cpp / llama.c
 ## 容量の管理
 
 - 処理は `src/main/storage.js`。会話に残っていない画像と、途中のダウンロードを消せる。モデルのフォルダに本人が置いたファイルには触らない
+
+## 壊れたファイルと、途中での停止
+
+- 設定や一覧のJSONが壊れていたら、`.broken` を付けて取っておき、初めの状態で続ける。読めない理由がほかにあるときは失敗させ、空のまま上書きしない（`store.js` の `readData`）。設定は、種類や値が合う項目だけを使う（`usableSettings`）
+- 会話は、読み込むときに画面が扱える形にそろえる（`cleanChat`）。会話として読めないファイルは、一覧に出さず、消しもしない。中に出てくる画像も残す
+- 停止は、エンジンに渡す前（GPUの確認やモデルの準備の間）でも効くよう、`main.js` の `stoppedIds` に残す。エンジンに頼むときは `callEngine` を使う
 
 ## お気に入り、通知、キー操作
 
