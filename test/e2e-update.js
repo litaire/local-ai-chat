@@ -34,7 +34,7 @@ await app.evaluate(({ net }, { installer, sha256, size }) => {
 await page.locator("#models-dialog [data-close]").click();
 const openUpdate = async () => {
   await page.click("#open-settings");
-  await page.click("#open-update");
+  await page.click("#set-tab-update");
 };
 
 // 新しい版の内容を出す
@@ -45,7 +45,7 @@ await page.getByText("新しい機能の説明").waitFor();
 await shot("update-found");
 
 // 閉じても通知が残り、最新版なら出ない
-await page.locator("#update-dialog [data-close]").click();
+await page.locator("#settings-dialog [data-close]").click();
 assert.equal(await page.locator("#update-notice").innerText(), "99.0.0に更新できます");
 await shot("update-notice");
 await page.click("#update-notice");

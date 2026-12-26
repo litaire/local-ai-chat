@@ -5,7 +5,7 @@ import { cleanCharacter } from "./character.js";
 import { checkFavoriteCount, cleanFavorite } from "./favorites.js";
 import { DEFAULT_CHANGE } from "./image-change.js";
 import { chatKind } from "./image-plan.js";
-import { checkMemorySize, cleanMemory } from "./memory.js";
+import { MEMORY_FIELDS, checkMemorySize, cleanMemory, cleanScope, sameScope } from "./memory.js";
 
 const MAX_PROJECT_FILES = 50;
 export const ID_PATTERN = /^[a-zA-Z0-9-]{1,64}$/;
@@ -25,6 +25,7 @@ export const DEFAULT_SETTINGS = {
   gpu: "auto",
   thinking: false,
   memory: true,
+  memorySuggest: true, // 好みなどを書いたとき、返答の下で覚えるかを聞く
   imageModel: "z-image",
   imageChange: DEFAULT_CHANGE, // 前回の「変化の大きさ」（%）
   negatives: {}, // 本人が変えた「入れたくないもの」。{ 画像モデルのID: 内容 }。ないモデルでは標準を使う
@@ -34,6 +35,7 @@ export const DEFAULT_SETTINGS = {
   searchKey: null, // 暗号化したAPIキー
   notify: true, // 画像や長い返答ができたら、Windowsの通知で知らせる
   theme: "system",
+  fontSize: "medium", // small、medium、large
   chatOrder: [], // 並べ替えたチャットのID。上から順
   openProjects: [], // 左の一覧で開いておくプロジェクトのID
 };
@@ -309,7 +311,7 @@ export class Store {
   /** 会話は消さない。所属先のなくなった会話は、画面側で通常の会話として扱う。 */
   deleteProject(id) {
     const file = this.#projectPath(id);
-    return this.#enqueue(() => fs.rm(file, { force: true }));
+    return this.#enqueue(() => fs.rm(file, { force: true })).then(() => this.#dropMemories((item) => item.projectId === id));
   }
 
   /** 作った順に並べる。 */
@@ -336,10 +338,13 @@ export class Store {
   /** 会話は消さない。キャラクターのなくなった会話は、「なし」として扱う。 */
   deleteCharacter(id) {
     const file = this.#idPath(this.charactersDir, id);
-    return this.#enqueue(() => fs.rm(file, { force: true }));
+    return this.#enqueue(() => fs.rm(file, { force: true })).then(() => this.#dropMemories((item) => item.characterId === id));
   }
 
-  /** すべての会話で使う、好みや決まりごと。[{ id, text }] */
+  /**
+   * 好みや決まりごと。[{ id, text, field, projectId, characterId }]
+   * field は、記入欄の項目（MEMORY_FIELDS）。projectId か characterId があれば、その中だけで使う。
+   */
   async listMemories() {
     return fs.readFile(this.memoryFile, "utf8").then(JSON.parse).catch(() => []);
   }
@@ -352,22 +357,43 @@ export class Store {
     });
   }
 
-  /** 同じ内容がすでにあれば、増やさない。 */
-  async addMemory(value) {
-    const item = { id: randomUUID(), text: cleanMemory(value) };
+  /** 同じ範囲に同じ内容か、同じ記入欄の項目がすでにあれば、増やさずにそれを返す（added が false）。 */
+  async addMemory({ text, field, ...scope }) {
+    if (field && !Object.hasOwn(MEMORY_FIELDS, field)) throw new Error("不明な項目です");
+    const item = { id: randomUUID(), text: cleanMemory(text), ...(field ? { field } : cleanScope(scope)) };
+    let existing;
     await this.#changeMemories((items) => {
-      if (items.some(({ text }) => text === item.text)) return items;
+      existing = items.find((other) => (field ? other.field === field : !other.field && other.text === item.text && sameScope(other, item)));
+      if (existing) return items;
       const next = [...items, item];
       checkMemorySize(next);
       return next;
     });
-    return item;
+    return { item: existing ?? item, added: !existing };
   }
 
-  async updateMemory({ id, text: value }) {
+  /** 記入欄の項目を書き換える。空なら消す。 */
+  setMemoryField({ field, text }) {
+    if (!Object.hasOwn(MEMORY_FIELDS, field)) throw new Error("不明な項目です");
+    const value = String(text ?? "").trim() && cleanMemory(text);
+    return this.#changeMemories((items) => {
+      const before = items.find((item) => item.field === field);
+      const next = !value ? items.filter((item) => item !== before) : before ? items.map((item) => (item === before ? { ...item, text: value } : item)) : [...items, { id: randomUUID(), field, text: value }];
+      checkMemorySize(next);
+      return next;
+    });
+  }
+
+  async #dropMemories(matches) {
+    if ((await this.listMemories()).some(matches)) await this.#changeMemories((items) => items.filter((item) => !matches(item)));
+  }
+
+  /** 内容と、使う範囲を書き換える。 */
+  async updateMemory({ id, text: value, ...scope }) {
     const text = cleanMemory(value);
+    const place = cleanScope(scope);
     await this.#changeMemories((items) => {
-      const next = items.map((item) => (item.id === id ? { ...item, text } : item));
+      const next = items.map((item) => (item.id === id ? { id, text, ...(item.field ? { field: item.field } : place) } : item));
       checkMemorySize(next);
       return next;
     });

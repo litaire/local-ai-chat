@@ -33,9 +33,11 @@ await app.evaluate(({ net }) => {
 const sent = () => app.evaluate(() => globalThis.sent);
 
 // 初回は説明を出し、断ればオフのまま
+await page.click("#plus");
 await page.click("#web");
 await page.click("#prompt-cancel");
 await page.waitForFunction(() => !document.getElementById("web").checked);
+await page.click("#plus");
 await page.click("#web");
 await page.click("#prompt-dialog button.primary");
 await page.waitForFunction(() => window.api.getState().then((s) => s.settings.webSearch));
@@ -82,6 +84,7 @@ assert.equal(await page.locator("#model-select").inputValue(), goodModel);
 // ファイルを添付した会話では、送る前に確認が出る。断れば何も送らない
 await app.evaluate(({ dialog }, file) => { dialog.showOpenDialog = async () => ({ filePaths: [file] }); }, path.resolve("README.md"));
 await page.click("#new-chat");
+await page.click("#plus");
 await page.click("#attach");
 await page.waitForSelector("#attachments .chip");
 const before = (await sent()).length;

@@ -6,6 +6,7 @@ import { findInCatalog, shortModelName, temperatureFor } from "../main/catalog.j
 import { CHARACTER_LIMITS, drawnCharacter, lookRequest, stripName } from "../main/character.js";
 import { asksForImage, imageIntent } from "../main/image-request.js";
 import { extraItems, moveNegative } from "../main/negative.js";
+import { MEMORY_FIELDS, mayHoldMemory } from "../main/memory.js";
 import { MAX_ACTIONS } from "../main/browser-tools.js";
 import { avatar, shrinkIcon } from "./avatar.js";
 import { bindBrowser, closePageFind, isBrowserShown, onBrowserEvent, showBrowser } from "./browser-panel.js";
@@ -20,6 +21,7 @@ const GB = 1e9;
 
 let settings, chats, projects, characters, models, catalog;
 let hardware = null;
+let memories = [];            // 覚えたこと。[{ id, text, field, projectId, characterId }]
 let imageModels = [];         // 画像を作るモデル。{ id, name, size, remaining, installed, … }
 let screen = "chat";          // 表示中の画面。chat か image
 const views = {};            // もう一方の画面で最後に開いていたもの。{ chat, projectId, characterId, draftId, source, text }
@@ -31,6 +33,7 @@ let carried = null;          // チャットから「画像」に引き継いだ
 let draftId = null;          // まだ送信していない新しいチャットのID。先にフォルダを設定できるよう決めておく
 let attachments = [];
 let messageNodes = [];       // 表示中のメッセージの要素。並びは chat.messages と同じ
+let activeFolder = null;     // 表示中のチャットで使う作業フォルダ。{ label, title, open }
 let browserOn = false;       // 表示中のチャットで、ブラウザ操作を使うか
 const hiddenBrowsers = new Set(); // ブラウザを隠したチャットのID
 let running = null;          // { id, chat, message, node, total, made } 生成中の回答か画像
@@ -391,8 +394,9 @@ async function setProjectName(id, name) {
 
 async function removeProject({ id, name }) {
   if (running?.chat.projectId === id) return setStatus("回答の生成中は削除できません");
-  if (!await ask(`プロジェクト「${name}」を削除しますか？ 指示と参考ファイルは元に戻せません。中の会話は残り、「チャット」の一覧に移ります。`)) return;
+  if (!await ask(`プロジェクト「${name}」を削除しますか？ 指示と参考ファイルは元に戻せません。中の会話は残り、「チャット」の一覧に移ります。${memories.some((item) => item.projectId === id) ? "このプロジェクトだけで覚えたことも消えます。" : ""}`)) return;
   await api.deleteProject(id);
+  await refreshMemories();
   await refreshProjects();
   newChat();
 }
@@ -452,7 +456,9 @@ function messageNode(message, index) {
     node.append(el("div", { className: "body", textContent: message.content }));
     const edit = el("button", { textContent: "編集", onclick: () => editMessage(index) });
     const copy = el("button", { textContent: "コピー", onclick: () => copyText(message.content, copy) });
-    node.append(el("div", { className: "actions" }, timeLabel(message), edit, copy));
+    const keep = screen === "chat" ? el("button", { textContent: "覚える", title: "ほかのチャットでも使えるように、短い文にして覚えます", onclick: () => rememberMessage(message) }) : null;
+    node.append(el("div", { className: "actions" }, timeLabel(message), edit, copy, keep));
+    if (screen === "chat") renderMemoryCards(node, message);
   } else {
     if (message.speaker) node.append(el("div", { className: "speaker" }, largeAvatar(findCharacter(message.characterId) ?? { name: message.speaker }), el("span", { textContent: message.speaker })));
     updateAssistant(node, message, index);
@@ -515,6 +521,7 @@ function updateAssistant(node, message, index) {
     screen === "image" && index === chat.messages.length - 1 ? el("button", { className: "suggest", textContent: "この文で画像を作る", title: "文章で答えずに、画像の指示として使います", onclick: () => drawAnswered(index) }) : null,
     screen === "chat" && index === chat.messages.length - 1 && asksForImage(chat.messages[index - 1]) ? el("button", { className: "suggest", textContent: "この内容で画像を作る", onclick: () => askForImage(chat.messages[index - 1].content, chat.characterId) }) : null,
     el("span", { textContent: info, title: describeStats(message.stats) })));
+  if (screen === "chat") renderMemoryCards(node, message);
 }
 
 /** まとめたプロンプト。その場で直して、コピーや画像の作成に使える。 */
@@ -1024,7 +1031,8 @@ function renderMessages() {
     box.replaceChildren(el("div", { className: "empty" },
       el("h1", { textContent: models.length ? "何を手伝いましょうか？" : "はじめにモデルを入れましょう" }),
       el("p", { textContent: models.length ? "質問、文章作成、翻訳、コードなど、自由に入力してください。" : "AIの本体となるモデルを1つダウンロードすると、チャットを始められます。" }),
-      models.length ? null : el("button", { className: "primary", textContent: "モデルを選ぶ", onclick: () => openModels("chat") }), models.length && characters.length ? characterPicker() : null));
+      models.length ? null : el("button", { className: "primary", textContent: "モデルを選ぶ", onclick: () => openModels("chat") }), models.length && characters.length ? characterPicker() : null,
+      models.length && settings.memory && !memories.length ? el("button", { className: "quiet", textContent: "呼び方や答え方の好みを登録する", onclick: openMemory }) : null));
     return;
   }
   messageNodes = chat.messages.map(messageNode);
@@ -1355,11 +1363,14 @@ async function fillAnswer(message, progress, task) {
   running = null;
   updateSendButton();
   setStatus("");
+  if (last.tools?.some(({ name }) => name.startsWith("memory_"))) await refreshMemories();
   if (!stopped) notifyDone(target, last, Date.now() - target.updatedAt);
   if (chat === target) renderMessages();
   await api.saveChat(target).catch((error) => setStatus(`保存できませんでした: ${error.message}`));
   await refreshChats();
-  if (target.untitled && !stopped && !last.error && !running) autoTitle(target).catch(() => {});
+  if (stopped || last.error || running) return;
+  if (target.untitled) await autoTitle(target).catch(() => {});
+  await suggestMemory(target).catch(() => {}); // 聞けなくても、会話には影響しない
 }
 
 const LONG_ANSWER_MS = 10000;
@@ -1577,6 +1588,7 @@ api.onEngineEvent((event) => {
     queueRender();
   } else if (event.type === "tool") {
     delete running.message.stage;
+    if (event.remembered) (running.message.remembered ??= []).push(event.remembered);
     (running.message.tools ??= []).push({ name: event.name, params: event.params, result: event.result });
     if (running.message.content.trim()) running.message.content = `${running.message.content.trimEnd()}\n\n`;
     queueRender();
@@ -1697,10 +1709,14 @@ async function renderFolder() {
   const label = paths.length
     ? `フォルダ${paths.length > 1 ? `${paths.length}件` : ""}: ${paths.map(folderName).join("、")}${own || !projectPaths.length ? "" : "（プロジェクト）"}`
     : projectPaths.length ? "フォルダ: 使わない" : "フォルダを使う";
-  $("folder").replaceChildren(el("button", {
-    textContent: label, title: paths.join("\n") || "このチャットで、AIが読み書きできるフォルダを選びます",
-    onclick: paths.length || projectPaths.length ? () => { $("folder-error").textContent = ""; $("folder-dialog").showModal(); } : add,
-  }));
+  const open = paths.length || projectPaths.length ? () => { $("folder-error").textContent = ""; $("folder-dialog").showModal(); } : add;
+  const fromMenu = () => {
+    $("plus-menu").hidePopover();
+    open();
+  };
+  $("folder").replaceChildren(el("button", { title: paths.join("\n"), onclick: fromMenu }, icon("folder"), el("span", {}, label, el("small", { textContent: "このチャットで、AIが読み書きできる場所を選びます" }))));
+  activeFolder = paths.length ? { label, title: paths.join("\n"), open } : null;
+  renderActiveTools();
   $("folder-note").textContent = projectPaths.length
     ? own ? "このチャットだけの設定を使っています。" : "プロジェクトの設定を使っています。ここで変えると、このチャットだけの設定になります。"
     : "AIが中のファイルを読み、確認の上で変更できるフォルダです。複数を同時に使えます。";
@@ -1712,6 +1728,39 @@ async function renderFolder() {
   $("inherit-folders").onclick = () => changeFolder(() => api.inheritFolders(target));
 }
 
+/* ---------- 入力欄の「＋」と、使っている機能 ---------- */
+function icon(name) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  node.setAttribute("class", "icon");
+  node.setAttribute("aria-hidden", "true");
+  node.append(document.createElementNS("http://www.w3.org/2000/svg", "use"));
+  node.firstChild.setAttribute("href", `#i-${name}`);
+  return node;
+}
+
+/** オンにした機能だけを、入力欄の上に並べる。 */
+function renderActiveTools() {
+  const tools = [["thinking", "think", "じっくり考える"], ["web", "web", "Web検索"], ["browser", "browser", "ブラウザ操作"]].filter(([id]) => $(id).checked);
+  $("active-tools").replaceChildren(
+    ...(activeFolder ? [el("button", { className: "chip", title: activeFolder.title, onclick: activeFolder.open }, icon("folder"), el("span", { textContent: activeFolder.label }))] : []),
+    ...tools.map(([id, image, name]) => el("span", { className: "chip" }, icon(image), el("span", { textContent: name }),
+      el("button", { textContent: "✕", title: "オフにする", ariaLabel: `${name}をオフにする`, onclick: () => $(id).click() }))));
+}
+
+function bindPlusMenu() {
+  const menu = $("plus-menu");
+  const button = $("plus");
+  button.popoverTargetElement = menu; // 開いているときに押すと閉じる
+  menu.addEventListener("toggle", ({ newState }) => { button.ariaExpanded = String(newState === "open"); });
+  menu.addEventListener("beforetoggle", ({ newState }) => {
+    if (newState !== "open") return;
+    const { left, top } = button.getBoundingClientRect();
+    menu.style.left = `${left}px`;
+    menu.style.bottom = `${innerHeight - top + 10}px`;
+    menu.style.maxHeight = `${top - 20}px`;
+  });
+}
+
 /* ---------- ブラウザ操作 ---------- */
 /** 表示中のチャットで、ブラウザ操作を使うかを確かめて画面に出す。 */
 async function renderBrowser() {
@@ -1720,6 +1769,7 @@ async function renderBrowser() {
   if (folderTarget().chatId !== chatId) return; // 待つ間に別のチャットへ移った
   browserOn = on;
   $("browser").checked = on;
+  renderActiveTools();
   onBrowserEvent({ type: "browser-state", state });
   arrangeBrowser();
 }
@@ -2010,7 +2060,23 @@ async function openModels(tab = screen) {
 }
 
 /* ---------- 設定 ---------- */
-function openSettings() {
+const SETTINGS_TABS = ["basic", "ai", "web", "data", "update"];
+
+function showSettingsTab(name) {
+  for (const tab of SETTINGS_TABS) {
+    $(`set-tab-${tab}`).ariaSelected = String(tab === name);
+    $(`set-panel-${tab}`).hidden = tab !== name;
+  }
+  // 保存するものがない画面では、変更が残っているときだけ出す
+  $("save-settings").hidden = ["data", "update"].includes(name) && settingsInputs() === openedSettings;
+  if (name === "update" && update.state === "idle" && !update.latest) checkUpdate();
+}
+
+const isUpdateShown = () => $("settings-dialog").open && !$("set-panel-update").hidden;
+
+function applyFontSize() { document.documentElement.dataset.fontSize = settings.fontSize; }
+
+function openSettings(tab = "basic") {
   $("set-system").value = settings.systemPrompt;
   const temperature = temperatureFor(settings);
   const special = findInCatalog(settings.modelFile);
@@ -2021,12 +2087,15 @@ function openSettings() {
   $("set-context").value = Math.max(16384, settings.contextSize);
   $("set-gpu").value = settings.gpu;
   $("set-theme").value = settings.theme;
+  $("set-font").value = settings.fontSize;
+  $("settings-error").textContent = "";
   $("set-notify").checked = settings.notify;
   $("set-key").value = "";
   $("set-key").placeholder = settings.hasSearchKey ? "登録済み（変更する場合だけ入力）" : "tvly-…";
   $("remove-key").checked = false;
   $("remove-key-row").hidden = !settings.hasSearchKey;
   openedSettings = settingsInputs();
+  showSettingsTab(tab);
   $("settings-dialog").showModal();
 }
 
@@ -2046,14 +2115,16 @@ async function saveSettings() {
   settings = await api.saveSettings({
     systemPrompt: $("set-system").value,
     ...(special?.temperature === undefined ? { temperature } : { modelTemperatures: { ...settings.modelTemperatures, [special.id]: temperature } }),
-    contextSize: Number($("set-context").value), gpu: $("set-gpu").value, theme: $("set-theme").value, notify: $("set-notify").checked,
+    contextSize: Number($("set-context").value), gpu: $("set-gpu").value, theme: $("set-theme").value, fontSize: $("set-font").value, notify: $("set-notify").checked,
   });
+  applyFontSize();
   try {
     if ($("remove-key").checked) settings = await api.setSearchKey("");
     else if ($("set-key").value.trim()) settings = await api.setSearchKey($("set-key").value);
     $("settings-dialog").close();
   } catch (error) {
-    $("version").textContent = error.message;
+    showSettingsTab("web");
+    $("settings-error").textContent = error.message;
   }
 }
 
@@ -2161,8 +2232,9 @@ async function copyCharacter(character) {
 }
 
 async function removeCharacter({ id, name }) {
-  if (!await ask(`「${name}」を削除しますか？ 元に戻せません。このキャラクターとの会話は残り、キャラクターは「なし」に戻ります。`)) return;
+  if (!await ask(`「${name}」を削除しますか？ 元に戻せません。このキャラクターとの会話は残り、キャラクターは「なし」に戻ります。${memories.some((item) => item.characterId === id) ? "このキャラクターだけで覚えたことも消えます。" : ""}`)) return;
   await api.deleteCharacter(id);
+  await refreshMemories();
   await refreshCharacters();
 }
 
@@ -2313,10 +2385,40 @@ function bindCharacterEvents() {
 }
 
 /* ---------- 覚えたこと ---------- */
+const ALL_CHATS = "すべてのチャット";
+const scopeKey = ({ projectId: project, characterId: character }) => (character ? `character:${character}` : project ? `project:${project}` : "");
+const toScope = (key) => (key ? { [`${key.split(":")[0]}Id`]: key.slice(key.indexOf(":") + 1) } : {});
+
+function scopeName(scope) {
+  if (scope.characterId) return `キャラクター「${findCharacter(scope.characterId)?.name ?? "消したキャラクター"}」`;
+  if (scope.projectId) return `プロジェクト「${findProject(scope.projectId)?.name ?? "消したプロジェクト"}」`;
+  return ALL_CHATS;
+}
+
+/** 使う範囲の選択肢。here なら、表示中のチャットに関係するものだけにする。current は今の範囲。 */
+function fillScopes(select, current = {}, here = null) {
+  const scopes = [{}, ...(here ? [here.projectId && { projectId: here.projectId }, here.characterId && { characterId: here.characterId }].filter(Boolean)
+    : [...projects.map(({ id }) => ({ projectId: id })), ...characters.map(({ id }) => ({ characterId: id }))])];
+  if (!scopes.some((scope) => scopeKey(scope) === scopeKey(current))) scopes.push(current);
+  select.replaceChildren(...scopes.map((scope) => el("option", { value: scopeKey(scope), textContent: scopeName(scope) })));
+  select.value = scopeKey(current);
+  return select;
+}
+
+async function refreshMemories() {
+  memories = await api.listMemories();
+  renderMemories();
+}
+
 async function openMemory() {
+  await refreshMemories();
   $("use-memory").checked = settings.memory;
+  $("suggest-memory").checked = settings.memorySuggest;
   $("memory-input").value = "";
-  await changeMemory();
+  $("memory-error").textContent = "";
+  $("memory-status").textContent = "書いて別の場所を押すと、保存されます。";
+  for (const field of Object.keys(MEMORY_FIELDS)) $(`memory-${field}`).value = fieldText(field);
+  fillScopes($("memory-scope"));
   $("memory-dialog").showModal();
 }
 
@@ -2325,7 +2427,7 @@ async function changeMemory(change) {
   $("memory-error").textContent = "";
   try {
     await change?.();
-    renderMemories(await api.listMemories());
+    await refreshMemories();
     return true;
   } catch (error) {
     $("memory-error").textContent = error.message;
@@ -2333,21 +2435,34 @@ async function changeMemory(change) {
   }
 }
 
-function renderMemories(items) {
-  $("clear-memory").hidden = !items.length;
-  $("memory-list").replaceChildren(...(items.length ? items.map(memoryNode) : [el("p", { textContent: "まだ何も覚えていません。" })]));
+const fieldText = (field) => memories.find((item) => item.field === field)?.text ?? "";
+
+/** 書き換えた記入欄を保存する。 */
+async function saveMemoryFields() {
+  const changed = Object.keys(MEMORY_FIELDS).filter((field) => $(`memory-${field}`).value.trim() !== fieldText(field));
+  for (const field of changed) {
+    if (await changeMemory(() => api.setMemoryField({ field, text: $(`memory-${field}`).value }))) $("memory-status").textContent = `「${MEMORY_FIELDS[field]}」を保存しました`;
+  }
 }
 
-function memoryNode({ id, text }) {
+function renderMemories() {
+  const others = memories.filter(({ field }) => !field);
+  $("clear-memory").hidden = !memories.length;
+  $("memory-list").replaceChildren(...(others.length ? others.map(memoryNode) : [el("p", { className: "note", textContent: "まだありません。" })]));
+}
+
+function memoryNode(item) {
+  const { id, text } = item;
   const node = el("div", { className: "model" });
   const edit = () => {
     const input = el("input", { value: text, maxLength: 300, ariaLabel: "覚えた内容" });
-    const save = () => changeMemory(() => api.updateMemory({ id, text: input.value }));
+    const scope = fillScopes(el("select", { ariaLabel: "使う範囲" }), item);
+    const save = () => changeMemory(() => api.updateMemory({ id, text: input.value, ...toScope(scope.value) }));
     input.onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) save(); };
-    node.replaceChildren(input, el("button", { textContent: "保存", onclick: save }), el("button", { textContent: "取消", onclick: () => changeMemory() }));
+    node.replaceChildren(input, scope, el("button", { textContent: "保存", onclick: save }), el("button", { textContent: "取消", onclick: () => node.replaceWith(memoryNode(item)) }));
     input.focus();
   };
-  node.append(el("div", { className: "info", textContent: text }),
+  node.append(el("div", { className: "info" }, text, el("small", { textContent: scopeName(item) })),
     el("button", { textContent: "直す", onclick: edit }),
     el("button", { textContent: "消す", onclick: () => changeMemory(() => api.deleteMemory(id)) }));
   return node;
@@ -2356,7 +2471,187 @@ function memoryNode({ id, text }) {
 async function addMemory(event) {
   event.preventDefault();
   const text = $("memory-input").value.trim();
-  if (text && await changeMemory(() => api.addMemory(text))) $("memory-input").value = "";
+  if (text && await changeMemory(() => api.addMemory({ text, ...toScope($("memory-scope").value) }))) $("memory-input").value = "";
+}
+
+function bindMemoryEvents() {
+  $("open-memory").onclick = openMemory;
+  $("memory-form").onsubmit = addMemory;
+  for (const field of Object.keys(MEMORY_FIELDS)) {
+    $(`memory-${field}`).onchange = saveMemoryFields;
+    $(`memory-${field}`).onkeydown = (event) => { if (event.key === "Enter" && !event.isComposing) saveMemoryFields(); };
+  }
+  $("memory-dialog").onclose = async () => {
+    await saveMemoryFields(); // 書いている途中で閉じても、残す
+    renderAllMemoryCards();
+    if (!chat) renderMessages();
+  };
+  $("use-memory").onchange = async (e) => { settings = await api.saveSettings({ memory: e.target.checked }); };
+  $("suggest-memory").onchange = async (e) => { settings = await api.saveSettings({ memorySuggest: e.target.checked }); };
+  $("clear-memory").onclick = async () => {
+    if (!await ask("覚えたことをすべて消しますか？「あなたについて」の内容も消え、元に戻せません。") || !await changeMemory(() => api.clearMemories())) return;
+    for (const field of Object.keys(MEMORY_FIELDS)) $(`memory-${field}`).value = "";
+  };
+}
+
+/* ---------- 会話の中で覚える ---------- */
+let remembering = null; // 会話の中で書いている、覚える内容。{ message, id, text, scope, drafting, error, focus } id は、覚えたものを直すときだけ
+
+/** 発言（message）の下で、覚える内容を書き始める。 */
+function startRemembering(message, patch) {
+  remembering = { message, text: "", scope: {}, focus: true, ...patch };
+  renderAllMemoryCards();
+}
+
+/** 自分の発言から案を作る。できるまでは、発言をそのまま入れておく。先に直し始めていたら、上書きしない。 */
+async function rememberMessage(message) {
+  const text = message.content.replace(/\s+/g, " ").trim().slice(0, 300);
+  const drafting = Boolean(settings.modelFile) && !running;
+  startRemembering(message, { text, drafting });
+  if (!drafting) return;
+  const current = remembering;
+  const draft = await api.draftMemory({ content: message.content }).catch(() => ({}));
+  if (remembering !== current) return;
+  current.drafting = false;
+  if (draft.text && current.text === text) current.text = draft.text;
+  renderAllMemoryCards();
+}
+
+/** 発言の記録を残す。生成中の会話なら、答え終わったときに一緒に保存する。 */
+async function saveMemoryRecord(target) {
+  if (running?.chat !== target) await api.saveChat(target).catch((error) => setStatus(`保存できませんでした: ${error.message}`));
+}
+
+/** 覚えて、発言の下に「覚えました」と出す。 */
+async function remember(target, message, { text, scope = {} }) {
+  if (!settings.memory) settings = await api.saveSettings({ memory: true });
+  const { item, added } = await api.addMemory({ text, ...scope });
+  message.remembered = [...(message.remembered ?? []).filter(({ id }) => id !== item.id), { id: item.id, text: item.text, ...(!added && { known: true }) }];
+  delete message.suggestion;
+  await refreshMemories();
+  await saveMemoryRecord(target);
+}
+
+function rememberingNode(target) {
+  const current = remembering;
+  const { message, id, drafting, error } = current;
+  const area = el("textarea", { value: current.text, rows: 2, maxLength: 300, ariaLabel: "覚える内容", oninput: () => { current.text = area.value; } });
+  const scope = fillScopes(el("select", { ariaLabel: "使う範囲", onchange: () => { current.scope = toScope(scope.value); } }), current.scope, { projectId: findProject(target.projectId)?.id, characterId: findCharacter(target.characterId)?.id });
+  const close = () => {
+    remembering = null;
+    renderAllMemoryCards();
+  };
+  const save = async () => {
+    if (!current.text.trim() || current.saving) return;
+    current.saving = true;
+    try {
+      if (id) {
+        await api.updateMemory({ id, text: current.text, ...current.scope });
+        await refreshMemories();
+      } else await remember(target, message, current);
+      if (remembering === current) remembering = null;
+    } catch (failure) {
+      current.error = failure.message;
+    }
+    current.saving = false;
+    renderAllMemoryCards();
+  };
+  area.onkeydown = (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation(); // 生成は止めない
+      close();
+    } else if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+      event.preventDefault();
+      save();
+    }
+  };
+  area.onfocus = () => { current.focus = true; };
+  if (current.focus) queueMicrotask(() => {
+    if (!area.isConnected) return;
+    area.focus({ preventScroll: true });
+    area.setSelectionRange(area.value.length, area.value.length);
+    area.closest(".memory-card").scrollIntoView({ block: "nearest" });
+  });
+  // 描き直しで消えるときにも届くため、残っている欄から本当に離れたかを後で確かめる
+  area.onblur = () => setTimeout(() => { if (area.isConnected && document.activeElement !== area) current.focus = false; });
+  return el("div", { className: "memory-card editing" }, el("p", {}, el("b", { textContent: id ? "覚えた内容を直す" : "覚える内容" }), drafting ? el("small", { role: "status", textContent: "短い文の案を作っています…" }) : null), area,
+    error ? el("p", { className: "error", textContent: error }) : null,
+    el("div", { className: "memory-row" }, el("label", {}, "使う範囲", scope), el("button", { textContent: "やめる", onclick: close }),
+      el("button", { className: "primary", textContent: id ? "保存" : settings.memory ? "覚える" : "「覚えたこと」をオンにして覚える", onclick: save })));
+}
+
+/** 覚えたことの知らせ。後で画面から消したり直したりした分も、今の状態を出す。 */
+function rememberedNode(target, message, { id, text, known }) {
+  const item = memories.find((other) => other.id === id);
+  if (!item) return el("div", { className: "memory-card gone" }, el("p", { textContent: `取り消しました: ${text}` }));
+  const undo = async () => {
+    await api.deleteMemory(id).catch((error) => setStatus(error.message));
+    await refreshMemories();
+    renderAllMemoryCards();
+  };
+  return el("div", { className: "memory-card" }, el("p", {}, el("b", { textContent: known ? "すでに覚えています" : "覚えました" }), item.text, el("small", { textContent: scopeName(item) })),
+    el("div", { className: "memory-row" }, el("button", { textContent: "直す", onclick: () => startRemembering(message, { id, text: item.text, scope: toScope(scopeKey(item)) }) }),
+      el("button", { textContent: known ? "忘れる" : "取り消す", onclick: undo })));
+}
+
+function suggestionNode(target, message) {
+  const text = message.suggestion;
+  const drop = async () => {
+    delete message.suggestion;
+    renderAllMemoryCards();
+    await saveMemoryRecord(target);
+  };
+  return el("div", { className: "memory-card suggestion" }, el("p", {}, el("b", { textContent: "これを覚えますか？" }), text),
+    el("div", { className: "memory-row" },
+      el("button", { className: "primary", textContent: "覚える", onclick: async () => {
+        try {
+          await remember(target, message, { text });
+          renderAllMemoryCards();
+        } catch (error) {
+          startRemembering(message, { text, error: error.message });
+        }
+      } }),
+      el("button", { textContent: "直して覚える", onclick: () => startRemembering(message, { text }) }), el("button", { textContent: "覚えない", onclick: drop }),
+      el("button", { className: "quiet", textContent: "今後は聞かない", title: "「覚えたこと」の画面で、またオンにできます", onclick: async () => {
+        settings = await api.saveSettings({ memorySuggest: false });
+        await drop();
+      } })));
+}
+
+/** 発言の下に、覚えたこと、提案、書きかけの内容を出す。 */
+function renderMemoryCards(node, message) {
+  node.querySelector(".memory-cards")?.remove();
+  if (running?.message === message) return;
+  const target = chat;
+  const editing = remembering?.message === message ? remembering : null;
+  const cards = [
+    ...(message.remembered ?? []).filter(({ id }) => id !== editing?.id).map((entry) => rememberedNode(target, message, entry)),
+    editing ? rememberingNode(target) : message.suggestion && settings.memory && settings.memorySuggest && message === target.messages.at(-1) ? suggestionNode(target, message) : null,
+  ].filter(Boolean);
+  if (cards.length) node.append(el("div", { className: "memory-cards" }, ...cards));
+}
+
+function renderAllMemoryCards() {
+  if (!chat || screen !== "chat") return;
+  const box = $("messages");
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  chat.messages.forEach((message, index) => { if (messageNodes[index]) renderMemoryCards(messageNodes[index], message); });
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+
+/** 返答の後に、本人の発言に好みや決まりごとがあれば、覚えるかを聞く。押すまでは覚えない。 */
+async function suggestMemory({ id, kind, messages, projectId: project, characterId: character }) {
+  const [asked, reply] = messages.slice(-2);
+  if (kind !== "chat" || running || !settings.memory || !settings.memorySuggest || !settings.modelFile || asked?.role !== "user" || asked.remembered || !mayHoldMemory(asked.content, reply)) return;
+  const { text } = await api.draftMemory({ content: asked.content, suggest: true, projectId: project, characterId: character });
+  if (!text || !chats.some((c) => c.id === id)) return;
+  const target = chat?.id === id ? chat : await loadChat(id);
+  const last = target.messages.at(-1);
+  if (last?.createdAt !== reply.createdAt || running?.chat === target || target.messages.at(-2).remembered || remembering?.message === target.messages.at(-2)) return; // 待つ間に、続きを話したか、自分で覚えた
+  last.suggestion = text;
+  await saveMemoryRecord(target);
+  if (chat === target) renderAllMemoryCards();
 }
 
 /* ---------- アプリの更新 ---------- */
@@ -2390,12 +2685,6 @@ async function checkUpdate() {
   }
 }
 
-function openUpdate() {
-  $("settings-dialog").close();
-  $("update-dialog").showModal();
-  if (update.state === "idle" && !update.latest) checkUpdate();
-}
-
 async function runUpdate() {
   if (update.state !== "ready") {
     $("update-progress").value = 0;
@@ -2407,8 +2696,8 @@ async function runUpdate() {
       return renderUpdate({ state: "idle", message: error.message });
     }
     renderUpdate({ state: "ready", message: "準備ができました。再起動すると新しい版になります。" });
-    // 画面を閉じて別の作業をしているときや、書きかけの文章があるときは、勝手に再起動しない
-    if (!$("update-dialog").open || running || $("input").value.trim()) return;
+    // 画面を閉じて別の作業をしているときや、書きかけの文章や設定があるときは、勝手に再起動しない
+    if (!isUpdateShown() || settingsInputs() !== openedSettings || running || $("input").value.trim()) return;
   }
   renderUpdate({ state: "applying", message: "更新しています。アプリが閉じ、しばらくすると新しい版が開きます。" });
   try {
@@ -2428,6 +2717,7 @@ async function toggleWeb(event) {
     }
   }
   settings = await api.saveSettings({ webSearch: box.checked, webExplained: true });
+  renderActiveTools();
   renderWebAdvice();
 }
 
@@ -2702,7 +2992,8 @@ function bindEvents() {
   $("open-models").onclick = () => openModels();
   $("open-gallery").onclick = () => openGallery();
   $("get-image-model").onclick = () => openModels("image");
-  $("open-settings").onclick = openSettings;
+  $("open-settings").onclick = () => openSettings();
+  for (const tab of SETTINGS_TABS) $(`set-tab-${tab}`).onclick = () => showSettingsTab(tab);
   bindChatDrag();
   bindCharacterEvents();
   bindNegativeEvents();
@@ -2715,20 +3006,20 @@ function bindEvents() {
   $("to-bottom").onclick = scrollToBottom;
   $("open-storage").onclick = openStorage;
   $("gallery-remove").onclick = removePicked;
-  $("open-memory").onclick = openMemory;
-  $("memory-form").onsubmit = addMemory;
-  $("use-memory").onchange = async (e) => { settings = await api.saveSettings({ memory: e.target.checked }); };
-  $("clear-memory").onclick = async () => { if (await ask("覚えたことをすべて消しますか？元に戻せません。")) changeMemory(() => api.clearMemories()); };
+  bindMemoryEvents();
+  bindPlusMenu();
   $("save-settings").onclick = saveSettings;
   $("settings-dialog").oncancel = cancelSettings;
-  $("open-update").onclick = openUpdate;
-  $("update-notice").onclick = openUpdate;
+  $("update-notice").onclick = () => openSettings("update");
   $("check-update").onclick = checkUpdate;
   $("cancel-update").onclick = () => api.cancelUpdate();
   $("run-update").onclick = runUpdate;
   $("set-temp").oninput = (e) => { $("temp-out").textContent = e.target.value; };
   $("model-select").onchange = (e) => selectModel(e.target.value);
-  $("thinking").onchange = async (e) => { settings = await api.saveSettings({ thinking: e.target.checked }); };
+  $("thinking").onchange = async (e) => {
+    renderActiveTools();
+    settings = await api.saveSettings({ thinking: e.target.checked });
+  };
   $("web").onchange = toggleWeb;
   $("browser").onchange = toggleBrowser;
   $("browser-show").onclick = () => hideBrowser(false);
@@ -2741,7 +3032,10 @@ function bindEvents() {
   $("messages").addEventListener("click", guardLink);
   $("messages").addEventListener("auxclick", guardLink);
   $("send").onclick = () => (running ? stopRunning() : submit());
-  $("attach").onclick = async () => addAttachments(await api.pickAttachments());
+  $("attach").onclick = async () => {
+    $("plus-menu").hidePopover();
+    addAttachments(await api.pickAttachments());
+  };
   $("import-model").onclick = async () => {
     $("hardware").textContent = "モデルを取り込んでいます…";
     try {
@@ -2790,9 +3084,11 @@ function bindEvents() {
 async function start() {
   const state = await api.getState();
   imageModels = await api.listImageModels();
+  memories = await api.listMemories();
   ({ settings, chats, projects, characters, models, catalog } = state);
   chats = sortChats(chats, settings.chatOrder);
   $("version").textContent = `バージョン ${state.version}`;
+  applyFontSize();
   $("thinking").checked = settings.thinking;
   $("web").checked = settings.webSearch;
   bindEvents();

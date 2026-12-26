@@ -30,12 +30,15 @@ if (!modelFile) {
   await page.click("#models-dialog [data-close]");
   await page.click("#open-settings");
   await page.selectOption("#set-theme", "dark");
+  await page.click("#set-tab-ai");
   await page.fill("#set-system", "短く答えて");
   await shot("settings");
   await page.click("#save-settings");
   await page.click("#open-settings");
+  await page.click("#set-tab-ai");
   assert.equal(await page.inputValue("#set-system"), "短く答えて");
   // チェックボックスは文字の左に並ぶ
+  await page.click("#set-tab-web");
   await page.evaluate(() => { document.getElementById("remove-key-row").hidden = false; });
   const box = await page.locator("#remove-key").boundingBox();
   const row = await page.locator("#remove-key-row").boundingBox();
@@ -45,6 +48,7 @@ if (!modelFile) {
   // 外側をクリックすると閉じる。中から外へドラッグしたときや、保存していない変更があるときは閉じない
   const isOpen = (id) => page.evaluate((name) => document.getElementById(name).open, id);
   const closed = (id) => page.waitForFunction((name) => !document.getElementById(name).open, id);
+  await page.click("#set-tab-ai");
   await page.locator("#set-system").hover();
   await page.mouse.down();
   await page.mouse.move(5, 400);
@@ -67,9 +71,9 @@ if (!modelFile) {
     await closed(dialog);
   }
   await page.click("#open-settings");
-  await page.click("#open-update");
+  await page.click("#set-tab-update");
   await page.mouse.click(5, 400);
-  await closed("update-dialog");
+  await closed("settings-dialog");
   // ファイル操作などの許可は、誤って外側をクリックしても答えたことにならない
   await page.evaluate(() => document.getElementById("confirm-dialog").showModal());
   await page.mouse.click(5, 400);
@@ -108,6 +112,7 @@ if (!modelFile) {
   await page.click("#send");
   await idle();
   assert.match(await page.locator(".msg.assistant .actions").last().innerText(), /停止しました/);
+  await page.click("#plus");
   await page.setChecked("#thinking", true);
   await page.click("#new-chat");
   await say("17×23は？");

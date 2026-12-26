@@ -72,6 +72,7 @@ const snapshot = JSON.stringify(await Promise.all((await fs.readdir(work)).map(a
 console.log("許可後:", snapshot, await page.locator(".tools").last().innerText());
 assert.notEqual(snapshot, JSON.stringify([["old.txt", "こんにちは"]]));
 if (process.env.SHOTS_DIR) await page.screenshot({ path: path.join(process.env.SHOTS_DIR, "files.png") });
+await page.click("#plus");
 await page.click("#folder button");
 await page.locator("#folder-list button", { hasText: "外す" }).click();
 await page.locator("#folder-dialog [data-close]").click();

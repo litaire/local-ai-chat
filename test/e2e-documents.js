@@ -21,6 +21,7 @@ const choose = (...files) => app.evaluate(({ dialog }, filePaths) => { dialog.sh
 
 // 添付。読めないものは理由を出す
 await choose(fixture("請求書.pdf"), fixture("scan.pdf"));
+await page.click("#plus");
 await page.click("#attach");
 await page.locator("#attachments .chip", { hasText: "請求書.pdf" }).waitFor();
 assert.equal(await page.locator("#attachments .chip").count(), 1);

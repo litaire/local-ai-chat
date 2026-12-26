@@ -24,7 +24,9 @@ import {
   rephraseQuestion, translateQuestion,
 } from "./image-prompt.js";
 import { INTENT_PROMPT, INTENT_SCHEMA, asksForImage } from "./image-request.js";
-import { mentionsMemory, runMemoryTool } from "./memory.js";
+import {
+  MEMORY_DRAFT_PROMPT, MEMORY_DRAFT_SCHEMA, MEMORY_SUGGEST_PROMPT, MEMORY_SUGGEST_SCHEMA, cleanMemoryDraft, memoryLine, memoryQuestion, mentionsMemory, requestedScope, runMemoryTool, usableMemories,
+} from "./memory.js";
 import { MAX_NEGATIVE, splitItems } from "./negative.js";
 import { runProjectTool } from "./project.js";
 import { Storage } from "./storage.js";
@@ -66,7 +68,7 @@ const notify = (event) => window?.webContents.send("engine-event", event);
 // { id, root, web, projectFiles, denied, controller }。root と web は、使わないとき null。回答の生成中だけ存在し、その間だけ操作を受け付ける
 let activeRun = null;
 let generating = false;
-let titling = null; // { stop, done } 会話の題を作っている間だけ存在する
+let background = null; // { stop, done } 会話の題や、覚える内容の案を作っている間だけ存在する
 let gpuReady = null; // 使うGPUを決める処理。起動時に1回だけ行う
 let updateDownload = null; // 更新のダウンロードを止めるための AbortController
 let readyUpdate = null; // ダウンロード済みのインストーラーの場所
@@ -164,6 +166,7 @@ async function handleToolCall({ id, toolId, name, params, readLimit }) {
   if (run?.id === id) {
     notify({ type: "tool-start", id, name, params });
     const { confirm } = run;
+    let remembered; // 新しく覚えたもの。画面で、直したり取り消したりできるようにする
     if (name.startsWith("browser_")) {
       result = run.browser ? await run.browser.run(name, params, readLimit) : { error: "ブラウザ操作は無効です" };
     } else if (name.startsWith("web_")) {
@@ -174,7 +177,7 @@ async function handleToolCall({ id, toolId, name, params, readLimit }) {
         })).run(name, params, readLimit)
         : { error: "Web検索は無効です" };
     } else if (name.startsWith("memory_")) {
-      result = run.canEditMemory ? await runMemoryTool(store, run.memories, name, params) : { error: "覚える機能は使えません" };
+      result = run.canEditMemory ? await runMemoryTool(store, run.memories, name, params, { scope: run.memoryScope, onSaved: (item) => { remembered = item; } }) : { error: "覚える機能は使えません" };
     } else if (name.startsWith("project_")) {
       result = runProjectTool(run.projectFiles, name, params, readLimit);
     } else {
@@ -182,7 +185,7 @@ async function handleToolCall({ id, toolId, name, params, readLimit }) {
         ? await new FileTools({ roots: run.roots, readLimit, trash: (target) => shell.trashItem(target), readDocument, confirm }).run(name, params)
         : { error: "作業フォルダが選ばれていません" };
     }
-    notify({ type: "tool", id, name, params, result: name.startsWith("browser_") ? toRecord(result, run?.browser?.label()) : result });
+    notify({ type: "tool", id, name, params, result: name.startsWith("browser_") ? toRecord(result, run?.browser?.label()) : result, remembered });
   }
   await engine.call("toolResult", { toolId, result });
 }
@@ -337,11 +340,11 @@ async function generate({ id, messages, chatId, projectId, characterId, summary,
   const guideToImage = asksForImage(messages.at(-1));
   const { on: browserOn, sites } = !textOnly && chatId ? await store.getBrowser(chatId) : {};
   const useBrowser = Boolean(browserOn && findInCatalog(settings.modelFile)?.browser);
-  const memories = settings.memory ? await store.listMemories() : [];
+  const memories = settings.memory ? usableMemories(await store.listMemories(), { projectId, characterId: character?.id }) : [];
   const memoryAsked = mentionsMemory(messages);
   const canEditMemory = settings.memory && memoryAsked && !textOnly;
   if (roots.length || web || projectFiles.length || canEditMemory || useBrowser) {
-    activeRun = { id, roots, web, projectFiles, memories, canEditMemory, denied: 0, controller: new AbortController() };
+    activeRun = { id, roots, web, projectFiles, memories, canEditMemory, memoryScope: requestedScope(messages.at(-1).content, { projectId, characterId: character?.id }), denied: 0, controller: new AbortController() };
     activeRun.confirm = confirmer(activeRun);
     if (useBrowser) {
       activeRun.browser = browserRun(activeRun, {
@@ -356,7 +359,7 @@ async function generate({ id, messages, chatId, projectId, characterId, summary,
     return await engine.call("generate", {
       id, messages, settings: { ...visible(settings), contextSize }, modelPath, textTools: Boolean(findInCatalog(settings.modelFile)?.textTools), folders, project, character, summary,
       imageTopic: trial ? null : textOnly ? "answer" : guideToImage ? "guide" : previousImage(messages) && "answer",
-      memory: { texts: memories.map((m) => m.text), canEdit: canEditMemory, off: memoryAsked && !settings.memory },
+      memory: { texts: memories.map((item) => memoryLine(item, character?.name)), canEdit: canEditMemory, off: memoryAsked && !settings.memory },
       browser: useBrowser && { url: browser.current().url?.split(/[?#]/)[0] ?? null },
       web: web && { today: new Date().toLocaleDateString("ja-JP", { year: "numeric", month: "long", day: "numeric", weekday: "long" }),
         weak: Boolean(findInCatalog(settings.modelFile)?.weakAtSearch), fallback: fallbackRequest(messages),
@@ -410,8 +413,23 @@ async function readIntent({ id, content }) {
 /** 会話の題を作る。ほかの生成が始まったら、すぐにやめる（stopped）。使える題にならなければ、title が空になる。 */
 async function makeTitle(chat) {
   const question = titleQuestion(chat);
-  if (generating || titling || process.env.LOCALCHAT_NO_TITLES) return { stopped: true };
+  if (generating || background || process.env.LOCALCHAT_NO_TITLES) return { stopped: true };
   if (!question) return { title: "" };
+  const answer = await askInBackground({ system: TITLE_PROMPT, question, schema: TITLE_SCHEMA });
+  return answer ? { title: cleanTitle(answer.title) } : { stopped: true };
+}
+
+/** 発言（content）から、覚える内容の案を作る。suggest なら、覚える価値があるかも確かめる。案がなければ空、止められたら stopped。 */
+async function draftMemory({ content, suggest = false, projectId, characterId }) {
+  const known = usableMemories(await store.listMemories(), { projectId, characterId }).map(({ text }) => text);
+  while (background) await background.done;
+  if (generating) return { stopped: true };
+  const answer = await askInBackground({ ...(suggest ? { system: MEMORY_SUGGEST_PROMPT, schema: MEMORY_SUGGEST_SCHEMA } : { system: MEMORY_DRAFT_PROMPT, schema: MEMORY_DRAFT_SCHEMA }), question: memoryQuestion(content, suggest ? known : []) });
+  return answer ? { text: cleanMemoryDraft(answer, suggest ? known : []) } : { stopped: true };
+}
+
+/** 本人が待っていないことを、会話用のモデルに答えさせる。ほかの生成が始まったら、すぐにやめて null を返す。 */
+async function askInBackground(request) {
   const id = randomUUID();
   let stopped = false;
   let asked = false;
@@ -419,21 +437,19 @@ async function makeTitle(chat) {
     const engineSettings = await chatEngine();
     if (!engineSettings || stopped) return null;
     asked = true;
-    return engine.call("decide", { id, ...engineSettings, system: TITLE_PROMPT, question, schema: TITLE_SCHEMA });
+    return engine.call("decide", { id, ...engineSettings, ...request });
   })();
-  titling = {
+  const current = {
     stop: () => {
       stopped = true;
       if (asked) engine.call("stop", { id }).catch(() => {});
     },
-    done: task.catch(() => {}),
   };
-  try {
-    const answer = await task;
-    return answer ? { title: cleanTitle(answer.title) } : { stopped: true };
-  } finally {
-    titling = null;
-  }
+  // done を待つ側が動き出すときには、background が空いている
+  current.done = task.catch(() => {}).finally(() => { background = null; });
+  background = current;
+  await current.done;
+  return task;
 }
 
 /** 別のチャットや「画像」に引き継ぐための要約。usedFiles は、PC内のファイルを扱った会話か。 */
@@ -623,9 +639,9 @@ async function exclusively(task) {
   if (generating) throw new Error("別の回答を生成中です");
   generating = true;
   try {
-    if (titling) { // 題は後からでも付けられるので、本人の依頼を先にする
-      titling.stop();
-      await titling.done;
+    while (background) { // 題や案は後からでも作れるので、本人の依頼を先にする
+      background.stop();
+      await background.done;
     }
     return await task();
   } finally {
@@ -679,7 +695,9 @@ const api = {
   saveCharacter: (character) => store.saveCharacter(character),
   deleteCharacter: (id) => store.deleteCharacter(id),
   listMemories: () => store.listMemories(),
-  addMemory: async (text) => { await store.addMemory(text); },
+  addMemory: (item) => store.addMemory(item),
+  setMemoryField: (item) => store.setMemoryField(item),
+  draftMemory,
   updateMemory: (item) => store.updateMemory(item),
   deleteMemory: (id) => store.deleteMemory(id),
   clearMemories: () => store.clearMemories(),

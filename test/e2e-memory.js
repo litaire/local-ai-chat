@@ -34,7 +34,7 @@ await page.evaluate(() => window.api.saveSettings({ temperature: 0, contextSize:
 
 // 画面から追加、変更、削除する
 await page.click("#open-memory");
-assert.match(await page.locator("#memory-list").innerText(), /まだ何も/);
+assert.match(await page.locator("#memory-list").innerText(), /まだありません/);
 for (const text of ["飼っている猫の名前はモモ", "消す予定の内容"]) {
   await page.fill("#memory-input", text);
   await page.press("#memory-input", "Enter");

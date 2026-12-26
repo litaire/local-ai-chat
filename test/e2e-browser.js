@@ -123,9 +123,11 @@ await page.waitForFunction(() => document.getElementById("model-select").value);
 
 // 初めは使わない設定で、説明に同意するとオンになる。別のチャットには引き継がない
 assert.equal(await page.isChecked("#browser"), false);
+await page.click("#plus");
 await page.click("#browser");
 await page.click("#prompt-cancel");
 await page.waitForFunction(() => !document.getElementById("browser").checked);
+await page.click("#plus");
 await page.click("#browser");
 await shot("explain");
 await page.click("#prompt-dialog button.primary");
@@ -292,6 +294,7 @@ assert.equal(await page.isChecked("#browser"), false);
 
 // ログイン情報と閲覧の記録を消せる
 await page.click("#open-settings");
+await page.click("#set-tab-web");
 await page.click("#clear-browser");
 await page.waitForFunction(() => document.getElementById("clear-browser-result").textContent === "消しました");
 assert.deepEqual(errors, []);

@@ -180,7 +180,7 @@ await sparse(file("models", "hf_unsloth_gemma-4-12B-it-qat-UD-Q4_K_XL.gguf"), 7.
 await page.reload();
 await page.waitForFunction(() => document.getElementById("model-select").value);
 await page.keyboard.press("Control+,");
-await page.locator("#open-update").scrollIntoViewIfNeeded();
+await page.click("#set-tab-data");
 await shot("settings");
 await page.click("#open-storage");
 await page.locator("#storage-list").getByText("途中のダウンロード").waitFor();
