@@ -5,7 +5,7 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CATALOG, recommendModel } from "./catalog.js";
+import { CATALOG, findInCatalog, recommendModel } from "./catalog.js";
 import { decodeText } from "./decode.js";
 import { DocumentReader } from "./document-reader.js";
 import { isDocument } from "./documents.js";
@@ -21,6 +21,7 @@ import { mentionsMemory, runMemoryTool } from "./memory.js";
 import { runProjectTool } from "./project.js";
 import { Store } from "./store.js";
 import { Updater, isNewer } from "./update.js";
+import { fallbackRequest, searchRequest } from "./web-request.js";
 import { WebTools, hasLocalData, knownUrls } from "./web.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -83,6 +84,7 @@ async function handleToolCall({ id, toolId, name, params, readLimit }) {
   const run = activeRun;
   let result = { error: "停止されました" };
   if (run?.id === id) {
+    notify({ type: "tool-start", id, name, params });
     const confirm = async (request) => {
       // 断られた後もモデルが頼み続けることがあるため、2回断られたらその回答では確認を出さない
       if (activeRun !== run || run.denied >= 2) return false;
@@ -247,6 +249,7 @@ async function generate({ id, messages, chatId, projectId }) {
       apiKey: decryptKey(settings), askBeforeSearch: hasLocalData(messages, roots.length || projectFiles.length),
     }
     : null;
+  const guideToImage = asksForImage(messages.at(-1));
   const memories = settings.memory ? await store.listMemories() : [];
   const memoryAsked = mentionsMemory(messages);
   const canEditMemory = settings.memory && memoryAsked;
@@ -256,9 +259,12 @@ async function generate({ id, messages, chatId, projectId }) {
     const folders = tools && { names: tools.folders.map(({ name }) => name), files: await tools.overview() };
     return await engine.call("generate", {
       id, messages, settings: { ...visible(settings), contextSize }, modelPath, folders, project,
-      imageTopic: asksForImage(messages.at(-1)) ? "guide" : previousImage(messages) && "answer",
+      imageTopic: guideToImage ? "guide" : previousImage(messages) && "answer",
       memory: { texts: memories.map((m) => m.text), canEdit: canEditMemory, off: memoryAsked && !settings.memory },
-      web: web && { today: new Date().toLocaleDateString("ja-JP", { year: "numeric", month: "long", day: "numeric", weekday: "long" }) },
+      web: web && { today: new Date().toLocaleDateString("ja-JP", { year: "numeric", month: "long", day: "numeric", weekday: "long" }),
+        weak: Boolean(findInCatalog(settings.modelFile)?.weakAtSearch), fallback: fallbackRequest(messages),
+        // 頼まれた検索は、モデルに任せずアプリが必ず行う
+        search: guideToImage ? null : searchRequest(messages, { hasFiles: roots.length > 0 || projectFiles.length > 0 }) },
     });
   } finally {
     endRun();

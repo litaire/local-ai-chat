@@ -1,6 +1,6 @@
 import { NEW_IMAGE, describeChange } from "../main/image-change.js";
 import { chatKind, previousImage } from "../main/image-plan.js";
-import { shortModelName } from "../main/catalog.js";
+import { findInCatalog, shortModelName } from "../main/catalog.js";
 import { asksForImage } from "../main/image-request.js";
 import { renderMarkdown, copyText } from "./markdown.js";
 import { moveChatOrder, sortChats } from "./order.js";
@@ -395,7 +395,7 @@ function updateAssistant(node, message, index) {
   if (!body) node.append(body = el("div", { className: "body" }));
   if (message.imageSize) return updateImage(node, body, message, live, index);
   if (message.content) renderMarkdown(body, message.content, { highlight: !live });
-  else body.textContent = live ? (message.thought ? "考えています…" : "…") : "";
+  else body.textContent = live ? message.stage ?? (message.thought ? "考えています…" : "…") : "";
   if (live) return;
   const sources = webSources(message);
   if (sources.length) {
@@ -1014,7 +1014,14 @@ api.onEngineEvent((event) => {
     queueRender();
   } else if (event.type === "status") {
     setStatus("回答を生成中");
+  } else if (event.type === "stage" || event.type === "tool-start") {
+    running.message.stage = describeStage(event);
+    queueRender();
+  } else if (event.type === "retry") {
+    running.message.content = ""; // 「調べます」だけの返事を、検索した答えに置き換える
+    queueRender();
   } else if (event.type === "tool") {
+    delete running.message.stage;
     (running.message.tools ??= []).push({ name: event.name, params: event.params, result: event.result });
     if (running.message.content.trim()) running.message.content = `${running.message.content.trimEnd()}\n\n`;
     queueRender();
@@ -1033,6 +1040,10 @@ function updateStep(run, { step, steps }) {
 }
 
 /* ---------- ファイル操作 ---------- */
+/** 検索中や読み取り中であることを、返事が出るまで示す。 */
+const describeStage = ({ stage, name, params }) => ({ web_search: `「${params?.query}」をWebで検索しています…`, web_read: "見つかったページを読んでいます…" }[name]
+  ?? (stage === "search-plan" ? "検索する言葉を決めています…" : undefined));
+
 function describeTool({ name, params = {}, result }) {
   const target = params.path || "作業フォルダ";
   const label = {
@@ -1046,12 +1057,12 @@ function describeTool({ name, params = {}, result }) {
   return result?.error ? `${label}（未実行: ${result.error}）` : label;
 }
 
-/** 本文を読んだページ。なければ検索結果のページを出す。 */
+/** 答えに使ったページ。本文を読んだものを先に出す。 */
 function webSources({ tools = [] }) {
   const hits = tools.filter((t) => t.name === "web_search").flatMap((t) => t.result?.results ?? []);
   const titles = new Map(hits.map((h) => [h.url, h.title]));
   const read = tools.filter((t) => t.name === "web_read" && t.result?.url).map((t) => t.result.url);
-  return [...new Set(read.length ? read : titles.keys())].filter((url) => /^https?:\/\//.test(url)).slice(0, 8)
+  return [...new Set([...read, ...titles.keys()])].filter((url) => /^https?:\/\//.test(url)).slice(0, 5)
     .map((url) => ({ url, title: titles.get(url) || new URL(url).hostname }));
 }
 
@@ -1164,6 +1175,23 @@ function renderModelSelect() {
     : [el("option", { value: "", textContent: "モデルがありません" })]));
   select.value = settings.modelFile ?? "";
   select.disabled = !models.length;
+  renderWebAdvice();
+}
+
+/** 検索が苦手なモデルでWeb検索を使うときに、得意なモデルをすすめる。 */
+function renderWebAdvice() {
+  const weak = settings.webSearch && findInCatalog(settings.modelFile)?.weakAtSearch;
+  $("web-advice").hidden = !weak;
+  if (!weak) return;
+  const better = ["gemma4-12b", "gemma4-e4b"].map((id) => models.find((m) => findInCatalog(m.file)?.id === id)).find(Boolean);
+  const name = better ? shortModelName(better.file) : "Gemma 4 12B";
+  $("web-advice").replaceChildren(el("span", { textContent: `${shortModelName(settings.modelFile)}はWeb検索が苦手です。調べものには${name}がおすすめです。` }),
+    el("button", { textContent: better ? `${name}に切り替える` : "モデルを入れる", onclick: () => (better ? selectModel(better.file) : openModels("chat")) }));
+}
+
+async function selectModel(modelFile) {
+  settings = await api.saveSettings({ modelFile });
+  renderModelSelect();
 }
 
 async function refreshModels(selectFile) {
@@ -1491,6 +1519,7 @@ async function toggleWeb(event) {
     }
   }
   settings = await api.saveSettings({ webSearch: box.checked, webExplained: true });
+  renderWebAdvice();
 }
 
 /* ---------- 起動 ---------- */
@@ -1525,7 +1554,7 @@ function bindEvents() {
   $("cancel-update").onclick = () => api.cancelUpdate();
   $("run-update").onclick = runUpdate;
   $("set-temp").oninput = (e) => { $("temp-out").textContent = e.target.value; };
-  $("model-select").onchange = async (e) => { settings = await api.saveSettings({ modelFile: e.target.value }); };
+  $("model-select").onchange = (e) => selectModel(e.target.value);
   $("thinking").onchange = async (e) => { settings = await api.saveSettings({ thinking: e.target.checked }); };
   $("web").onchange = toggleWeb;
   $("image-model-select").onchange = (e) => selectImageModel(e.target.value);

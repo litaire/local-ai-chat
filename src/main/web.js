@@ -113,7 +113,7 @@ export class WebTools {
     if (text.length > MAX_QUERY) throw new WebError(`検索する言葉は${MAX_QUERY}文字以内にしてください`);
     // 小さいモデルは似た検索を延々と繰り返すことがあるため、回数を区切ってページを読むほうへ進ませる
     if (this.searches >= MAX_SEARCHES) throw new WebError("検索の回数が上限に達しました。見つかったページを web_read で読むか、わかった範囲で答えてください");
-    if (this.confirm && !await this.confirm({ action: "web", query: text })) throw new WebError("ユーザーが許可しなかったため、検索していません");
+    if (this.confirm && !await this.confirm({ action: "web", query: text })) return { error: "ユーザーが許可しなかったため、検索していません", denied: true };
     this.searches++;
     const found = (await this.fetchResults(text, kind)).flatMap((r) => {
       const url = normalizeUrl(r.url);
