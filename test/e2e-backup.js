@@ -36,7 +36,7 @@ await fs.copyFile(samples[0], file("images", `${randomUUID()}.png`)); // どの�
 
 const env = { ...process.env, LOCALCHAT_DATA_DIR: dataDir, LOCALCHAT_SD_DIR: file("sd") };
 delete env.NODE_OPTIONS;
-const app = await electron.launch({ args: [".", "--no-sandbox"], env });
+const app = await electron.launch({ args: [".", "--no-sandbox", ...(process.env.SHOTS_DIR ? ["--force-device-scale-factor=2"] : [])], env });
 const page = await app.firstWindow();
 page.setDefaultTimeout(8000);
 const errors = [];
@@ -171,6 +171,7 @@ await sparse(file("models", "hf_unsloth_gemma-4-12B-it-qat-UD-Q4_K_XL.gguf"), 7.
 await page.reload();
 await page.waitForFunction(() => document.getElementById("model-select").value);
 await page.keyboard.press("Control+,");
+await page.locator("#open-update").scrollIntoViewIfNeeded();
 await shot("settings");
 await page.click("#open-storage");
 await page.locator("#storage-list").getByText("途中のダウンロード").waitFor();
