@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { CATALOG, findInCatalog, temperatureFor } from "../src/main/catalog.js";
-import { characterPrompt, cleanCharacter, drawnCharacter, leftCharacterPrompt, lookRequest, stripName } from "../src/main/character.js";
+import { characterPrompt, cleanCharacter, drawnCharacter, exampleTurns, leftCharacterPrompt, lookRequest, looksBack, stripName } from "../src/main/character.js";
 import { rejectPrompt } from "../src/main/image-prompt.js";
 import { imageRequests } from "../src/main/image-plan.js";
 import { DolphinToolChatWrapper } from "../src/main/dolphin.js";
@@ -59,6 +59,25 @@ test("書いた項目だけを指示に入れ、最初のあいさつは履歴�
   // 「なし」に戻したときだけ、前の口調をやめさせる
   assert.match(leftCharacterPrompt(messages), /役は終わりました/);
   assert.equal(leftCharacterPrompt([{ role: "assistant", content: "はい" }]), "");
+});
+
+test("会話例を、やりとりの形にする。読み取れなければ使わない", () => {
+  const turns = (examples) => exampleTurns(cleanCharacter({ name: "ゆう", examples })).filter((item) => item.type !== "system");
+  assert.deepEqual(turns("みつき君：手順は？\nゆう：こうだよ。\n1. 選ぶ\n注意：忘れない\n\nみつき君: ありがとう\nゆう: うん\n\nみつき君：またね"), [
+    { type: "user", text: "手順は？" }, { type: "model", response: ["こうだよ。\n1. 選ぶ\n注意：忘れない"] },
+    { type: "user", text: "ありがとう" }, { type: "model", response: ["うん"] },
+  ]);
+  for (const bad of ["", "元気に話す", "ゆう：やあ", "ゆう：やあ\nみつき君：おう", "みつき君：やあ", "みつき君：\nゆう：やあ", "場面：朝の台所\nみつき君：おはよう"]) assert.deepEqual(turns(bad), []);
+  // 本当の会話と取り違えないよう、前後に例文だと書く
+  const framed = exampleTurns(cleanCharacter({ name: "ゆう", examples: "みつき君：やあ\nゆう：うん" }));
+  assert.deepEqual(framed.map((item) => item.type), ["system", "user", "model", "system"]);
+  assert.match(framed[0].text, /実際の会話ではありません/);
+  assert.match(framed.at(-1).text, /例文はここまで/);
+  assert.deepEqual(exampleTurns(cleanCharacter({ name: "ゆう", examples: "" })), []);
+  for (const text of ["さっき何の話をしてたっけ？", "ここまで、どんな話をした？", "最初に聞いたこと、覚えてる？", "今までの話をまとめて"]) assert.ok(looksBack(text), text);
+  for (const text of ["SSDとHDDの違いを教えて", "ただいま。今日は寒かったよ", "じゃあ、どっちを選べばいい？"]) assert.ok(!looksBack(text), text);
+  assert.deepEqual(CATALOG.filter((m) => m.weakAtCharacter).map((m) => m.id), ["gpt-oss-20b", "nemo-rpmax"]);
+  assert.deepEqual(CATALOG.filter((m) => m.exampleTurns).map((m) => m.id), ["gpt-oss-20b"]);
 });
 
 test("返事の初めに付いた、名前の見出しを除く", () => {

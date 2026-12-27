@@ -11,6 +11,9 @@ const VENICE = "hf_douganger_Dolphin-Mistral-24B-Venice-Edition-1.2-GGUF_x_Dolph
 await fs.mkdir(models);
 await fs.symlink(path.resolve(process.argv[3]), path.join(models, "model.gguf"));
 await fs.symlink(path.resolve(process.argv[3]), path.join(models, "other.gguf"));
+const OSS = "hf_unsloth_gpt-oss-20b-GGUF_gpt-oss-20b-Q4_K_M.gguf";
+const RPMAX = "hf_ArliAI_Mistral-Nemo-12B-ArliAI-RPMax-v1.2-GGUF_Mistral-Nemo-12B-ArliAI-RPMax-v1.2-Q4_K_M.gguf";
+const GEMMA = "hf_unsloth_gemma-4-12B-it-qat-GGUF_gemma-4-12B-it-qat-UD-Q4_K_XL.gguf";
 await fs.writeFile(path.join(models, VENICE), ""); // 注意書きと設定だけを確かめる
 await fs.writeFile(path.join(dataDir, "settings.json"), JSON.stringify({ modelFile: "model.gguf" }));
 const env = { ...process.env, LOCALCHAT_DATA_DIR: dataDir };
@@ -159,6 +162,34 @@ assert.equal(await page.locator("#messages .msg").count(), 7);
 assert.equal(await page.locator("#messages .speaker").first().innerText().then((t) => t.replace(/\s+/g, "")), "ミミナ"); // 名前の1文字目のアイコンと、名前
 await say("まだ話せる？");
 assert.equal(await page.locator("#messages .error").count(), 0);
+
+// 口調が崩れやすいモデルでは、キャラクターを選んだときだけ知らせ、入れてあるモデルをすすめる
+await fs.writeFile(path.join(models, OSS), "");
+await fs.writeFile(path.join(models, RPMAX), "");
+await page.reload();
+await page.waitForFunction((file) => [...document.getElementById("model-select").options].some((o) => o.value === file), OSS);
+const advice = page.locator("#character-advice");
+const useModel = async (file) => {
+  await page.selectOption("#model-select", file);
+  await page.waitForFunction(async (name) => (await window.api.getState()).settings.modelFile === name, file);
+};
+await useModel(OSS);
+await page.click("#new-chat");
+assert.equal(await advice.isVisible(), false);
+await pick("ゲンさん");
+assert.match((await advice.innerText()).replace(/\s+/g, ""), /^gpt-oss20Bは、キャラクターの口調が崩れやすいモデルです。Gemma412Bを入れる$/);
+await fs.writeFile(path.join(models, GEMMA), "");
+await page.reload();
+await page.waitForFunction((file) => [...document.getElementById("model-select").options].some((o) => o.value === file), GEMMA);
+await useModel(RPMAX);
+await page.click("#new-chat");
+await pick("ゲンさん");
+assert.match(await advice.innerText(), /RPMax v1\.2は、キャラクターの口調が崩れやすい/);
+await shot("weak-model");
+await advice.getByText("Gemma 4 12Bに切り替える").click();
+await page.waitForFunction(async (file) => (await window.api.getState()).settings.modelFile === file, GEMMA);
+assert.equal(await advice.isVisible(), false);
+await useModel("other.gguf");
 
 // 注意書きのあるモデルは、確かめてから使う。回答のランダムさは、ほかのモデルと別に覚える
 await page.selectOption("#model-select", VENICE);

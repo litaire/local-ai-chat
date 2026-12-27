@@ -2,7 +2,7 @@
 import os from "node:os";
 import { getLlama, createModelDownloader, resolveChatWrapper, InsufficientMemoryError, LlamaChatSession, LlamaLogLevel } from "node-llama-cpp";
 import { shrinkPages } from "./browser-tools.js";
-import { characterPrompt, leftCharacterPrompt } from "./character.js";
+import { characterPrompt, exampleTurns, leftCharacterPrompt, looksBack } from "./character.js";
 import { DolphinToolChatWrapper } from "./dolphin.js";
 import { Gemma4ToolChatWrapper, cleanQuery } from "./gemma4.js";
 import { attachedFiles, toPrompt } from "./history.js";
@@ -190,7 +190,7 @@ async function summarizeMessages({ model, context, sequence }, { messages, previ
   return summary;
 }
 
-async function generate({ id, messages, settings, modelPath, textTools, folders, project, character, web, browser, memory, imageTopic, summary, spoken }) {
+async function generate({ id, messages, settings, modelPath, textTools, withExamples, folders, project, character, web, browser, memory, imageTopic, summary, spoken }) {
   if (generating) throw new Error("別の回答を生成中です");
   const controller = new AbortController();
   generating = { id, controller };
@@ -263,6 +263,7 @@ async function generate({ id, messages, settings, modelPath, textTools, folders,
         imageRecord(messages),
       ].filter(Boolean).join("\n\n");
       const { history } = toPrompt(messages.slice(upTo), system, { namesOnly });
+      if (character && withExamples && !looksBack(messages.at(-1).content)) history.splice(1, 0, ...exampleTurns(character));
       if (countTokens(prompt) + countTokens(system) > context.contextSize * 0.75) {
         throw new Error("入力が長すぎます。添付、文章、指示を減らすか、設定でコンテキスト長を増やしてください。");
       }

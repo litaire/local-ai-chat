@@ -51,6 +51,38 @@ export function characterPrompt({ name, personality, speech, style, appearance, 
   ].filter(Boolean).join("\n\n");
 }
 
+/**
+ * 会話例を、実際のやりとりの形（会話履歴）にする。指示の文章だけでは口調が出にくいモデルに、指示と合わせて渡す。
+ * 本当の会話と取り違えて「さっき話した」と答えないよう、前後に例文だと書く。
+ * 「相手：…」「名前：…」の2人のやりとりとして読めなければ、空を返す。
+ */
+export function exampleTurns({ name, examples }) {
+  const labelOf = (line) => /^\s*([^:：]{1,40}?)\s*[:：]\s*(.*)$/.exec(line);
+  const lines = examples.split("\n");
+  const partner = labelOf(lines.find((line) => line.trim()) ?? "")?.[1];
+  if (!partner || partner === name) return [];
+  const turns = [];
+  for (const line of lines) {
+    const [, label, rest] = labelOf(line) ?? [];
+    const type = label === name ? "model" : label === partner ? "user" : null;
+    if (type && turns.at(-1)?.type !== type) turns.push({ type, text: rest });
+    else turns.at(-1).text += `\n${type ? rest : line}`;
+  }
+  if (turns.at(-1).type === "user") turns.pop(); // 返事のない発言は使わない
+  const cleaned = turns.map(({ type, text }) => ({ type, text: text.trim() }));
+  if (cleaned.some(({ text }) => !text)) return [];
+  return [
+    { type: "system", text: "次のやりとりは、口調の手本として作った例文です。実際の会話ではありません。" },
+    ...cleaned.map(({ type, text }) => (type === "user" ? { type, text } : { type, response: [text] })),
+    { type: "system", text: "例文はここまでです。実際の会話は、この後から始まります。これまでの話を聞かれたら、この後の会話だけをもとに答え、まだ何も話していなければ、そう伝えてください。例文の内容には触れません。" },
+  ];
+}
+
+const LOOKS_BACK = /さっき|先ほど|先程|さきほど|ここまで|これまで|今まで|いままで|この会話|前に|前の|前回|最初に|はじめに|もう一度|覚えて|おぼえて|思い出|話した|話して(?:い)?た|言った|言って(?:い)?た|聞いた|したっけ|だっけ|まとめて|要約|振り返/;
+
+/** これまでの話にふれているか。例文だと書いても、本当に話したことと取り違えるので、このときは会話例をやりとりの形では渡さない。 */
+export const looksBack = (content) => LOOKS_BACK.test(content);
+
 /** 途中で「なし」に戻したとき、前のキャラクターの口調をまねし続けないようにする。 */
 export const leftCharacterPrompt = (messages) => (messages.some((m) => m.speaker)
   ? "これまでの返事には、役になりきって話したものがあります。その役は終わりました。ここからは役の名前、一人称、相手の呼び方、語尾をまねせず、ふつうの丁寧な言葉で答えてください。"

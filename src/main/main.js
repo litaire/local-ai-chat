@@ -412,7 +412,8 @@ async function generate({ id, messages, chatId, projectId, characterId, summary,
     const tools = roots.length ? new FileTools({ roots }) : null;
     const folders = tools && { names: tools.folders.map(({ name }) => name), files: await tools.overview() };
     return await callEngine("generate", {
-      id, messages, settings: { ...visible(settings), contextSize }, modelPath, textTools: Boolean(findInCatalog(settings.modelFile)?.textTools), folders, project, character, summary, spoken: spoken === true,
+      id, messages, settings: { ...visible(settings), contextSize }, modelPath, textTools: Boolean(findInCatalog(settings.modelFile)?.textTools),
+      withExamples: Boolean(findInCatalog(settings.modelFile)?.exampleTurns), folders, project, character, summary, spoken: spoken === true,
       imageTopic: trial ? null : textOnly ? "answer" : guideToImage ? "guide" : previousImage(messages) && "answer",
       memory: { texts: memories.map((item) => memoryLine(item, character?.name)), canEdit: canEditMemory, off: memoryAsked && !settings.memory },
       browser: useBrowser && { url: browser.current().url?.split(/[?#]/)[0] ?? null },
