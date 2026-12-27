@@ -2582,6 +2582,7 @@ async function startRecording() {
   };
   $("voice-level").hidden = $("voice-script").hidden = false;
   renderCharacterVoice();
+  setVoiceNote("録音しています");
   showVoiceNote();
 }
 
