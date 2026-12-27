@@ -17,6 +17,8 @@
   <symbol id="i-think" viewBox="0 0 24 24"><path d="M9 18h6M10 21.5h4M8.5 15A6.5 6.5 0 1 1 15.5 15c-.6.5-.5 1.5-.5 3H9c0-1.5.1-2.5-.5-3z"/></symbol>
   <symbol id="i-web" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18"/></symbol>
   <symbol id="i-browser" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M6.5 6.5h.01M9.5 6.5h.01"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2.5" width="6" height="11.5" rx="3"/><path d="M5 11.5a7 7 0 0 0 14 0M12 18.5v3M8.5 21.5h7"/></symbol>
+  <symbol id="i-voice" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></symbol>
 </svg>
 <aside id="sidebar">
   <div id="screens" role="tablist" aria-label="画面の切り替え"><button id="screen-chat" role="tab">チャット</button><button id="screen-image" role="tab">画像</button></div>
@@ -75,12 +77,17 @@
       <label><span>この画像を直す・変化の大きさ <output id="image-change-text"></output></span><input id="image-change" type="range" min="0" max="100" step="5"></label>
       <button id="source-clear" title="この画像を使わず、新しい画像を作ります">新しく作る</button>
     </div>
+    <div id="talk-bar" class="chat-only" hidden>
+      <svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg><meter id="talk-level" min="0" max="1" aria-label="声の大きさ"></meter>
+      <span id="talk-state" role="status"></span><small id="talk-note">声を登録したキャラクターを選ぶと、返事も声になります</small><button id="talk-end">終わる</button>
+    </div>
     <div id="composer">
       <button id="favorites" class="image-only" title="よく使う指示のお気に入り" aria-label="指示のお気に入り">☆</button>
       <button id="plus" class="chat-only" title="ファイルの添付、Web検索など" aria-label="ファイルの添付、Web検索など" aria-haspopup="true">＋</button>
       <textarea id="input" rows="1"></textarea>
       <select id="image-size" class="image-only" aria-label="画像の形"><option value="square">正方形</option><option value="wide">横長</option><option value="tall">縦長</option></select>
       <select id="image-count" class="image-only" aria-label="作る枚数"><option value="1">1枚</option><option value="2">2枚</option><option value="3">3枚</option><option value="4">4枚</option></select>
+      <button id="talk" class="chat-only" aria-label="声で会話する"><svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg></button>
       <button id="send" class="primary">送信</button>
     </div>
     <p class="note image-only">指示と画像はこのPCに保存されます。画像はこのPCの中だけで作ります。</p>
@@ -114,6 +121,7 @@
   <label><svg class="icon" aria-hidden="true"><use href="#i-think"/></svg><span>じっくり考える<small>時間をかけて考えてから答えます</small></span><input type="checkbox" id="thinking"></label>
   <label><svg class="icon" aria-hidden="true"><use href="#i-web"/></svg><span>Web検索<small>新しい情報を調べて答えます</small></span><input type="checkbox" id="web"></label>
   <label><svg class="icon" aria-hidden="true"><use href="#i-browser"/></svg><span>ブラウザ操作<small>AIがサイトを開いて操作します。このチャットだけの設定です</small></span><input type="checkbox" id="browser"></label>
+  <label><svg class="icon" aria-hidden="true"><use href="#i-voice"/></svg><span>返事を読み上げる<small>声を登録したキャラクターの返事だけです</small></span><input type="checkbox" id="read-aloud"></label>
 </div>
 <dialog id="gallery-dialog" closedby="any">
   <div class="dialog-head"><h2>作った画像</h2><button data-close aria-label="閉じる">✕</button></div>
@@ -132,7 +140,9 @@
 <dialog id="models-dialog" closedby="any">
   <div class="dialog-head"><h2>モデル</h2><button data-close aria-label="閉じる">✕</button></div>
   <p id="hardware">PCの性能を確認しています…</p>
-  <div class="tabs" role="tablist"><button id="tab-chat" role="tab" aria-controls="panel-chat">チャット</button><button id="tab-image" role="tab" aria-controls="panel-image">画像</button></div>
+  <div class="tabs" role="tablist"><button id="tab-chat" role="tab" aria-controls="panel-chat">チャット</button><button id="tab-image" role="tab" aria-controls="panel-image">画像</button><button id="tab-voice" role="tab" aria-controls="panel-voice">声</button></div>
+  <div id="panel-voice" role="tabpanel" aria-labelledby="tab-voice"><div id="voice-models"></div>
+  <p class="note">声は、キャラクターの編集画面で登録します。録音も会話の音声も、このPCの中だけで処理します。</p></div>
   <div id="panel-image" role="tabpanel" aria-labelledby="tab-image"><div id="image-models"></div>
   <h3>ダウンロード済み</h3>
   <div id="installed-images"></div></div>
@@ -179,7 +189,7 @@
 </dialog>
 <dialog id="settings-dialog" closedby="any">
   <div class="dialog-head"><h2>設定</h2><button data-close aria-label="閉じる">✕</button></div>
-  <div class="tabs" role="tablist"><button id="set-tab-basic" role="tab" aria-controls="set-panel-basic">基本</button><button id="set-tab-ai" role="tab" aria-controls="set-panel-ai">AIの動作</button><button id="set-tab-web" role="tab" aria-controls="set-panel-web">Web検索</button><button id="set-tab-data" role="tab" aria-controls="set-panel-data">データ</button><button id="set-tab-update" role="tab" aria-controls="set-panel-update">アプリの更新</button></div>
+  <div class="tabs" role="tablist"><button id="set-tab-basic" role="tab" aria-controls="set-panel-basic">基本</button><button id="set-tab-ai" role="tab" aria-controls="set-panel-ai">AIの動作</button><button id="set-tab-voice" role="tab" aria-controls="set-panel-voice">声</button><button id="set-tab-web" role="tab" aria-controls="set-panel-web">Web検索</button><button id="set-tab-data" role="tab" aria-controls="set-panel-data">データ</button><button id="set-tab-update" role="tab" aria-controls="set-panel-update">アプリの更新</button></div>
   <div id="set-panel-basic" class="set-panel" role="tabpanel" aria-labelledby="set-tab-basic">
     <label>テーマ<select id="set-theme"><option value="system">PCの設定に合わせる</option><option value="light">ライト</option><option value="dark">ダーク</option></select></label>
     <label>文字の大きさ<select id="set-font"><option value="small">小</option><option value="medium">標準</option><option value="large">大</option></select></label>
@@ -193,6 +203,14 @@
     <label>コンテキスト長（長いほど会話を多く覚え、メモリを使います）
       <select id="set-context"><option>16384</option><option>32768</option><option>65536</option></select></label>
     <label>計算に使う装置<select id="set-gpu"><option value="auto">自動（GPU優先）</option><option value="cpu">CPUのみ</option></select></label>
+  </div>
+  <div id="set-panel-voice" class="set-panel" role="tabpanel" aria-labelledby="set-tab-voice">
+    <label>読み上げの音量: <output id="volume-out"></output><input id="set-volume" type="range" min="0" max="100" step="5"></label>
+    <label>読み上げの速さ: <output id="speed-out"></output><input id="set-speed" type="range" min="0.7" max="1.5" step="0.05"></label>
+    <label>マイク<select id="set-microphone"></select></label>
+    <label>話し終わったとみなすまでの間<select id="set-pause"><option value="short">短い（返事が速い）</option><option value="medium">標準</option><option value="long">長い（考えながら話す）</option></select></label>
+    <label class="switch"><input type="checkbox" id="set-interrupt"> 読み上げの途中で話しかけたら、読み上げを止めて聞く（スピーカーの声で止まってしまうときは、オフにしてください）</label>
+    <label>読み上げの計算に使う装置<select id="set-voice-device"><option value="auto">自動（VRAMに余裕があればGPU）</option><option value="cpu">CPUのみ</option></select></label>
   </div>
   <div id="set-panel-web" class="set-panel" role="tabpanel" aria-labelledby="set-tab-web">
     <label>Web検索のAPIキー（Tavily、省略可）<input id="set-key" type="password" autocomplete="off"></label>
@@ -242,6 +260,28 @@
       <label>見た目（省略可。「画像」で選ぶと、この見た目で描きます）<textarea id="character-appearance" rows="3" placeholder="例: 24歳の女性。肩までの栗色の髪、緑の瞳。白いシャツに紺のエプロン。水彩画風"></textarea></label>
       <label>会話例（省略可）<textarea id="character-examples" rows="4" placeholder="例:&#10;ユーザー: 今日は疲れたな&#10;ミナ: おつかれさま！あたしがココアいれてあげるね"></textarea></label>
       <label>最初のあいさつ（省略可）<textarea id="character-greeting" rows="2" placeholder="例: いらっしゃい！今日はどんな一日だった？"></textarea></label>
+      <fieldset id="character-voice">
+        <legend>声（省略可）</legend>
+        <div id="voice-missing"><p class="note">声を登録すると、返事を声で読み上げます。先に、声のモデルが必要です。</p><button type="button" id="get-voice-model">声のモデルを入れる</button></div>
+        <div id="voice-tools">
+          <p id="voice-state"></p>
+          <div class="row"><button type="button" id="voice-try">試し聞き</button><button type="button" id="voice-clear">声を外す</button></div>
+          <details id="voice-describe"><summary>言葉から作る</summary>
+            <label>どんな声か<textarea id="voice-caption" rows="2" placeholder="例: 明るく元気な若い女性。少し高めの声"></textarea></label>
+            <button type="button" id="voice-make"></button>
+          </details>
+          <details id="voice-record"><summary>録音から作る</summary>
+            <p class="note">30秒以上の、雑音の少ない声がおすすめです。話し方もまねるので、キャラクターらしく話すと近づきます。使うのは最初の120秒までで、録音そのものは残しません。</p>
+            <label class="switch"><input type="checkbox" id="voice-consent"> 自分の声か、本人の許可を得た声、または利用が許可された素材です</label>
+            <div class="row"><button type="button" id="voice-file">音声ファイルを選ぶ</button><button type="button" id="voice-microphone"></button></div>
+            <input id="voice-file-input" type="file" accept="audio/*,.wav,.mp3,.m4a,.ogg,.flac" hidden>
+            <meter id="voice-level" min="0" max="1" aria-label="声の大きさ" hidden></meter>
+            <p id="voice-script" hidden>読む文の例（自由に話してもかまいません）<br>「おはよう！今日はすごくいい天気だね。せっかくだから、駅前の新しいパン屋さんまで散歩に行かない？焼きたてのメロンパンが、とってもおいしいんだって。えっ、もうお昼を食べちゃったの？ふふっ、それなら公園でのんびりしようか。昨日読んだ本がすごくおもしろくて、つい夜ふかししちゃったんだ。今度、貸してあげるね。それじゃあ、また明日。約束だよ！」</p>
+          </details>
+          <p id="voice-note" role="status"></p>
+          <label id="voice-manner-box">話し方（省略可）<input id="voice-manner" placeholder="例: 落ち着いて、やわらかく話す"></label>
+        </div>
+      </fieldset>
       <label>おすすめのモデル（省略可）<select id="character-model"></select></label>
     </form>
     <section id="trial" aria-label="試しに話す">

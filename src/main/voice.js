@@ -1,0 +1,318 @@
+// 声の読み上げと聞き取り。計算は speech.cpp の speech を別プロセスで動かし、標準入出力でやり取りする。
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { VOICE_FILES } from "./voice-models.js";
+
+export const SPEAK_RATE = 48000;
+export const HEAR_RATE = 16000;
+export const MIN_SAMPLE_SECONDS = 5;
+export const MAX_SAMPLE_SECONDS = 120;
+export const VOICE_BYTES = 2.6e9; // 読み上げに要る、VRAMの空き
+const GPU_TIMEOUT_MS = 120000; // 初回はGPUの準備に時間がかかる
+const BLOCKED = "声のプログラムを起動できませんでした。セキュリティソフトに止められていないか確認してください。";
+/** 説明から声を作るときに話させる文。いろいろな音と調子を含め、これを見本にして以後の声をそろえる。 */
+const SAMPLE_TEXT = "おはよう、今日はとてもいい天気ですね。せっかくだから、駅前の新しいパン屋さんまで、いっしょに散歩に行きませんか？ふふっ、楽しみです。そうそう、昨日読んだ本がすごくおもしろくて、つい夜ふかしをしてしまいました。今度、ぜひ貸してあげますね。";
+
+/** 16ビット、1チャンネルの音を、WAVファイルの形にする。 */
+export function toWav(pcm, rate) {
+  const head = Buffer.alloc(44);
+  head.write("RIFF", 0);
+  head.writeUInt32LE(36 + pcm.length, 4);
+  head.write("WAVEfmt ", 8);
+  head.writeUInt32LE(16, 16);
+  head.writeUInt16LE(1, 20);
+  head.writeUInt16LE(1, 22);
+  head.writeUInt32LE(rate, 24);
+  head.writeUInt32LE(rate * 2, 28);
+  head.writeUInt16LE(2, 32);
+  head.writeUInt16LE(16, 34);
+  head.write("data", 36);
+  head.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([head, pcm]);
+}
+
+/** 読み上げをGPUで動かせるか。loaded は、会話用のモデルを読み込んだ後か。読み込む前なら、モデルの大きさ（modelBytes）から見積もる。 */
+export function fitsGpu({ gpu, vramBytes = 0, sharedBytes = 0, vramFreeBytes = 0, loaded }, modelBytes) {
+  if (!gpu) return false;
+  const total = vramBytes - sharedBytes;
+  const free = loaded ? Math.min(vramFreeBytes, total) : total - modelBytes * 1.15 - 2e9;
+  return free >= VOICE_BYTES;
+}
+
+/** 1行に1つのJSONが届く出力を読む。 */
+function readLines(stream, onMessage) {
+  let rest = "";
+  stream.setEncoding("utf8").on("data", (text) => {
+    const lines = (rest + text).split("\n");
+    rest = lines.pop();
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      let message;
+      try {
+        message = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      onMessage(message);
+    }
+  });
+}
+
+/** 読み上げのプロセス。使う間はモデルを読み込んだままにする。 */
+class Speaker {
+  #requests = new Map(); // id -> { onChunk, resolve, reject }
+  #voices = new Map();   // 声のファイル -> 読み込みの Promise
+  #timer = null;
+
+  constructor({ spawnSpeech, model, device }) {
+    this.device = device;
+    this.child = spawnSpeech(["worker", model, "--device", device === "cpu" ? "cpu" : "auto", "--codec-decoder", device === "cpu" ? "w384-48k" : "w768-48k", ...(device === "cpu" ? ["--no-warmup"] : [])]);
+    this.ready = new Promise((resolve, reject) => { Object.assign(this, { onReady: resolve, onFail: reject }); });
+    this.ready.catch(() => {});
+    this.child.stdin.on("error", () => {}); // 終わった後の書き込み
+    this.child.on("error", () => this.#end(new Error(BLOCKED)));
+    this.child.on("close", () => this.#end(new Error("声のプログラムが止まりました。メモリが足りない可能性があります。")));
+    readLines(this.child.stdout, (message) => this.#receive(message));
+    this.#watch();
+  }
+
+  /** 応答が止まったら、終わらせる。 */
+  #watch() {
+    clearTimeout(this.#timer);
+    if (this.ended || (this.isReady && !this.#requests.size)) return;
+    this.#timer = setTimeout(() => this.kill(), GPU_TIMEOUT_MS);
+  }
+
+  #receive(message) {
+    this.#watch();
+    if (message.type === "ready") {
+      this.isReady = true;
+      this.#watch();
+      return this.onReady();
+    }
+    if (message.type === "fatal") return this.kill();
+    const request = this.#requests.get(message.id);
+    if (!request || message.type === "progress") return;
+    if (message.type === "chunk") return request.onChunk(Buffer.from(message.pcm, "base64"));
+    this.#requests.delete(message.id);
+    this.#watch();
+    if (message.type === "error") request.reject(Object.assign(new Error("声を作れませんでした"), { reason: message.error?.message }));
+    else request.resolve({ ...message, cancelled: message.type === "cancelled" });
+  }
+
+  #end(error) {
+    if (this.ended) return;
+    this.ended = true;
+    clearTimeout(this.#timer);
+    error.stopped = true; // 頼んだ内容ではなく、プログラムの側の問題
+    this.onFail(error);
+    for (const { reject } of this.#requests.values()) reject(error);
+    this.#requests.clear();
+  }
+
+  async #ask(message, { onChunk = () => {}, signal } = {}) {
+    await this.ready;
+    if (signal?.aborted) return { cancelled: true };
+    if (this.ended) throw Object.assign(new Error("声のプログラムが止まりました"), { stopped: true });
+    const id = randomUUID();
+    const cancel = () => this.child.stdin.write(`${JSON.stringify({ type: "cancel", id })}\n`);
+    try {
+      return await new Promise((resolve, reject) => {
+        this.#requests.set(id, { onChunk, resolve, reject });
+        this.#watch();
+        signal?.addEventListener("abort", cancel, { once: true });
+        this.child.stdin.write(`${JSON.stringify({ ...message, id })}\n`);
+      });
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+    }
+  }
+
+  addVoice(file) {
+    if (!this.#voices.has(file)) {
+      const added = this.#ask({ type: "add_voice", name: path.basename(file, ".gguf"), path: file });
+      added.catch(() => this.#voices.delete(file));
+      this.#voices.set(file, added);
+    }
+    return this.#voices.get(file);
+  }
+
+  async synthesize({ voiceFile, ...options }, handlers) {
+    if (voiceFile) await this.addVoice(voiceFile);
+    return this.#ask({ type: "synthesize", voice: voiceFile ? path.basename(voiceFile, ".gguf") : "none", ...options }, handlers);
+  }
+
+  kill() { this.child.kill(); }
+}
+
+/**
+ * chooseDevice() は、読み上げに使う装置（"gpu" か "cpu"）を返す。gpuDevice() は、使うGPUの番号か null。
+ * 知らせるもの：heard（聞き取り）、slow（GPUで動かず、CPUに切り替えた）。
+ */
+export class Voice extends EventEmitter {
+  #speaker = null;
+  #starting = null;
+  #speech = null;        // 読み上げの中止に使う AbortController
+  #queue = Promise.resolve();
+  #listener = null;
+  #gpuFailed = false;
+
+  constructor({ exe, modelsDir, voicesDir, chooseDevice, gpuDevice = () => null }) {
+    super();
+    Object.assign(this, { exe, voicesDir, chooseDevice, gpuDevice });
+    this.models = Object.fromEntries(Object.entries(VOICE_FILES).map(([key, { name }]) => [key, path.join(modelsDir, name)]));
+  }
+
+  #spawn = (args) => {
+    const device = this.gpuDevice();
+    const child = spawn(this.exe, args, {
+      cwd: path.dirname(this.exe), windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
+      env: { ...process.env, SPEECH_NO_UPDATE_CHECK: "1", ...(device !== null && { GGML_VK_VISIBLE_DEVICES: String(device) }) },
+    });
+    return child;
+  };
+
+  /** 読み上げの準備。先に呼んでおくと、最初の声が早く出る。 */
+  async #ensureSpeaker() {
+    if (this.#speaker && !this.#speaker.ended) return this.#speaker;
+    this.#starting ??= (async () => {
+      const device = this.#gpuFailed ? "cpu" : await this.chooseDevice();
+      this.#speaker = new Speaker({ spawnSpeech: this.#spawn, model: this.models.speak, device });
+      return this.#speaker;
+    })().finally(() => { this.#starting = null; });
+    return this.#starting;
+  }
+
+  /** 声を作る。GPUで動かなければ、CPUでやり直す。途中まで音を渡した後なら、やり直さない。 */
+  async #synthesize(options, { onChunk = () => {}, signal } = {}) {
+    let sent = false;
+    const handlers = { signal, onChunk: (pcm) => { sent = true; onChunk(pcm); } };
+    for (;;) {
+      if (signal?.aborted) return { cancelled: true };
+      const speaker = await this.#ensureSpeaker();
+      try {
+        return await speaker.synthesize(options, handlers);
+      } catch (error) {
+        if (signal?.aborted) return { cancelled: true };
+        if (!error.stopped || speaker.unloaded || speaker.device === "cpu") throw error;
+        this.#gpuFailed = true;
+        this.emit("slow");
+        if (sent) return { cancelled: false };
+      }
+    }
+  }
+
+  async warmUp(voiceFile) {
+    const speaker = await this.#ensureSpeaker();
+    if (voiceFile) await speaker.addVoice(voiceFile);
+  }
+
+  /** 前に頼んだ文の後に続けて読む。読み終わるか、止められたら終わる。 */
+  speak(options, onChunk) {
+    this.#speech ??= new AbortController();
+    const { signal } = this.#speech;
+    const run = this.#queue.then(() => this.#synthesize(options, { onChunk, signal }));
+    this.#queue = run.catch(() => {});
+    return run;
+  }
+
+  stopSpeaking() {
+    this.#speech?.abort();
+    this.#speech = null;
+  }
+
+  /** 見本の音から、声のファイルを作る。 */
+  async #encode(pcm, rate, signal) {
+    await fs.mkdir(this.voicesDir, { recursive: true });
+    const file = `${randomUUID()}.gguf`;
+    const target = path.join(this.voicesDir, file);
+    const sample = path.join(this.voicesDir, `${file}.wav`);
+    try {
+      await fs.writeFile(sample, toWav(pcm, rate));
+      const child = this.#spawn(["voice", this.models.speak, sample, target]);
+      const stop = () => child.kill();
+      signal?.addEventListener("abort", stop, { once: true });
+      const code = await new Promise((resolve, reject) => {
+        child.on("error", () => reject(new Error(BLOCKED)));
+        child.on("close", resolve);
+      }).finally(() => signal?.removeEventListener("abort", stop));
+      if (code !== 0) throw new Error("この音声からは、声を作れませんでした。別の音声で試してください。");
+      return file;
+    } catch (error) {
+      await fs.rm(target, { force: true });
+      throw error;
+    } finally {
+      await fs.rm(sample, { force: true }); // 本人の声の録音は残さない
+    }
+  }
+
+  /** 録音から声を作る。pcm は、16ビット、1チャンネル。 */
+  async voiceFromRecording({ pcm, rate }) {
+    const seconds = pcm.length / 2 / rate;
+    if (!(seconds >= MIN_SAMPLE_SECONDS)) throw new Error(`${MIN_SAMPLE_SECONDS}秒以上の音声を使ってください（30秒以上がおすすめです）`);
+    return this.#encode(pcm.subarray(0, MAX_SAMPLE_SECONDS * rate * 2), rate);
+  }
+
+  /** 言葉での説明から声を作る。毎回違う声になる。 */
+  async voiceFromCaption(caption) {
+    this.stopSpeaking();
+    const chunks = [];
+    await this.speak({ text: SAMPLE_TEXT, voice_caption: caption }, (pcm) => chunks.push(pcm)).then(({ cancelled }) => { if (cancelled) throw new Error("声を作るのを中止しました"); });
+    return this.#encode(Buffer.concat(chunks), SPEAK_RATE);
+  }
+
+  /** 聞き取りを始める。heard で、話し始め（start）、途中の文字（partial）、1区切りの文章（text）、終了（end）を知らせる。 */
+  startListening({ silenceMs = 500 } = {}) {
+    this.stopListening();
+    const child = this.#spawn(["asr", this.models.hear, "--device", "cpu", "--vad", this.models.detect, "--format", "json", "--rate", String(HEAR_RATE), "--min-silence-duration-ms", String(silenceMs), "--max-speech-duration-s", "20", "-"]);
+    this.#listener = child;
+    const report = (event) => { if (this.#listener === child) this.emit("heard", event); };
+    child.stdin.on("error", () => {});
+    readLines(child.stdout, ({ type, delta, transcript }) => {
+      if (type === "input_audio_buffer.speech_started") report({ kind: "start" });
+      else if (type?.endsWith("transcription.delta")) report({ kind: "partial", text: delta });
+      else if (type?.endsWith("transcription.completed")) report({ kind: "text", text: transcript });
+      else if (type?.endsWith("transcription.failed")) report({ kind: "text", text: "" });
+    });
+    const end = (error) => {
+      report({ kind: "end", error });
+      if (this.#listener === child) this.#listener = null;
+    };
+    child.on("error", () => end(BLOCKED));
+    child.on("close", () => end("聞き取りのプログラムが止まりました。メモリが足りない可能性があります。"));
+  }
+
+  hear(pcm) {
+    const child = this.#listener;
+    if (child && child.stdin.writableLength < HEAR_RATE * 2 * 60) child.stdin.write(pcm); // 1分以上たまるほど遅れているときは、捨てる
+  }
+
+  stopListening() {
+    const child = this.#listener;
+    this.#listener = null;
+    child?.kill();
+  }
+
+  /** 読み上げのプロセスを終わらせて、GPUのメモリを空ける。 */
+  async unload() {
+    this.stopSpeaking();
+    await this.#starting?.catch(() => {});
+    const speaker = this.#speaker;
+    this.#speaker = null;
+    if (!speaker || speaker.ended) return;
+    speaker.unloaded = true;
+    const closed = new Promise((resolve) => { speaker.child.once("close", resolve); });
+    speaker.kill();
+    await closed;
+  }
+
+  dispose() {
+    this.stopListening();
+    this.stopSpeaking();
+    if (this.#speaker) this.#speaker.unloaded = true;
+    this.#speaker?.kill();
+  }
+}

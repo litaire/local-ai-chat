@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { cleanCharacter } from "./character.js";
+import { VOICE_PATTERN, cleanCharacter } from "./character.js";
 import { checkFavoriteCount, cleanFavorite } from "./favorites.js";
 import { DEFAULT_CHANGE } from "./image-change.js";
 import { chatKind } from "./image-plan.js";
@@ -37,6 +37,13 @@ export const DEFAULT_SETTINGS = {
   theme: "system",
   fontSize: "medium", // small、medium、large
   chatOrder: [], // 並べ替えたチャットのID。上から順
+  readAloud: true, // 声を登録したキャラクターの返事を読み上げる
+  voiceVolume: 80, // 読み上げの音量（%）
+  voiceSpeed: 1,
+  voiceDevice: "auto",
+  interrupt: true, // 読み上げの途中で話しかけたら、読み上げを止めて聞く
+  talkPause: "medium", // 話し終わったとみなすまでの間。short、medium、long
+  microphone: "", // マイクのID。空ならWindowsの設定に従う
   openProjects: [], // 左の一覧で開いておくプロジェクトのID
 };
 
@@ -88,7 +95,7 @@ async function readData(file, fallback, isValid) {
   return fallback;
 }
 
-const CHOICES = { theme: ["system", "light", "dark"], gpu: ["auto", "cpu"], fontSize: ["small", "medium", "large"] };
+const CHOICES = { theme: ["system", "light", "dark"], gpu: ["auto", "cpu"], fontSize: ["small", "medium", "large"], voiceDevice: ["auto", "cpu"], talkPause: ["short", "medium", "long"] };
 
 /** 保存された設定のうち、使える項目だけを返す。種類が元の設定と違うものは除く。 */
 export function usableSettings(saved) {
@@ -124,6 +131,7 @@ export class Store {
     this.charactersDir = path.join(root, "characters");
     this.modelsDir = path.join(root, "models");
     this.imagesDir = path.join(root, "images");
+    this.voicesDir = path.join(root, "voices");
     this.settingsFile = path.join(root, "settings.json");
     this.foldersFile = path.join(root, "folders.json");
     this.memoryFile = path.join(root, "memory.json");
@@ -411,13 +419,34 @@ export class Store {
     return this.#enqueue(async () => {
       const before = await this.getCharacter(id).catch(() => null);
       await writeAtomic(file, JSON.stringify({ ...character, createdAt: before?.createdAt ?? Date.now() }));
+      await this.#removeUnusedVoices();
     });
   }
+
+  /** 声のファイルの場所。 */
+  voicePath(file) {
+    if (!VOICE_PATTERN.test(file)) throw new Error("不正な声の名前です");
+    return path.join(this.voicesDir, file);
+  }
+
+  /** どのキャラクターも使っていない声を消す。読めないキャラクターの分も、文字のまま拾って残す。 */
+  async #removeUnusedVoices() {
+    const names = (await fs.readdir(this.charactersDir)).filter((n) => /\.json(?:\.broken)?$/.test(n));
+    const texts = await Promise.all(names.map((name) => fs.readFile(path.join(this.charactersDir, name), "utf8")));
+    const used = new Set(texts.flatMap((text) => text.match(/[0-9a-f-]{36}\.gguf/g) ?? []));
+    for (const name of await fs.readdir(this.voicesDir).catch(() => [])) if (!used.has(name)) await fs.rm(path.join(this.voicesDir, name), { force: true });
+  }
+
+  /** 試しただけで、保存しなかった声を消す。 */
+  removeUnusedVoices() { return this.#enqueue(() => this.#removeUnusedVoices()); }
 
   /** 会話は消さない。キャラクターのなくなった会話は、「なし」として扱う。 */
   deleteCharacter(id) {
     const file = this.#idPath(this.charactersDir, id);
-    return this.#enqueue(() => fs.rm(file, { force: true })).then(() => this.#dropMemories((item) => item.characterId === id));
+    return this.#enqueue(async () => {
+      await fs.rm(file, { force: true });
+      await this.#removeUnusedVoices();
+    }).then(() => this.#dropMemories((item) => item.characterId === id));
   }
 
   /**

@@ -27,7 +27,7 @@ PCの中だけで動くChatGPT風アプリ（Electron + node-llama-cpp / llama.c
 - 処理は `src/main/update.js`。`update.json` を見て新しい版を探し、LFSからexeを取得して、大きさとSHA-256が一致したときだけ使う。古い版には戻さない
 - リポジトリは公開なので、認証なしで取得する。個人情報や鍵をコミットしない
 - 確認は起動時とボタンを押したとき。インストールはボタンを押したときだけで、`--updated /S --force-run` で画面なしに上書きし、新しい版を起動する
-- LFSには無料枠（保存10GiB、通信 月10GiB）がある。1版が約170MBなので、古い版がたまったら整理する
+- LFSには無料枠（保存10GiB、通信 月10GiB）がある。1版が約200MBなので、古い版がたまったら整理する
 - `xvfb-run -a node test/e2e-update.js` … 画面テスト（GitHubとインストーラーは模擬）
 
 ## ファイル操作
@@ -79,7 +79,8 @@ PCの中だけで動くChatGPT風アプリ（Electron + node-llama-cpp / llama.c
 
 ## バックアップと復元
 
-- 処理は `src/main/backup.js`。会話、プロジェクト、キャラクター、画像、設定、作業フォルダの設定、覚えたこと、お気に入りを、1つのtarファイルにまとめる（`src/main/tar.js`。zipの4GBの制限を避けるため）。入れるものは `ITEMS` で決める。保存するファイルを増やしたら、ここと `CHECKS` に足す
+- 処理は `src/main/backup.js`。会話、プロジェクト、キャラクター、声、画像、設定、作業フォルダの設定、覚えたこと、お気に入りを、1つのtarファイルにまとめる（`src/main/tar.js`。zipの4GBの制限を避けるため）。入れるものは `ITEMS` で決める。保存するファイルを増やしたら、ここと `CHECKS` に足す
+- 声が入っているときだけ、形式の番号（`format`）を2にする。0.20までの版では、声の入ったバックアップを戻せない
 - モデル、APIキー、ブラウザのログイン情報は入れない。ファイルは暗号化しない
 - 復元するときは、全部を `incoming/` に取り出し、形式とSHA-256を確かめてから使う。「加える」は同じ会話の新しいほうを残し、設定は変えない。「入れ替える」は、それまでのデータを `previous/` に1回分残す。途中でアプリが終わったら、次の起動で元に戻す（`outgoing/` があるかで見分ける）
 - 作業フォルダは、このPCにあるものだけを残す
@@ -180,6 +181,20 @@ PCの中だけで動くChatGPT風アプリ（Electron + node-llama-cpp / llama.c
 - 実際のGPUでは試していない。CPUだけで試した
 - `xvfb-run -a node test/e2e-negative.js 見本.png [会話用のモデル.gguf]` … 「入れたくないもの」の画面テスト（sd-cliと画像のモデルは模擬）
 - `xvfb-run -a node test/e2e-image.js 見本.png [会話用のモデル.gguf]` … 画面テスト（sd-cliとモデルは模擬）。開発中に実物を使うときは、`LOCALCHAT_SD_DIR` に `sd-cli` のフォルダを指定する
+
+## 声の会話
+
+- 処理は `src/main/voice.js`。[speech.cpp](https://github.com/nyosegawa/speech.cpp)（MIT）の公式ビルド（Windows x64、Vulkan版）の `speech.exe` を別プロセスで動かし、標準入出力でやり取りする。版とSHA-256は `scripts/build-win.sh` で固定し、`resources/speech/` に同梱する。画面の側は `src/renderer/voice.js`（読み上げと会話の流れ）と `audio.js`（再生、マイク、音声ファイル）
+- モデルは `src/main/voice-models.js`。読み上げはIrodori-TTS v5（MIT）、聞き取りはHaas-ja v1.0（Apache 2.0）、話し始めと終わりの判定はSilero VAD（MIT）。`voice-models/` に置く
+- 声はキャラクターごとに登録し（`voice`）、`voices/` に見本から作った小さいファイルだけを置く。録音そのものは残さない。どのキャラクターも使わない声は、保存したとき、編集画面を閉じたとき、起動したときに消す
+- 言葉の説明から作るときは、決まった文を話させてから、それを見本にする。説明だけで毎回読ませると、文ごとに声が変わるため
+- 録音から作る前に、自分の声か、許可を得た声であることを確かめる。読み上げのモデルの使用条件でも、同意のない声の複製は禁止されている
+- 返事は、書いている途中から文ごとに読む（`src/main/speech-text.js`）。コード、URL、記号、絵文字は読まない。角括弧と山括弧は、モデルが演技の指示として読むため除く
+- 読み上げは、会話用のモデルを押し出さないよう、VRAMの空きが2.6GB以上あるときだけGPUで動かす。GPUで落ちたら、CPUで続ける。会話用のモデルを替えたときと、画像を作るときは、いったん終わらせてVRAMを空ける。聞き取りはCPUで足りるので、GPUを使わない
+- 声での会話は、マイクの音を流し続け、0.5秒の無音で1区切りの文章になる。続きを待つ時間は設定の `talkPause`。読み上げの途中で話しかけられたら、物音では止めず、言葉として聞き取れてから止める
+- 会話の間は、短い話し言葉で答えるよう伝える（`SPOKEN_PROMPT`）
+- RadeonとIntel Arcの実機、本物のマイクでは試していない。CPUと、音声ファイルを流したマイクで試した
+- `xvfb-run -a node test/e2e-voice.js 声のモデルのフォルダ 話し声.wav` … 画面テスト。`speech` とモデルは実物を使い、`LOCALCHAT_SPEECH_DIR` に `speech` のフォルダを指定する
 
 ## GPUとモデルの読み込み
 

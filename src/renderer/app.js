@@ -3,7 +3,7 @@ import { stripRecord } from "../main/echo.js";
 import { chatKind, imageRequests, previousImage } from "../main/image-plan.js";
 import { currentSummary } from "../main/summary.js";
 import { findInCatalog, shortModelName, temperatureFor } from "../main/catalog.js";
-import { CHARACTER_LIMITS, drawnCharacter, lookRequest, stripName } from "../main/character.js";
+import { CHARACTER_LIMITS, VOICE_LIMITS, drawnCharacter, lookRequest, stripName } from "../main/character.js";
 import { asksForImage, imageIntent } from "../main/image-request.js";
 import { extraItems, moveNegative } from "../main/negative.js";
 import { MEMORY_FIELDS, mayHoldMemory } from "../main/memory.js";
@@ -14,6 +14,8 @@ import { renderMarkdown, copyText } from "./markdown.js";
 import { moveChatOrder, sortChats } from "./order.js";
 import { createFinder } from "./find.js";
 import { SHORTCUTS, shortcutFor } from "./shortcuts.js";
+import { decodeSound, listMicrophones, openMicrophone } from "./audio.js";
+import { Reader, Talk } from "./voice.js";
 
 const $ = (id) => document.getElementById(id);
 const api = window.api;
@@ -23,6 +25,7 @@ let settings, chats, projects, characters, models, catalog;
 let hardware = null;
 let memories = [];            // 覚えたこと。[{ id, text, field, projectId, characterId }]
 let imageModels = [];         // 画像を作るモデル。{ id, name, size, remaining, installed, … }
+let voiceModels = [];         // 声のモデル。形は imageModels と同じ
 let screen = "chat";          // 表示中の画面。chat か image
 const views = {};            // もう一方の画面で最後に開いていたもの。{ chat, projectId, characterId, draftId, source, text }
 let source = null;           // 「画像」で、次に頼むときに元にする画像
@@ -295,7 +298,7 @@ async function switchScreen(name) {
 
 async function openChat(id) {
   const next = await loadChat(id);
-  if (chat !== next) finder.close();
+  if (chat !== next) leaveChat();
   setScreen(chatKind(next));
   chat = next;
   projectId = findProject(chat.projectId)?.id ?? null;
@@ -312,7 +315,7 @@ async function openChat(id) {
 
 /** 新しい会話の画面を出す。プロジェクトを指定すると、その設定画面を兼ねる。 */
 function newChat(inProject = null, id = crypto.randomUUID(), withCharacter = null) {
-  finder.close();
+  leaveChat();
   chat = null;
   characterId = withCharacter;
   draftId = id;
@@ -533,6 +536,7 @@ function updateAssistant(node, message, index) {
   const info = [shortModelName(message.model), message.tokensPerSecond && `${message.tokensPerSecond.toFixed(1)} トークン/秒`, partlyOnCpu(message.stats) && `GPU ${message.stats.gpuLayers}/${message.stats.totalLayers}層（一部がCPUで動作）`, message.stopped && "停止しました"].filter(Boolean).join("・");
   node.append(el("div", { className: "actions" }, timeLabel(message),
     content ? copy : null,
+    content && findCharacter(message.characterId)?.voice ? readButton(message) : null,
     index === chat.messages.length - 1 ? el("button", { textContent: "再生成", onclick: () => regenerate(index) }) : null,
     screen === "image" && index === chat.messages.length - 1 ? el("button", { className: "suggest", textContent: "この文で画像を作る", title: "文章で答えずに、画像の指示として使います", onclick: () => drawAnswered(index) }) : null,
     screen === "chat" && index === chat.messages.length - 1 && asksForImage(chat.messages[index - 1]) ? el("button", { className: "suggest", textContent: "この内容で画像を作る", onclick: () => askForImage(chat.messages[index - 1].content, chat.characterId) }) : null,
@@ -1092,15 +1096,15 @@ function showStop(button, stop) {
 }
 
 /* ---------- 送信と生成 ---------- */
-async function submit() {
-  const input = $("input");
-  const content = input.value.trim();
+/** said は、声で話した文章。省くと、入力欄の文章を送る。 */
+async function submit(said = null) {
+  const content = said ?? $("input").value.trim();
   if (running || !content) return;
   if (screen === "image") return submitImage(content);
   if (!settings.modelFile) return openModels("chat");
   chat ??= { id: draftId, kind: "chat", title: toTitle(content), untitled: true, createdAt: Date.now(), messages: greetingMessages(currentCharacter()), ...(projectId && { projectId }), ...(currentCharacter() && { characterId }) };
   chat.messages.push({ role: "user", content, createdAt: Date.now(), ...(attachments.length && { attachments }) });
-  clearInput();
+  if (said === null) clearInput(); // 話している間に書いていた文章は残す
   attachments = [];
   renderAttachments();
   await (asksToMerge() ? mergePrompt() : respond());
@@ -1327,6 +1331,7 @@ function askForImage(content, withCharacter = null) {
 function stopRunning() {
   if (!running) return;
   running.stopped = true;
+  if (reader.owner === running.message) reader.stop();
   return api.stop(running.id);
 }
 
@@ -1337,6 +1342,7 @@ async function respond() {
   const message = { role: "assistant", content: "", thought: "", model: modelLabel(settings.modelFile), ...(character && speakerOf(character)), ...(project?.files.length && { usedFiles: true }) };
   const { id: chatId } = chat;
   prepared = settings.modelFile;
+  if (character?.voice && voiceReady() && (settings.readAloud || talk.active)) reader.begin(message, character.voice);
   await fillAnswer(message, {}, (id, history) => generate(id, history, message, { chatId, projectId: project?.id, characterId: character?.id }));
 }
 
@@ -1379,8 +1385,10 @@ async function fillAnswer(message, progress, task) {
   const last = running.message;
   const stopped = running.stopped || last.stopped;
   running = null;
+  if (!stopped) reader.feed(last, spokenText(last), true);
   updateSendButton();
   setStatus("");
+  renderTalk();
   if (last.tools?.some(({ name }) => name.startsWith("memory_"))) await refreshMemories();
   if (!stopped) notifyDone(target, last, Date.now() - target.updatedAt);
   if (chat === target) renderMessages();
@@ -1411,7 +1419,7 @@ async function generate(id, messages, message, place) {
   const { summary, kind } = running.chat;
   const textOnly = kind === "image";
   if (!textOnly && (await api.getFolders(place)).paths.length) message.usedFiles = true;
-  const result = await api.generate({ id, messages, summary, textOnly, ...(textOnly ? {} : place) });
+  const result = await api.generate({ id, messages, summary, textOnly, ...(textOnly ? {} : { ...place, spoken: talk.active }) });
   recordResult(message, result);
 }
 
@@ -1576,6 +1584,12 @@ api.onEngineEvent((event) => {
     onBrowserEvent(event);
   } else if (event.type === "backup") {
     $("backup-progress").value = event.progress;
+  } else if (event.type === "voice-chunk") {
+    reader.receive(event);
+  } else if (event.type === "voice-heard") {
+    talk.receive(event);
+  } else if (event.type === "voice-slow") {
+    setStatus("GPUで読み上げられなかったため、CPUに切り替えました。声が出るまで少し時間がかかります");
   } else if (event.type === "open-chat") {
     openFromNotice(event.chatId);
   } else if (event.type === "confirm") {
@@ -1603,6 +1617,7 @@ api.onEngineEvent((event) => {
     running.message.stage = describeStage(event);
     queueRender();
   } else if (event.type === "retry") {
+    reader.restart(running.message);
     running.message.content = ""; // 「調べます」だけの返事を、検索した答えに置き換える
     queueRender();
   } else if (event.type === "tool") {
@@ -1613,6 +1628,7 @@ api.onEngineEvent((event) => {
     queueRender();
   } else if (event.type === "chunk") {
     running.message[event.kind === "thought" ? "thought" : "content"] += event.text;
+    if (event.kind !== "thought") reader.feed(running.message, spokenText(running.message));
     queueRender();
   }
 });
@@ -1870,6 +1886,36 @@ function modelLabel(file) {
 const formatGB = (bytes) => `${(bytes / GB).toFixed(1)}GB`;
 const formatSize = (bytes) => (bytes >= GB / 10 ? formatGB(bytes) : bytes >= 1e5 ? `${(bytes / 1e6).toFixed(1)}MB` : `${Math.ceil(bytes / 1e3)}KB`);
 
+/* ---------- 声のモデル ---------- */
+const voiceReady = () => voiceModels.some((m) => m.installed);
+
+function renderVoiceModels() {
+  $("voice-models").replaceChildren(...voiceModels.map((model) => modelFilesNode(model, {
+    cancel: () => api.cancelVoiceDownload(),
+    download: () => changeVoiceModel(model.id, () => api.downloadVoiceModel(model.id), { downloads: true }),
+    remove: async () => {
+      if (await ask(`「${model.name}」のモデルを削除しますか？ キャラクターに登録した声は残ります。`)) await changeVoiceModel(model.id, () => api.deleteVoiceModel(model.id));
+    },
+  })));
+  for (const event of downloading.values()) updateProgress(event);
+  renderCharacterVoice();
+}
+
+async function changeVoiceModel(id, change, { downloads = false } = {}) {
+  reader.stop();
+  talk.end();
+  if (downloads) {
+    downloading.set(id, { id });
+    renderVoiceModels();
+  }
+  const failure = await change().then(() => "", (error) => error.message);
+  downloading.delete(id);
+  voiceModels = await api.listVoiceModels();
+  if (failure) voiceModels.find((m) => m.id === id).error = failure;
+  renderVoiceModels();
+  if (chat) renderMessages();
+}
+
 function renderModelSelect() {
   const select = $("model-select");
   select.replaceChildren(...(models.length
@@ -1953,7 +1999,10 @@ function renderImageModels() {
   if (!chat && screen === "image") renderMessages();
 }
 
-function imageModelNode(model) {
+const imageModelNode = (model) => modelFilesNode(model, { cancel: () => api.cancelImageDownload(), download: () => downloadImageModel(model), remove: () => removeImageModel(model) });
+
+/** いくつかのファイルでできたモデルの、一覧の1行。 */
+function modelFilesNode(model, { cancel, download, remove }) {
   const { id, name, description, license, licenseUrl, size, remaining, installed, error } = model;
   const active = downloading.has(id);
   const partial = !installed && remaining < size;
@@ -1963,9 +2012,9 @@ function imageModelNode(model) {
   if (active) info.append(el("progress", { id: `progress-${id}`, max: 1 }), el("small", { id: `progress-text-${id}`, textContent: "準備中…" }));
   if (error) info.append(el("small", { className: "error", textContent: error }));
   const node = el("div", { className: "model" }, info, active
-    ? el("button", { textContent: "中断", onclick: () => api.cancelImageDownload() })
-    : installed ? el("button", { className: "danger", textContent: "削除", onclick: () => removeImageModel(model) })
-      : el("button", { className: "primary", textContent: "ダウンロード", onclick: () => downloadImageModel(model) }));
+    ? el("button", { textContent: "中断", onclick: cancel })
+    : installed ? el("button", { className: "danger", textContent: "削除", onclick: remove })
+      : el("button", { className: "primary", textContent: "ダウンロード", onclick: download }));
   node.dataset.id = id;
   return node;
 }
@@ -2049,7 +2098,7 @@ async function removeModel(model) {
 }
 
 function showModelTab(name) {
-  for (const tab of ["chat", "image"]) {
+  for (const tab of ["chat", "image", "voice"]) {
     $(`tab-${tab}`).ariaSelected = String(tab === name);
     $(`panel-${tab}`).hidden = tab !== name;
   }
@@ -2060,6 +2109,7 @@ async function openModels(tab = screen) {
   showModelTab(tab);
   renderCatalog();
   renderImageModels();
+  renderVoiceModels();
   renderInstalled();
   if (!$("models-dialog").open) $("models-dialog").showModal();
   try {
@@ -2080,7 +2130,7 @@ async function openModels(tab = screen) {
 }
 
 /* ---------- 設定 ---------- */
-const SETTINGS_TABS = ["basic", "ai", "web", "data", "update"];
+const SETTINGS_TABS = ["basic", "ai", "voice", "web", "data", "update"];
 
 function showSettingsTab(name) {
   for (const tab of SETTINGS_TABS) {
@@ -2114,6 +2164,16 @@ function openSettings(tab = "basic") {
   $("set-key").placeholder = settings.hasSearchKey ? "登録済み（変更する場合だけ入力）" : "tvly-…";
   $("remove-key").checked = false;
   $("remove-key-row").hidden = !settings.hasSearchKey;
+  $("set-volume").value = settings.voiceVolume;
+  $("set-speed").value = settings.voiceSpeed;
+  $("set-interrupt").checked = settings.interrupt;
+  $("set-pause").value = settings.talkPause;
+  $("set-voice-device").value = settings.voiceDevice;
+  const saved = settings.microphone ? [el("option", { value: settings.microphone, textContent: "選んだマイク" })] : [];
+  $("set-microphone").replaceChildren(el("option", { value: "", textContent: "Windowsの設定に従う" }), ...saved);
+  $("set-microphone").value = settings.microphone;
+  renderVoiceNumbers();
+  renderMicrophones();
   openedSettings = settingsInputs();
   showSettingsTab(tab);
   $("settings-dialog").showModal();
@@ -2136,8 +2196,11 @@ async function saveSettings() {
     systemPrompt: $("set-system").value,
     ...(special?.temperature === undefined ? { temperature } : { modelTemperatures: { ...settings.modelTemperatures, [special.id]: temperature } }),
     contextSize: Number($("set-context").value), gpu: $("set-gpu").value, theme: $("set-theme").value, fontSize: $("set-font").value, notify: $("set-notify").checked,
+    voiceVolume: Number($("set-volume").value), voiceSpeed: Number($("set-speed").value), interrupt: $("set-interrupt").checked,
+    talkPause: $("set-pause").value, voiceDevice: $("set-voice-device").value, microphone: $("set-microphone").value,
   });
   applyFontSize();
+  reader.volume = settings.voiceVolume;
   try {
     if ($("remove-key").checked) settings = await api.setSearchKey("");
     else if ($("set-key").value.trim()) settings = await api.setSearchKey($("set-key").value);
@@ -2161,6 +2224,7 @@ function renderCharacter() {
   $("character").title = screen === "image" ? "選んだキャラクターの見た目で描きます" : "このチャットで話すキャラクターを選びます";
   $("character").replaceChildren(...(character ? [avatar(character), el("span", { textContent: character.name })] : ["キャラクター: なし"]));
   renderCharacterAdvice();
+  renderTalk();
 }
 
 /** 口調が安定しているモデル。すすめる順。 */
@@ -2276,7 +2340,7 @@ let trial = { messages: [] }; // 試しの会話。保存しない
 
 function editedCharacter() {
   const values = Object.fromEntries(Object.keys(CHARACTER_LIMITS).map((key) => [key, $(`character-${key}`).value]));
-  return { ...values, icon: editing.icon, modelFile: $("character-model").value || null };
+  return { ...values, icon: editing.icon, modelFile: $("character-model").value || null, voice: editing.voice && { ...editing.voice, manner: $("voice-manner").value } };
 }
 
 function setIcon(icon) {
@@ -2291,7 +2355,7 @@ function renderIcon() {
 
 /** character を省くと、新しく作る。focus は、初めに入力する項目。 */
 function editCharacter(character, focus = "name") {
-  editing = { id: character?.id ?? crypto.randomUUID(), icon: character?.icon ?? null, choose: focus === "appearance" }; // 「画像」で選ぼうとして開いたら、保存した後に選ぶ
+  editing = { id: character?.id ?? crypto.randomUUID(), icon: character?.icon ?? null, voice: character?.voice ?? null, choose: focus === "appearance" }; // 「画像」で選ぼうとして開いたら、保存した後に選ぶ
   $("character-title").textContent = character ? "キャラクターの編集" : "新しいキャラクター";
   $("character-error").textContent = "";
   for (const key of Object.keys(CHARACTER_LIMITS)) $(`character-${key}`).value = character?.[key] ?? "";
@@ -2301,6 +2365,12 @@ function editCharacter(character, focus = "name") {
     ...(missing ? [el("option", { value: modelFile, textContent: `${shortModelName(modelFile)}（今は入っていません）` })] : []));
   $("character-model").value = modelFile ?? "";
   renderIcon();
+  $("voice-caption").value = character?.voice?.caption ?? "";
+  $("voice-manner").value = character?.voice?.manner ?? "";
+  $("voice-consent").checked = false;
+  for (const id of ["voice-describe", "voice-record"]) $(id).open = false;
+  setVoiceNote("");
+  renderCharacterVoice();
   editing.opened = JSON.stringify(editedCharacter());
   $("trial-input").value = "";
   resetTrial();
@@ -2366,6 +2436,7 @@ async function sendTrial() {
   target.messages.push(message);
   $("trial-input").value = "";
   running = { id, chat: target, message, node: null };
+  if (character.voice && voiceReady() && settings.readAloud) reader.begin(message, character.voice);
   prepared = null; // おすすめのモデルに切り替わっていることがある
   updateSendButton();
   renderTrial();
@@ -2375,6 +2446,7 @@ async function sendTrial() {
     message.error = error.message;
   }
   running = null;
+  if (!message.stopped) reader.feed(message, spokenText(message), true);
   updateSendButton();
   setStatus("");
   renderTrial();
@@ -2406,7 +2478,13 @@ function bindCharacterEvents() {
   $("character-save").onclick = saveCharacter;
   $("character-cancel").onclick = $("character-close").onclick = () => $("character-dialog").requestClose();
   $("character-dialog").oncancel = cancelCharacter;
-  $("character-dialog").onclose = () => { if (running?.chat === trial) stopRunning(); };
+  $("character-dialog").onclose = () => {
+    if (running?.chat === trial) stopRunning();
+    reader.stop();
+    recording?.cancel();
+    if (makingVoice) api.stopSpeaking().catch(() => {}); // 作りかけの声をやめる
+    api.removeUnusedVoices().catch(() => {});
+  };
   $("trial-send").onclick = () => (running?.chat === trial ? stopRunning() : sendTrial());
   $("trial-reset").onclick = resetTrial;
   $("trial-input").onkeydown = (event) => {
@@ -2414,6 +2492,245 @@ function bindCharacterEvents() {
     event.preventDefault();
     sendTrial();
   };
+}
+
+/* ---------- キャラクターの声の登録 ---------- */
+let recording = null;    // { cancel, finish } マイクで録音している間だけ
+let makingVoice = false; // 声を作っている間
+const MAX_SAMPLE_SECONDS = 120;
+
+function setVoiceNote(text, failed = false) {
+  $("voice-note").textContent = text;
+  $("voice-note").classList.toggle("error", failed);
+}
+
+/** 小さい窓でも、進み具合が見えるようにする。 */
+const showVoiceNote = () => $("voice-note").scrollIntoView({ block: "nearest" });
+
+function renderCharacterVoice() {
+  const ready = voiceReady();
+  $("voice-missing").hidden = ready;
+  $("voice-tools").hidden = !ready;
+  if (!editing) return;
+  const { voice } = editing;
+  $("voice-state").textContent = !voice ? "声は未登録です。登録すると、返事を声で読み上げます。" : voice.caption ? `登録する声: 「${voice.caption}」から作った声` : "登録する声: 録音から作った声";
+  $("voice-try").hidden = $("voice-clear").hidden = $("voice-manner-box").hidden = !voice;
+  $("voice-try").textContent = reader.owner === VOICE_TRIAL ? "止める" : "試し聞き";
+  $("voice-make").textContent = voice?.caption && voice.caption === $("voice-caption").value.trim() ? "同じ説明で別の声にする" : "この説明で声を作る";
+  $("voice-microphone").textContent = recording ? "録音を終える" : "マイクで録音する";
+  $("voice-microphone").classList.toggle("danger", Boolean(recording));
+  for (const id of ["voice-make", "voice-try", "voice-clear"]) $(id).disabled = makingVoice || Boolean(recording);
+  $("voice-file").disabled = makingVoice || Boolean(recording) || !$("voice-consent").checked;
+  $("voice-microphone").disabled = makingVoice || !$("voice-consent").checked;
+  $("character-save").disabled = makingVoice || Boolean(recording);
+}
+
+/** make で声を作り、編集中のキャラクターに付ける。 */
+async function makeVoice(make) {
+  const target = editing;
+  reader.stop();
+  makingVoice = true;
+  setVoiceNote("声を作っています…（GPUを使えないPCでは、1分ほどかかることがあります）");
+  renderCharacterVoice();
+  showVoiceNote();
+  try {
+    const voice = await make();
+    if (editing !== target || !$("character-dialog").open) return;
+    editing.voice = voice;
+    setVoiceNote("声ができました。気に入ったら「保存」を押してください。");
+    tryVoice();
+  } catch (error) {
+    if (editing === target) setVoiceNote(error.message, true);
+  } finally {
+    makingVoice = false;
+    renderCharacterVoice();
+  }
+}
+
+const VOICE_TRIAL = {}; // 試し聞きの間、reader.owner になる
+/** 最初のあいさつがあればそれを、なければ決まった文を読む。 */
+function tryVoice() {
+  const text = $("character-greeting").value.trim() || "こんにちは。今日はどんなお話をしましょうか？";
+  reader.begin(VOICE_TRIAL, editedCharacter().voice);
+  reader.feed(VOICE_TRIAL, text, true);
+}
+
+async function startRecording() {
+  const chunks = [];
+  let length = 0;
+  const target = editing;
+  let mic;
+  try {
+    mic = await openMicrophone({
+      deviceId: settings.microphone, rate: 48000, clean: false, onLost: () => recording?.cancel("マイクが外れました"),
+      onSound: (pcm, level) => {
+        chunks.push(pcm);
+        length += pcm.length;
+        const seconds = length / 2 / 48000;
+        $("voice-level").value = level;
+        setVoiceNote(`録音中 ${Math.floor(seconds)}秒（30秒以上がおすすめ、${MAX_SAMPLE_SECONDS}秒まで）`);
+        if (seconds >= MAX_SAMPLE_SECONDS) recording?.finish();
+      },
+    });
+  } catch (error) {
+    return setVoiceNote(error.message, true);
+  }
+  if (editing !== target || !$("character-dialog").open) return mic.stop();
+  const close = () => {
+    mic.stop();
+    recording = null;
+    $("voice-level").hidden = $("voice-script").hidden = true;
+    renderCharacterVoice();
+  };
+  recording = {
+    cancel: (reason = "") => {
+      close();
+      setVoiceNote(reason, true);
+    },
+    finish: () => {
+      close();
+      makeVoice(async () => api.recordVoice({ pcm: new Uint8Array(await new Blob(chunks).arrayBuffer()), rate: 48000 }));
+    },
+  };
+  $("voice-level").hidden = $("voice-script").hidden = false;
+  renderCharacterVoice();
+  setVoiceNote("録音しています");
+  showVoiceNote();
+}
+
+/* ---------- 読み上げと、声での会話 ---------- */
+const spokenText = (message) => stripRecord(stripName(message.content, message.speaker));
+
+const reader = new Reader({
+  api,
+  onChange: () => {
+    for (const button of document.querySelectorAll(".read-aloud")) button.textContent = reader.owner === button.message ? "読み上げを止める" : "読み上げ";
+    renderCharacterVoice();
+    renderTalk();
+  },
+  onError: (text) => {
+    setStatus(text);
+    if ($("character-dialog").open) setVoiceNote(text, true);
+  },
+});
+
+/** 返事を読み上げるボタン。 */
+function readButton(message) {
+  return Object.assign(el("button", { className: "read-aloud", textContent: reader.owner === message ? "読み上げを止める" : "読み上げ" }), {
+    message,
+    onclick: () => {
+      if (reader.owner === message) return reader.stop();
+      if (!voiceReady()) return openModels("voice");
+      reader.begin(message, findCharacter(message.characterId).voice);
+      reader.feed(message, spokenText(message), true);
+    },
+  });
+}
+
+const talk = new Talk({
+  api, settings: () => settings,
+  isBusy: () => Boolean(running || reader.owner),
+  onInterrupt: () => {
+    reader.stop();
+    stopRunning();
+  },
+  onSaid: (text) => { sendSaid(text).catch((error) => setStatus(error.message)); },
+  onChange: () => renderTalk(),
+  onEnd: (reason) => { if (reason) setStatus(reason); },
+});
+
+/** 話した文章を送る。前の返事が書き出される前に話し足したときは、前の発言とつなげる。 */
+async function sendSaid(text) {
+  reader.stop();
+  stopRunning();
+  while (running) await new Promise((resolve) => { setTimeout(resolve, 50); });
+  if (!talk.active) return;
+  const last = chat?.messages.at(-1);
+  if (last?.role === "assistant" && last.stopped && !last.content && !last.tools?.length) {
+    const before = chat.messages.at(-2);
+    if (before?.role === "user" && !before.attachments?.length) {
+      text = `${before.content}\n${text}`;
+      chat.messages.length -= 2;
+    }
+  }
+  await submit(text);
+}
+
+function renderTalk() {
+  document.body.classList.toggle("talking", talk.active);
+  $("talk").title = talk.active ? "声の会話を終える（Ctrl+M）" : "声で会話する（Ctrl+M）";
+  $("talk").ariaPressed = String(talk.active);
+  $("talk-bar").hidden = !talk.active;
+  if (!talk.active) return;
+  $("talk-level").value = talk.level;
+  const text = talk.heard ? `「${talk.heard}」` : reader.sounding ? `${currentCharacter()?.name ?? ""}が話しています` : running ? "考えています…" : reader.owner ? "声を用意しています…" : "聞いています。話しかけてください";
+  if ($("talk-state").textContent !== text) $("talk-state").textContent = text;
+  $("talk-note").hidden = Boolean(currentCharacter()?.voice);
+}
+
+async function toggleTalk() {
+  if (talk.active) {
+    reader.stop();
+    return talk.end();
+  }
+  if (screen !== "chat") return;
+  if (!settings.modelFile) return openModels("chat");
+  if (!voiceReady()) return openModels("voice");
+  prepareModel();
+  await talk.start(currentCharacter()?.voice?.file);
+}
+
+/** 別の会話に移るとき、読み上げと声の会話を終える。 */
+function leaveChat() {
+  finder.close();
+  reader.stop();
+  talk.end();
+}
+
+function renderVoiceNumbers() {
+  $("volume-out").textContent = `${$("set-volume").value}%`;
+  $("speed-out").textContent = `${Number($("set-speed").value).toFixed(2)}倍`;
+}
+
+/** マイクの名前は、一度使うまでわからない。その間は「マイク1」のように出す。 */
+async function renderMicrophones() {
+  const select = $("set-microphone");
+  const devices = await listMicrophones();
+  const { value } = select;
+  const known = devices.some(({ deviceId }) => deviceId === value);
+  select.replaceChildren(el("option", { value: "", textContent: "Windowsの設定に従う" }), ...devices.map(({ deviceId, label }, i) => el("option", { value: deviceId, textContent: label || `マイク${i + 1}` })),
+    ...(value && !known ? [el("option", { value, textContent: "選んだマイク（今はつながっていません）" })] : []));
+  select.value = value;
+}
+
+function bindVoiceEvents() {
+  reader.volume = settings.voiceVolume;
+  $("talk").onclick = toggleTalk;
+  $("talk-end").onclick = toggleTalk;
+  $("read-aloud").onchange = async (event) => {
+    settings = await api.saveSettings({ readAloud: event.target.checked });
+    if (!settings.readAloud && !talk.active) reader.stop();
+  };
+  $("set-volume").oninput = $("set-speed").oninput = renderVoiceNumbers;
+  $("get-voice-model").onclick = () => openModels("voice");
+  for (const [id, limit] of [["voice-caption", VOICE_LIMITS.caption], ["voice-manner", VOICE_LIMITS.manner]]) $(id).maxLength = limit;
+  $("voice-caption").oninput = renderCharacterVoice;
+  $("voice-consent").onchange = renderCharacterVoice;
+  $("voice-make").onclick = () => makeVoice(() => api.describeVoice($("voice-caption").value));
+  $("voice-try").onclick = () => (reader.owner === VOICE_TRIAL ? reader.stop() : tryVoice());
+  $("voice-clear").onclick = () => {
+    reader.stop();
+    editing.voice = null;
+    setVoiceNote("");
+    renderCharacterVoice();
+  };
+  $("voice-file").onclick = () => $("voice-file-input").click();
+  $("voice-file-input").onchange = async (event) => {
+    const [file] = event.target.files;
+    event.target.value = ""; // 同じファイルを選び直せるようにする
+    if (file) await makeVoice(async () => api.recordVoice(await decodeSound(file, { maxSeconds: MAX_SAMPLE_SECONDS })));
+  };
+  $("voice-microphone").onclick = () => (recording ? recording.finish() : startRecording());
 }
 
 /* ---------- 覚えたこと ---------- */
@@ -2942,7 +3259,7 @@ async function cleanStorage(confirmText, action) {
 
 async function refreshStorage() {
   const usage = await api.inspectStorage();
-  const used = usage.models + usage.imageModels + usage.images + usage.chats + usage.previous;
+  const used = usage.models + usage.imageModels + usage.voiceModels + usage.images + usage.chats + usage.previous;
   $("storage-total").textContent = `アプリのデータ: ${formatSize(used)}${usage.free === null ? "" : ` ／ ドライブの空き: ${formatSize(usage.free)}`}`;
   const row = (name, note, size, ...buttons) => el("div", { className: "model" }, el("div", { className: "info" }, name, note ? el("small", { textContent: note }) : null), el("span", { className: "size", textContent: formatSize(size) }), ...buttons);
   const remove = (label, action) => el("button", { className: "danger", textContent: "削除", ariaLabel: `${label}を削除`, onclick: action });
@@ -2954,6 +3271,9 @@ async function refreshStorage() {
     el("h3", { textContent: `画像のモデル（${formatSize(usage.imageModels)}）` }),
     ...(installed.length ? installed.map((m) => row(m.name, [m.id === currentImageModel()?.id && "使用中", usage.freed[m.id] < m.size && `ほかのモデルとの共用分を除くと、${formatSize(usage.freed[m.id])}空きます`].filter(Boolean).join("・"), m.size, remove(m.name, () => after(() => removeImageModel(m)))))
       : [el("p", { className: "note", textContent: "まだありません" })]),
+    ...(voiceReady() ? [el("h3", { textContent: `声のモデル（${formatSize(usage.voiceModels)}）` }), ...voiceModels.filter((m) => m.installed).map((m) => row(m.name, "", m.size, remove(m.name, () => after(async () => {
+      if (await ask(`「${m.name}」のモデルを削除しますか？ キャラクターに登録した声は残ります。`)) await changeVoiceModel(m.id, () => api.deleteVoiceModel(m.id));
+    }))))] : []),
     el("h3", { textContent: "画像と会話" }),
     row("作った画像", `${usage.imageCount}枚`, usage.images, usage.imageCount > usage.stray.count ? el("button", { textContent: "選んで消す", onclick: () => openGallery({ select: true }) }) : null),
     row("会話、プロジェクト、設定など", "会話は、左の一覧の「…」から消せます", usage.chats),
@@ -2963,6 +3283,8 @@ async function refreshStorage() {
       await api.removeLeftovers();
       imageModels = await api.listImageModels();
       renderImageModels();
+      voiceModels = await api.listVoiceModels();
+      renderVoiceModels();
     }))) : "",
     usage.previous ? row("復元で入れ替える前のデータ", `${formatTime(usage.previousTime)}に入れ替えたもの`, usage.previous, remove("入れ替える前のデータ", () => cleanStorage("入れ替える前のデータを消しますか？ 消すと、元には戻せません。", () => api.removePrevious()))) : "",
   );
@@ -2973,10 +3295,14 @@ const actions = {
   new: () => newChat(),
   find: () => finder.open(),
   search: () => { $("search").focus(); $("search").select(); },
-  stop: () => stopRunning(),
+  stop: () => {
+    reader.stop();
+    stopRunning();
+  },
   chat: () => switchScreen("chat"),
   image: () => switchScreen("image"),
   input: () => $("input").focus(),
+  talk: () => toggleTalk(),
   bottom: () => scrollToBottom(),
   settings: () => openSettings(),
   help: () => $("shortcuts-dialog").showModal(),
@@ -2989,7 +3315,7 @@ function bindShortcuts() {
     const action = shortcutFor(event);
     if (!action || event.defaultPrevented || document.querySelector("dialog[open], :popover-open")) return;
     if (action === "stop" && ($("browser-panel").contains(event.target) ? closePageFind() || finder.dismiss() : finder.dismiss() || closePageFind())) return event.preventDefault(); // 検索を閉じるEscでは、生成を止めない
-    if (action === "stop" && !running) return;
+    if (action === "stop" && !running && !reader.owner) return;
     if (action === "bottom" && event.target.value) return; // 文章の終わりへ移るキーとして使う
     event.preventDefault();
     actions[action]();
@@ -3083,6 +3409,8 @@ function bindEvents() {
   $("confirm-dialog").onclose = () => answerConfirm(false); // Escで閉じたときは許可しない
   $("tab-chat").onclick = () => showModelTab("chat");
   $("tab-image").onclick = () => showModelTab("image");
+  $("tab-voice").onclick = () => showModelTab("voice");
+  bindVoiceEvents();
   $("models-folder").onclick = () => api.openModelsFolder();
   document.querySelectorAll("[data-close]").forEach((b) => { b.onclick = () => b.closest("dialog").close(); });
   $("input").oninput = () => {
@@ -3116,6 +3444,7 @@ function bindEvents() {
 async function start() {
   const state = await api.getState();
   imageModels = await api.listImageModels();
+  voiceModels = await api.listVoiceModels();
   memories = await api.listMemories().catch(() => []);
   ({ settings, chats, projects, characters, models, catalog } = state);
   chats = sortChats(chats, settings.chatOrder);
@@ -3123,6 +3452,7 @@ async function start() {
   applyFontSize();
   $("thinking").checked = settings.thinking;
   $("web").checked = settings.webSearch;
+  $("read-aloud").checked = settings.readAloud;
   bindEvents();
   setChange("image-change", settings.imageChange);
   setScreen("chat");

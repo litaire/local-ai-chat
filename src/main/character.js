@@ -5,6 +5,16 @@ export const CHARACTER_LIMITS = { name: 40, personality: 2000, speech: 1000, sty
 const LABELS = { name: "名前", personality: "性格と設定", speech: "口調", style: "返答の仕方", appearance: "見た目", examples: "会話例", greeting: "最初のあいさつ" };
 const ICON = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/;
 const MAX_ICON = 300_000;
+export const VOICE_PATTERN = /^[0-9a-f-]{36}\.gguf$/;
+export const VOICE_LIMITS = { caption: 300, manner: 200 };
+
+/** 声の登録。file は声のファイル、caption は声を作った説明（録音から作ったなら空）、manner は話し方。 */
+function cleanVoice(voice) {
+  if (!voice) return null;
+  if (!VOICE_PATTERN.test(voice.file)) throw new Error("声のファイルの名前が正しくありません");
+  const text = (key) => String(voice[key] ?? "").replace(/\s+/g, " ").trim().slice(0, VOICE_LIMITS[key]);
+  return { file: voice.file, caption: text("caption"), manner: text("manner") };
+}
 
 /** 画面から届いた内容を、保存できる形にする。知らない項目は除く。 */
 export function cleanCharacter(value) {
@@ -16,7 +26,7 @@ export function cleanCharacter(value) {
   }
   if (!character.name) throw new Error("名前を入力してください");
   if (value.icon && (value.icon.length > MAX_ICON || !ICON.test(value.icon))) throw new Error("この画像はアイコンに使えません");
-  return { ...character, icon: value.icon || null, modelFile: value.modelFile ? String(value.modelFile) : null };
+  return { ...character, icon: value.icon || null, modelFile: value.modelFile ? String(value.modelFile) : null, voice: cleanVoice(value.voice) };
 }
 
 /** 会話の最初に、アプリが出したあいさつ。途中で変えた後のキャラクターには伝えない（自分の言葉としてくり返すため）。 */

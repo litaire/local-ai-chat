@@ -22,7 +22,7 @@ const icon = "data:image/webp;base64,AAAA";
 
 test("キャラクターの内容を確かめ、知らない項目は除く", () => {
   const character = cleanCharacter({ name: " ミ\nナ ", speech: "一行目\r\n二行目 ", icon, extra: 1, id: "x" });
-  assert.deepEqual(character, { name: "ミ ナ", personality: "", speech: "一行目\n二行目", style: "", appearance: "", examples: "", greeting: "", icon, modelFile: null });
+  assert.deepEqual(character, { name: "ミ ナ", personality: "", speech: "一行目\n二行目", style: "", appearance: "", examples: "", greeting: "", icon, modelFile: null, voice: null });
   assert.throws(() => cleanCharacter({ name: " " }), /名前/);
   assert.throws(() => cleanCharacter({ name: "あ", greeting: "あ".repeat(501) }), /最初のあいさつ.*500/);
   for (const bad of ["https://example.com/a.png", "data:image/svg+xml;base64,AAAA", "data:image/png;base64,AA\"onerror=", `data:image/png;base64,${"A".repeat(300_000)}`]) {
@@ -128,4 +128,24 @@ test("見た目に書いていない年齢も、画像の指示の確認に使�
   assert.match(rejectPrompt("下着で立つ", false, about), /作れません/);
   assert.equal(rejectPrompt("海辺に立つ", false, about), null);
   assert.equal(rejectPrompt("海辺に立つ", true, "性的な話も平気な30歳"), null);
+});
+
+test("声を保存し、使わなくなった声のファイルは消す", async (t) => {
+  const { store } = await open(t);
+  const [one, two, unsaved] = [1, 2, 3].map((n) => `aaaaaaaa-0000-4000-8000-00000000000${n}.gguf`);
+  await fs.mkdir(store.voicesDir, { recursive: true });
+  for (const file of [one, two, unsaved]) await fs.writeFile(store.voicePath(file), "GGUF");
+  const files = async () => (await fs.readdir(store.voicesDir)).sort();
+  await store.saveCharacter({ id: "a-1", name: "ミナ", voice: { file: one, caption: " 明るい\n声 ", extra: 1 } });
+  assert.deepEqual((await store.getCharacter("a-1")).voice, { file: one, caption: "明るい 声", manner: "" });
+  await fs.writeFile(store.voicePath(two), "GGUF"); // 保存すると、使っていない声は消える
+  await fs.writeFile(store.voicePath(unsaved), "GGUF");
+  await store.saveCharacter({ id: "b-1", name: "ゲン", voice: { file: two } });
+  assert.deepEqual(await files(), [one, two]);
+  await store.saveCharacter({ id: "a-1", name: "ミナ" });
+  assert.deepEqual(await files(), [two]);
+  await store.deleteCharacter("b-1");
+  assert.deepEqual(await files(), []);
+  assert.throws(() => cleanCharacter({ name: "あ", voice: { file: "../a.gguf" } }), /声/);
+  assert.throws(() => store.voicePath("../a.gguf"));
 });

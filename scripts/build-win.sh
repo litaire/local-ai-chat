@@ -21,6 +21,14 @@ curl -sfL -o sd.zip "$sd_url"
 echo "$sd_sha256  sd.zip" | sha256sum -c -
 unzip -q sd.zip -d sd
 rm sd.zip sd/sd-server.exe sd/start-server.*
+# 声の読み上げと聞き取りをする speech.cpp の公式ビルド（Vulkan版）。開発用のファイルは除き、ライセンスを添える
+speech_version=0.20.1
+curl -sfL -o speech.zip "https://github.com/nyosegawa/speech.cpp/releases/download/v$speech_version/speech-$speech_version-windows-x64-vulkan.zip"
+echo "a90f76ba7594bdb220557a745602df0082bc1742bcba5fee61fd108233b4ffc9  speech.zip" | sha256sum -c -
+unzip -q speech.zip -d speech
+rm speech.zip speech/speech.h speech/speech.lib
+curl -sfL -o speech/LICENSE "https://raw.githubusercontent.com/nyosegawa/speech.cpp/v$speech_version/LICENSE"
+echo "688f8aca0abe167966d277ed00bd594a5a51b028a4fbc1516ff9de7ef05c521a  speech/LICENSE" | sha256sum -c -
 electron_version=$(node -p "require('../node_modules/electron/package.json').version")
 # アンインストーラー生成にWineを使う。Ubuntu版WineはTMPDIRが設定されていると落ちるため外す
 unset TMPDIR
