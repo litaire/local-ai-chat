@@ -14,7 +14,7 @@ import { Engine } from "./engine.js";
 import { FileTools, MAX_DOCUMENT_BYTES, rejectOverlap, rejectRoot } from "./files.js";
 import { BrowserPane } from "./browser.js";
 import { BrowserTools, siteOf, toRecord } from "./browser-tools.js";
-import { cleanCharacter } from "./character.js";
+import { VOICE_LIMITS, cleanCharacter } from "./character.js";
 import { chooseGpu } from "./gpu.js";
 import { attachedFiles } from "./history.js";
 import { ImageMaker } from "./image.js";
@@ -33,6 +33,9 @@ import { Storage } from "./storage.js";
 import { Store } from "./store.js";
 import { TITLE_PROMPT, TITLE_SCHEMA, cleanTitle, titleQuestion } from "./title.js";
 import { Updater, isNewer } from "./update.js";
+import { ModelFiles } from "./model-files.js";
+import { VOICE_MODELS } from "./voice-models.js";
+import { Voice, fitsGpu } from "./voice.js";
 import { fallbackRequest, searchRequest } from "./web-request.js";
 import { WebTools, hasLocalData, knownUrls } from "./web.js";
 
@@ -53,9 +56,14 @@ const imageMaker = new ImageMaker({
   fetch: (url, options) => net.fetch(url, options), modelsDir: path.join(app.getPath("userData"), "image-models"), imagesDir: store.imagesDir,
   exe: path.join(process.env.LOCALCHAT_SD_DIR ?? path.join(process.resourcesPath, "sd"), process.platform === "win32" ? "sd-cli.exe" : "sd-cli"),
 });
+const voiceModels = new ModelFiles({ fetch: (url, options) => net.fetch(url, options), modelsDir: path.join(app.getPath("userData"), "voice-models"), models: VOICE_MODELS });
+const voice = new Voice({
+  exe: path.join(process.env.LOCALCHAT_SPEECH_DIR ?? path.join(process.resourcesPath, "speech"), process.platform === "win32" ? "speech.exe" : "speech"),
+  modelsDir: voiceModels.modelsDir, voicesDir: store.voicesDir, gpuDevice: () => engine.gpuDevice, chooseDevice: chooseVoiceDevice,
+});
 const browser = new BrowserPane({ window: () => window, notify: (event) => notify(event) });
 const backup = new Backup(store, { version: app.getVersion(), checkFolder: async (folder, others) => folder === await fs.realpath(folder).catch(() => null) && (await fs.stat(folder)).isDirectory() && !folderProblem(folder, others) });
-const storage = new Storage({ store, imageMaker, previousDir: backup.previous });
+const storage = new Storage({ store, imageMaker, voiceModels, previousDir: backup.previous });
 let backupRun = null; // バックアップの作成か読み込みを止めるための AbortController
 let backupFile = null; // 最後に作ったバックアップの場所
 let restored = null; // 復元の結果。画面を作り直した後に知らせる
@@ -222,7 +230,10 @@ async function selectModel(settings) {
   // 途中でWeb検索やファイルを使い始めても読み込み直さずに済むよう、常に余裕のある長さにする
   const options = { modelPath, contextSize: Math.max(settings.contextSize, MIN_CONTEXT), gpu: settings.gpu };
   const key = JSON.stringify(options);
-  if (engine.modelKey && engine.modelKey !== key) await engine.restart();
+  if (engine.modelKey && engine.modelKey !== key) {
+    await engine.restart();
+    await voice.unload(); // 新しいモデルの大きさに合わせて、次に読むときに装置を選び直す
+  }
   engine.modelKey = key;
   return options;
 }
@@ -238,6 +249,34 @@ function decryptKey(settings) {
 
 /** 画面に渡す設定。APIキーそのものは渡さない。 */
 const visible = ({ searchKey, ...settings }) => ({ ...settings, hasSearchKey: Boolean(searchKey) });
+
+/* ---------- 声 ---------- */
+/** 読み上げを動かす装置。会話用のモデルを押し出さないよう、VRAMに余裕があるときだけGPUを使う。 */
+async function chooseVoiceDevice() {
+  const { voiceDevice, gpu, modelFile } = await store.getSettings();
+  if (voiceDevice === "cpu" || gpu === "cpu") return "cpu";
+  await gpuReady;
+  const info = await engine.call("hardware", { gpu });
+  const modelBytes = modelFile ? await fs.stat(store.modelPath(modelFile)).then(({ size }) => size, () => 0) : 0;
+  return fitsGpu(info, modelBytes) ? "gpu" : "cpu";
+}
+
+async function requireVoice() {
+  if (!await voiceModels.isInstalled("voice")) throw new Error("声のモデルがありません。「モデル」の「声」からダウンロードしてください。");
+}
+
+/** 文を1つ読み上げる。音は voice-chunk で届ける。speech は、どの読み上げの分かを画面側で見分けるための番号。 */
+async function speak({ speech, text, file, manner }) {
+  await requireVoice();
+  const voiceFile = store.voicePath(file);
+  await fs.access(voiceFile).catch(() => { throw new Error("声のファイルが見つかりません。キャラクターの編集で、声を作り直してください。"); });
+  const { voiceSpeed } = await store.getSettings();
+  await voice.speak({ voiceFile, text: String(text).slice(0, 400), speed: Math.min(1.5, Math.max(0.7, voiceSpeed)), ...(manner && { instructions: String(manner).slice(0, 200) }) }, (pcm) => notify({ type: "voice-chunk", speech, pcm }));
+}
+
+const LISTEN_SILENCE_MS = 500;
+voice.on("heard", (event) => notify({ type: "voice-heard", ...event }));
+voice.on("slow", () => notify({ type: "voice-slow" }));
 
 /* ---------- アプリの更新 ---------- */
 async function findUpdate() {
@@ -333,9 +372,10 @@ async function readAttachment(name, buffer) {
 
 /**
  * summary は、前の会話の要約。textOnly なら、ファイルやWeb検索を使わずに答える（「画像」での質問）。
+ * spoken は、声で話しているか。
  * trial は、保存する前に試しに話すキャラクターの内容。会話だけを試し、おすすめのモデルがあればそれを使う。
  */
-async function generate({ id, messages, chatId, projectId, characterId, summary, textOnly, trial }) {
+async function generate({ id, messages, chatId, projectId, characterId, summary, textOnly, trial, spoken }) {
   const saved = await store.getSettings();
   const character = trial ? cleanCharacter(trial) : characterId ? await store.getCharacter(characterId).catch(() => null) : null;
   if (trial) textOnly = true;
@@ -372,7 +412,7 @@ async function generate({ id, messages, chatId, projectId, characterId, summary,
     const tools = roots.length ? new FileTools({ roots }) : null;
     const folders = tools && { names: tools.folders.map(({ name }) => name), files: await tools.overview() };
     return await callEngine("generate", {
-      id, messages, settings: { ...visible(settings), contextSize }, modelPath, textTools: Boolean(findInCatalog(settings.modelFile)?.textTools), folders, project, character, summary,
+      id, messages, settings: { ...visible(settings), contextSize }, modelPath, textTools: Boolean(findInCatalog(settings.modelFile)?.textTools), folders, project, character, summary, spoken: spoken === true,
       imageTopic: trial ? null : textOnly ? "answer" : guideToImage ? "guide" : previousImage(messages) && "answer",
       memory: { texts: memories.map((item) => memoryLine(item, character?.name)), canEdit: canEditMemory, off: memoryAsked && !settings.memory },
       browser: useBrowser && { url: browser.current().url?.split(/[?#]/)[0] ?? null },
@@ -587,6 +627,7 @@ async function makeImage({ id, modelId, prompt, size, requests = [], previous, e
     await whenSelected(async () => {
       await gpuReady;
       await engine.restart();
+      await voice.unload();
     });
     controller.signal.throwIfAborted();
     const source = base && { file: store.imagePath(base.file), change: base.change };
@@ -663,6 +704,16 @@ async function exclusively(task) {
   } finally {
     generating = false;
   }
+}
+
+/** 画像か声のモデルを受け取り、進み具合を画面に出す。 */
+function downloadFiles(files, id) {
+  let lastSent = 0;
+  return files.download(id, (downloadedSize, totalSize) => {
+    if (Date.now() - lastSent < 250) return;
+    lastSent = Date.now();
+    notify({ type: "download", id, totalSize, downloadedSize });
+  });
 }
 
 const api = {
@@ -755,7 +806,7 @@ const api = {
   inspectStorage: async () => ({ ...await storage.inspect(), previousTime: await backup.previousTime() }),
   removeStrayImages: () => exclusively(() => storage.removeStrayImages()),
   removeLeftovers: () => exclusively(() => {
-    if (modelDownloads || imageMaker.downloading) throw new Error("ダウンロードが終わってから消してください");
+    if (modelDownloads || imageMaker.downloading || voiceModels.downloading) throw new Error("ダウンロードが終わってから消してください");
     return storage.removeLeftovers();
   }),
   removePrevious: () => exclusively(() => backup.removePrevious()),
@@ -796,15 +847,40 @@ const api = {
     await fs.access(source).catch(() => { throw new Error("画像のファイルが見つかりません"); });
     shell.showItemInFolder(source);
   },
-  listImageModels: () => imageMaker.list(),
-  downloadImageModel: (id) => {
-    let lastSent = 0;
-    return imageMaker.download(id, (downloadedSize, totalSize) => {
-      if (Date.now() - lastSent < 250) return;
-      lastSent = Date.now();
-      notify({ type: "download", id, totalSize, downloadedSize });
-    });
+  listVoiceModels: () => voiceModels.list(),
+  downloadVoiceModel: (id) => downloadFiles(voiceModels, id),
+  cancelVoiceDownload: () => voiceModels.cancelDownload(),
+  deleteVoiceModel: async (id) => {
+    voice.stopListening();
+    await voice.unload();
+    await voiceModels.remove(id);
   },
+  /** 言葉での説明から、キャラクターの声を作る。 */
+  describeVoice: async (caption) => {
+    await requireVoice();
+    const text = String(caption ?? "").replace(/\s+/g, " ").trim().slice(0, VOICE_LIMITS.caption);
+    if (!text) throw new Error("どんな声にするか、説明を書いてください");
+    return { file: await voice.voiceFromCaption(text), caption: text };
+  },
+  /** 録音から、キャラクターの声を作る。録音そのものは残さない。 */
+  recordVoice: async ({ pcm, rate }) => {
+    await requireVoice();
+    if (!Number.isInteger(rate) || rate < 8000 || rate > 96000) throw new Error("この音声は使えません");
+    return { file: await voice.voiceFromRecording({ pcm: Buffer.from(pcm), rate }), caption: "" };
+  },
+  removeUnusedVoices: () => store.removeUnusedVoices(),
+  speak,
+  stopSpeaking: () => voice.stopSpeaking(),
+  /** 声の会話を始める。返事を待たせないよう、読み上げの準備もしておく。 */
+  startListening: async ({ voiceFile }) => {
+    await requireVoice();
+    voice.startListening({ silenceMs: LISTEN_SILENCE_MS });
+    if (voiceFile) voice.warmUp(store.voicePath(voiceFile)).catch(() => {}); // 失敗は、読み上げるときに改めて表示する
+  },
+  hear: (pcm) => voice.hear(Buffer.from(pcm)),
+  stopListening: () => voice.stopListening(),
+  listImageModels: () => imageMaker.list(),
+  downloadImageModel: (id) => downloadFiles(imageMaker, id),
   cancelImageDownload: () => imageMaker.cancelDownload(),
   deleteImageModel: async (id) => {
     if (generating) throw new Error("生成中は操作できません");
@@ -908,6 +984,7 @@ app.on("window-all-closed", () => app.quit());
 app.on("before-quit", () => {
   imageRun?.controller.abort();
   documents.dispose();
+  voice.dispose();
   engine.dispose();
   downloader.dispose();
 });
@@ -933,6 +1010,7 @@ app.whenReady().then(async () => {
   app.setAppUserModelId("jp.localaichat.app"); // インストーラーが作るショートカットと同じ値。Windowsの通知に必要
   await recoverReplace(app.getPath("userData")).catch(() => {});
   await store.init();
+  await store.removeUnusedVoices().catch(() => {}); // 作ったまま保存しなかった声
   nativeTheme.themeSource = (await store.getSettings()).theme;
   createWindow();
   updater.clean();

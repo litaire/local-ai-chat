@@ -51,7 +51,7 @@ test("バックアップを、別のPCで入れ替えて復元し、元にも戻
   await fs.writeFile(path.join(from.root, "chats", "broken.json"), "{");
   const progress = [];
   const made = await from.backup.create(from.file, { onProgress: (value) => progress.push(value) });
-  assert.deepEqual(made.counts, { chats: 2, projects: 1, characters: 1, images: 1 });
+  assert.deepEqual(made.counts, { chats: 2, projects: 1, characters: 1, images: 1, voices: 0 });
   assert.equal(made.skipped, 1);
   assert.equal(progress.at(-1), 1);
   // 標準のtarで読め、モデルやほかの機能のデータ、APIキーは入っていない
@@ -122,8 +122,8 @@ test("壊れたファイル、途中で切れたファイル、ほかのファ�
     const sums = Object.fromEntries(entries.map(([name, data]) => [name, createHash("sha256").update(data).digest("hex")]));
     return Buffer.concat([tarEntry("backup.json", Buffer.from(JSON.stringify({ app: "LocalAIChat", format: 1, ...head }))), ...entries.map(([name, data]) => tarEntry(name, Buffer.from(data))), tarEntry("checksums.json", Buffer.from(JSON.stringify(sums))), TAR_END]);
   };
-  await assert.rejects(attempt(pack([], { format: 2 })), /更新して/);
-  for (const [name, data] of [["../evil.json", "{}"], ["chats/../../x.json", "{}"], ["models/a.gguf", "x"], ["chats/a.json", '{"id":"b","title":"","messages":[]}'], ["images/a.png", "x"], ["browser.json", "{}"], ["constructor", "{}"], ["settings.json", "[]"]]) {
+  await assert.rejects(attempt(pack([], { format: 3 })), /更新して/);
+  for (const [name, data] of [["../evil.json", "{}"], ["chats/../../x.json", "{}"], ["models/a.gguf", "x"], ["chats/a.json", '{"id":"b","title":"","messages":[]}'], ["images/a.png", "x"], ["browser.json", "{}"], [`voices/${randomUUID()}.gguf`, "x"], ["voices/a.gguf", "GGUF"], ["constructor", "{}"], ["settings.json", "[]"]]) {
     await assert.rejects(attempt(pack([[name, data]])), /使えないデータ/, name);
   }
   assert.deepEqual(await titles(store), ["犬の話", "古い話"]);
@@ -162,4 +162,24 @@ test("入れ替えの途中で終わったら、次の起動で元に戻す", as
   assert.deepEqual(await titles(store), ["犬の話", "古い話"]);
   await recoverReplace(root);
   assert.deepEqual((await fs.readdir(root)).filter((name) => /incoming|outgoing/.test(name)), []);
+});
+
+test("キャラクターの声もバックアップに入れ、声がなければ前の版でも読める形にする", async (t) => {
+  const { store, backup, file } = await filled(t);
+  const formatOf = async () => JSON.parse((await fs.readFile(file)).subarray(512).toString("utf8").split("\0")[0]).format;
+  await backup.create(file);
+  assert.equal(await formatOf(), 1);
+  const voice = `${randomUUID()}.gguf`;
+  await fs.mkdir(store.voicesDir, { recursive: true });
+  await fs.writeFile(store.voicePath(voice), "GGUF声");
+  await store.saveCharacter({ id: "m-2", name: "声の人", voice: { file: voice, caption: "", manner: "" } });
+  await backup.create(file);
+  assert.equal(await formatOf(), 2);
+  for (const way of ["replace", "merge"]) {
+    const to = await open(t);
+    await to.backup.open(file);
+    await to.backup[way]();
+    assert.equal(await fs.readFile(to.store.voicePath(voice), "utf8"), "GGUF声", way);
+    assert.equal((await to.store.getCharacter("m-2")).voice.file, voice, way);
+  }
 });

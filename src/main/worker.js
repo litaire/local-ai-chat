@@ -8,6 +8,7 @@ import { Gemma4ToolChatWrapper, cleanQuery } from "./gemma4.js";
 import { attachedFiles, toPrompt } from "./history.js";
 import { CHAT_IMAGE_PROMPT, PLAN_SCHEMA, imageRecord, isEcho } from "./image-plan.js";
 import { projectFilesPrompt, projectInstructions } from "./project.js";
+import { SPOKEN_PROMPT } from "./speech-text.js";
 import { IMAGE_ANSWER_PROMPT, IMAGE_GUIDE_PROMPT } from "./image-request.js";
 import { MEMORY_EDIT_PROMPT, MEMORY_OFF_PROMPT, memoryPrompt } from "./memory.js";
 import { COMPACT_AT, COMPACT_TO, SUMMARY_PROMPT, SUMMARY_SCHEMA, compactUntil, formatSummary, listRequests, splitTranscript, summaryPrompt, summaryQuestion, transcript } from "./summary.js";
@@ -189,7 +190,7 @@ async function summarizeMessages({ model, context, sequence }, { messages, previ
   return summary;
 }
 
-async function generate({ id, messages, settings, modelPath, textTools, folders, project, character, web, browser, memory, imageTopic, summary }) {
+async function generate({ id, messages, settings, modelPath, textTools, folders, project, character, web, browser, memory, imageTopic, summary, spoken }) {
   if (generating) throw new Error("別の回答を生成中です");
   const controller = new AbortController();
   generating = { id, controller };
@@ -257,6 +258,7 @@ async function generate({ id, messages, settings, modelPath, textTools, folders,
         memory?.off && MEMORY_OFF_PROMPT,
         summaryText && summaryPrompt(summaryText),
         character ? characterPrompt(character, messages) : leftCharacterPrompt(messages),
+        spoken && SPOKEN_PROMPT,
         { guide: IMAGE_GUIDE_PROMPT, answer: IMAGE_ANSWER_PROMPT }[imageTopic],
         imageRecord(messages),
       ].filter(Boolean).join("\n\n");
