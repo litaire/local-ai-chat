@@ -2163,14 +2163,26 @@ function renderCharacter() {
   renderCharacterAdvice();
 }
 
-/** キャラクターにおすすめのモデルがあり、別のモデルを使っているときに知らせる。 */
+/** 口調が安定しているモデル。すすめる順。 */
+const STEADY_MODELS = ["gemma4-12b", "qwen35-9b", "nemo-aurora", "gemma4-e4b", "qwen35-4b", "gemma4-e2b"];
+
+/** キャラクターにおすすめのモデルがあり、別のモデルを使っているときと、口調が崩れやすいモデルを使っているときに知らせる。 */
 function renderCharacterAdvice() {
   const character = currentCharacter();
   const file = models.find((m) => m.file === character?.modelFile)?.file;
-  $("character-advice").hidden = !file || file === settings.modelFile;
+  const weak = Boolean(character && findInCatalog(settings.modelFile)?.weakAtCharacter);
+  const recommended = file !== settings.modelFile ? file : null;
+  $("character-advice").hidden = !weak && !recommended;
   if ($("character-advice").hidden) return;
-  $("character-advice").replaceChildren(el("span", { textContent: `${character.name}のおすすめのモデルは${modelLabel(file)}です。` }),
-    el("button", { textContent: "切り替える", onclick: () => selectModel(file) }));
+  if (!weak) {
+    return $("character-advice").replaceChildren(el("span", { textContent: `${character.name}のおすすめのモデルは${modelLabel(recommended)}です。` }),
+      el("button", { textContent: "切り替える", onclick: () => selectModel(recommended) }));
+  }
+  const better = recommended && !findInCatalog(recommended)?.weakAtCharacter ? recommended
+    : STEADY_MODELS.map((id) => models.find((m) => findInCatalog(m.file)?.id === id)).find(Boolean)?.file;
+  const name = better ? modelLabel(better) : "Gemma 4 12B";
+  $("character-advice").replaceChildren(el("span", { textContent: `${shortModelName(settings.modelFile)}は、キャラクターの口調が崩れやすいモデルです。` }),
+    el("button", { textContent: better ? `${name}に切り替える` : `${name}を入れる`, onclick: () => (better ? selectModel(better) : openModels("chat")) }));
 }
 
 /** 新しいチャットの画面で、話す相手を選ぶ。 */
