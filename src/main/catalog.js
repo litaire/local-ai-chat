@@ -1,5 +1,6 @@
 // おすすめモデル。sizeGB は配布ページ記載のおおよそのサイズ。weakAtSearch は、検索の機能を自分では呼び出せないモデル。
 // textTools は、ツールを文章の形で呼び出させるモデル（dolphin.js）。browser は、ブラウザ操作がうまく動くことを確かめたモデル。
+// weakAtCharacter は、キャラクターの口調が崩れやすいモデル。exampleTurns は、会話例をやりとりの形でも渡すと、口調が出やすくなるモデル。
 // temperature は、そのモデルだけのおすすめの値。warning は、使う前に確認してもらう注意書き。
 export const CATALOG = [
   {
@@ -28,7 +29,7 @@ export const CATALOG = [
     description: "VRAM 12GB以上のPC向け。日本語の品質と速度のバランスがよい",
   },
   {
-    id: "gpt-oss-20b", name: "gpt-oss 20B", tier: "最上位", sizeGB: 11.6, license: "Apache 2.0",
+    id: "gpt-oss-20b", weakAtCharacter: true, exampleTurns: true, name: "gpt-oss 20B", tier: "最上位", sizeGB: 11.6, license: "Apache 2.0",
     uri: "hf:unsloth/gpt-oss-20b-GGUF:Q4_K_M",
     description: "VRAM 16GB向け。OpenAIの公開モデル。推論や計算が得意",
   },
@@ -45,7 +46,7 @@ export const CATALOG = [
   },
   {
     // v1.3は、元のモデルが壊れていて文章にならない（2026-12-25に2つの配布元で確認）
-    id: "nemo-rpmax", weakAtSearch: true, name: "Mistral Nemo 12B RPMax v1.2", tier: "創作・ロールプレイ", sizeGB: 7.5, license: "Apache 2.0",
+    id: "nemo-rpmax", weakAtSearch: true, weakAtCharacter: true, name: "Mistral Nemo 12B RPMax v1.2", tier: "創作・ロールプレイ", sizeGB: 7.5, license: "Apache 2.0",
     licenseUrl: "https://huggingface.co/ArliAI/Mistral-Nemo-12B-ArliAI-RPMax-v1.2",
     uri: "hf:ArliAI/Mistral-Nemo-12B-ArliAI-RPMax-v1.2-GGUF:Q4_K_M",
     description: "言い回しの繰り返しを減らした、物語や役になりきる会話向け。英語が中心で、日本語も使える。VRAM 12GB以上のPC向けで、8GBでは遅くなる",
