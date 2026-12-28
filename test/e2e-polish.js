@@ -219,14 +219,14 @@ assert.equal(await page.inputValue("#model-select"), GEMMA);
 // ダウンロード済みのモデルは、一覧から使える
 await page.click("#open-models");
 const row = (name) => page.locator("#catalog .model", { hasText: name });
-assert.equal(await row("Gemma 4 12B").locator("button").innerText(), "使用中");
+assert.equal(await row(/^Gemma 4 12B(?! heretic)/).locator("button").innerText(), "使用中");
 assert.equal(await row("Gemma 4 E2B").locator("button").innerText(), "ダウンロード");
 await row("RPMax").locator("button").scrollIntoViewIfNeeded();
 await shot("models");
 await row("RPMax").locator("button").click();
 await page.waitForFunction((file) => document.getElementById("model-select").value === file, RPMAX);
 assert.equal(await row("RPMax").locator("button").innerText(), "使用中");
-await row("Gemma 4 12B").locator("button").click();
+await row(/^Gemma 4 12B(?! heretic)/).locator("button").click();
 await page.keyboard.press("Escape");
 
 // 設定のタブを変えても、画面の大きさと位置が変わらない

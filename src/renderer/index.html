@@ -280,10 +280,10 @@
             <button type="button" id="voice-make"></button>
           </details>
           <details id="voice-record"><summary>録音から作る</summary>
-            <p class="note">30秒以上の、雑音の少ない声がおすすめです。話し方もまねるので、キャラクターらしく話すと近づきます。使うのは120秒までで、録音そのものは残しません。</p>
+            <p class="note">30秒以上の、雑音の少ない声がおすすめです。話し方もまねるので、キャラクターらしく話すと近づきます。使うのは120秒までで、録音そのものは残しません。BGMや雑音は、録音の後で取り除けます。</p>
             <label class="switch"><input type="checkbox" id="voice-consent"> 自分の声か、本人の許可を得た声、または利用が許可された素材です</label>
             <div class="row"><button type="button" id="voice-file">音声ファイルを選ぶ</button><button type="button" id="voice-microphone"></button><button type="button" id="voice-playback"></button></div>
-            <p id="voice-playback-hint" class="note">「PCで再生中の音」は、押してから動画などを再生します。通知音やBGMも入るので、1人の声だけが流れる場面が向いています。</p>
+            <p id="voice-playback-hint" class="note">「PCで再生中の音」は、押してから動画などを再生します。通知音なども入るので、1人の声だけが流れる場面が向いています。</p>
             <input id="voice-file-input" type="file" accept="audio/*,.wav,.mp3,.m4a,.ogg,.flac" hidden>
             <meter id="voice-level" min="0" max="1" aria-label="声の大きさ" hidden></meter>
             <p id="voice-script" hidden>読む文の例（自由に話してもかまいません）<br>「おはよう！今日はすごくいい天気だね。せっかくだから、駅前の新しいパン屋さんまで散歩に行かない？焼きたてのメロンパンが、とってもおいしいんだって。えっ、もうお昼を食べちゃったの？ふふっ、それなら公園でのんびりしようか。昨日読んだ本がすごくおもしろくて、つい夜ふかししちゃったんだ。今度、貸してあげるね。それじゃあ、また明日。約束だよ！」</p>
@@ -292,7 +292,13 @@
               <label>始まり: <output id="range-from-out"></output><input id="range-from" type="range" min="0" step="0.1"></label>
               <label>終わり: <output id="range-to-out"></output><input id="range-to" type="range" min="0" step="0.1"></label>
               <div class="row"><button type="button" id="range-play"></button><button type="button" id="range-set-from">今の位置から使う</button><button type="button" id="range-set-to">今の位置まで使う</button></div>
-              <div class="row"><button type="button" id="range-make" class="primary"></button><button type="button" id="range-discard">録音を捨てる</button></div>
+              <div id="music" role="group" aria-label="BGMの除去">
+                <button type="button" id="music-remove">BGMを取り除く</button>
+                <p id="music-hint" class="note"></p>
+                <div id="music-busy" class="row"><progress id="music-progress" max="1" aria-label="BGMの除去の進み具合"></progress><span id="music-state"></span><button type="button" id="music-cancel">やめる</button></div>
+                <div id="music-compare" class="row"><span>BGMを</span><label class="switch"><input type="radio" name="music" value="before"> 取り除く前</label><label class="switch"><input type="radio" name="music" value="after"> 取り除いた後</label></div>
+              </div>
+              <div class="row"><button type="button" id="range-make" class="primary"></button><button type="button" id="range-discard">この音を捨てる</button></div>
             </div>
           </details>
           <p id="voice-note" role="status"></p>

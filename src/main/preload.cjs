@@ -13,7 +13,7 @@ const methods = [
   "inspectStorage", "removeStrayImages", "removeLeftovers", "removePrevious", "notifyDone",
   "checkUpdate", "downloadUpdate", "cancelUpdate", "applyUpdate",
   "planImage", "mergeRequests", "readIntent", "makeTitle", "summarizeChat", "makeImage", "getImage", "listImages", "getThumbnail", "saveImage", "showImage", "listImageModels", "downloadImageModel", "cancelImageDownload", "deleteImageModel",
-  "listVoiceModels", "downloadVoiceModel", "cancelVoiceDownload", "deleteVoiceModel", "describeVoice", "recordVoice", "draftVoice", "dropVoice", "allowPlaybackCapture", "removeUnusedVoices",
+  "listVoiceModels", "downloadVoiceModel", "cancelVoiceDownload", "deleteVoiceModel", "describeVoice", "recordVoice", "draftVoice", "dropVoice", "allowPlaybackCapture", "removeMusic", "cancelRemoveMusic", "removeUnusedVoices",
   "speak", "stopSpeaking", "startListening", "hear", "stopListening",
 ];
 
