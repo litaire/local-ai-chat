@@ -212,7 +212,12 @@ PCの中だけで動くChatGPT風アプリ（Electron + node-llama-cpp / llama.c
 - 声はキャラクターごとに登録し（`voice`）、`voices/` に見本から作った小さいファイルだけを置く。録音そのものは残さない。どのキャラクターも使わない声は、保存したとき、編集画面を閉じたとき、起動したときに消す
 - 言葉の説明から作るときは、決まった文を話させてから、それを見本にする。説明だけで毎回読ませると、文ごとに声が変わるため
 - 録音から作る前に、自分の声か、許可を得た声であることを確かめる。読み上げのモデルの使用条件でも、同意のない声の複製は禁止されている
-- PCで再生中の音からも作れる（`openPlayback`）。`getDisplayMedia` に、既定の出力先の音（Electronの `loopback`。Windowsのみ）を渡す。許可の確認に印を付けて押した直後の1回だけ許し（`allowPlaybackCapture`）、映像はアプリ自身のウィンドウを渡してすぐに止める。120秒で止まり、使う範囲を波形と再生で選ぶ（`src/renderer/sample.js`）。録音はメモリの中だけに置き、編集画面を閉じると消える。URLからのダウンロードはしない
+- PCで再生中の音からも作れる（`openPlayback`）。`getDisplayMedia` に、既定の出力先の音（Electronの `loopback`。Windowsのみ）を渡す。許可の確認に印を付けて押した直後の1回だけ許し（`allowPlaybackCapture`）、映像はアプリ自身のウィンドウを渡してすぐに止める。120秒で止まる。URLからのダウンロードはしない
+- マイク、音声ファイル、再生中の音のどれも、使う範囲を波形と再生で選んでから作る（`src/renderer/sample.js`）。音はメモリの中だけに置き、編集画面を閉じると消える
+- 選んだ範囲から、BGMや雑音を取り除ける（`src/main/separate.js`）。モデルはMel-Band RoFormer Kim（MIT、ONNXのfp16、464MB。学習データは不明）で、「声の会話」とは別にダウンロードする。`onnxruntime-node`（MIT）を別プロセス（`separate-worker.js`）で動かし、1回ごとに終わらせてメモリを空ける。前後の音を聞き比べて、使う方を選ぶ。どちらの音も保存しない
+  - CPUだけで動かし、VRAMは使わない。4コアのCPUで、録音の長さの約2倍の時間と、約3.2GBのメモリを使う。8秒ずつ、0.8秒重ねて処理する
+  - 声より5dB小さいBGMを混ぜた音で、声だけの音との差（SI-SDR）は5dBから約22dBに良くなった。BGMが残ったまま声を作ると、読み上げの間にも音が残る。歌の声は残ることがある
+  - インストーラーには、CPUで動かすのに要るファイルだけを入れる（`scripts/build-win.sh`）
 - 会話の中でも作れる。「声を作って」「もう少し低く」などの頼みは、モデルに任せず `src/main/voice-request.js` で見分ける。会話用のモデルには、声の説明を考えることだけを頼む。案は返事の `voice` に記録し、「この声にする」を押すまでキャラクターの声は変えない。案の声のファイルは、アプリを閉じるまで残す（`store.keptVoices`）。「ゆっくり話して」「声を小さく」は、作り直さずに設定の速さと音量を変える
 - 声の話をしたときだけ、声の機能があることをキャラクターに伝える（`voicePrompt`）。伝えないと「声はない」と答えるため
 - 返事は、書いている途中から文ごとに読む（`src/main/speech-text.js`）。コード、URL、記号、絵文字は読まない。角括弧と山括弧は、モデルが演技の指示として読むため除く
@@ -223,6 +228,7 @@ PCの中だけで動くChatGPT風アプリ（Electron + node-llama-cpp / llama.c
 - `xvfb-run -a node test/e2e-voice.js 声のモデルのフォルダ 話し声.wav` … 画面テスト。`speech` とモデルは実物を使い、`LOCALCHAT_SPEECH_DIR` に `speech` のフォルダを指定する
 - `xvfb-run -a node test/e2e-voice-chat.js 声のモデルのフォルダ` … 会話の中で声を作る画面テスト。`LOCALCHAT_SPEECH_DIR` は上と同じ
 - `xvfb-run -a node test/e2e-capture.js 声のモデルのフォルダ 話し声.wav [limit]` … 再生中の音から作る画面テスト。先に `pulseaudio --start` と `pactl load-module module-null-sink sink_name=out` を行い、`out` を既定の出力先にする。`limit` を付けると、120秒で止まることを確かめる
+- `xvfb-run -a node test/e2e-separate.js 声のモデルのフォルダ mel-roformer.fp16.onnx BGM入りの声.wav` … BGMを取り除いて声を作る画面テスト。`LOCALCHAT_SPEECH_DIR` は上と同じ
 
 ## GPUとモデルの読み込み
 

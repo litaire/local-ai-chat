@@ -14,6 +14,8 @@ npm ci --omit=dev --os=win32 --cpu=x64 --ignore-scripts --no-audit --no-fund
 rm -rf node_modules/@node-llama-cpp/{win-x64-cuda,win-x64-cuda-ext,win-arm64}
 # PDFは文字を取り出すだけなので、描画用の部品とデータは除く
 rm -rf node_modules/@napi-rs node_modules/pdfjs-dist/{build,web,types,image_decoders,wasm,iccs,standard_fonts} node_modules/pdfjs-dist/legacy/build/{*.map,*.min.mjs,*.d.mts,pdf.sandbox.mjs,pdf.renderer.mjs}
+# BGMの除去はCPUで動かすので、GPU用の部品と、ほかのOSの分は除く
+rm -rf node_modules/onnxruntime-node/bin/napi-v6/{darwin,linux,win32/arm64,win32/x64/DirectML.dll,win32/x64/dxcompiler.dll}
 # 画像を作る stable-diffusion.cpp の公式ビルド（Vulkan版）。使わないサーバーなどは除く
 sd_url=https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1307-0a45f1e/sd-master-0a45f1e-bin-win-vulkan-x64.zip
 sd_sha256=c5243240d92027d2b59e835e8e863d83bfad5494b2ba551707189767ef56b8f8

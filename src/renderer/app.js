@@ -1837,6 +1837,11 @@ api.onEngineEvent((event) => {
     onBrowserEvent(event);
   } else if (event.type === "backup") {
     $("backup-progress").value = event.progress;
+  } else if (event.type === "separate") {
+    if (removing) {
+      removing.progress = event.progress;
+      renderMusic();
+    }
   } else if (event.type === "voice-chunk") {
     reader.receive(event);
   } else if (event.type === "voice-heard") {
@@ -2149,7 +2154,8 @@ const formatGB = (bytes) => `${(bytes / GB).toFixed(1)}GB`;
 const formatSize = (bytes) => (bytes >= GB / 10 ? formatGB(bytes) : bytes >= 1e5 ? `${(bytes / 1e6).toFixed(1)}MB` : `${Math.ceil(bytes / 1e3)}KB`);
 
 /* ---------- 声のモデル ---------- */
-const voiceReady = () => voiceModels.some((m) => m.installed);
+const voiceModelReady = (id) => Boolean(voiceModels.find((m) => m.id === id)?.installed);
+const voiceReady = () => voiceModelReady("voice");
 
 function renderVoiceModels() {
   $("voice-models").replaceChildren(...voiceModels.map((model) => modelFilesNode(model, {
@@ -2314,6 +2320,7 @@ async function selectImageModel(id) {
 }
 
 function updateProgress({ id, totalSize, downloadedSize }) {
+  if (id === "separate") renderMusic();
   const bar = $(`progress-${id}`);
   if (!bar || !totalSize) return;
   bar.value = downloadedSize / totalSize;
@@ -2650,7 +2657,7 @@ function editCharacter(character, focus = "name") {
 }
 
 async function saveCharacter() {
-  if (capture && !capture.used && !await ask("録音した音から、まだ声を作っていません。録音を捨てて保存しますか？")) return;
+  if (capture && !capture.used && !await ask("用意した音から、まだ声を作っていません。その音を捨てて保存しますか？")) return;
   try {
     await api.saveCharacter({ ...editedCharacter(), id: editing.id });
   } catch (error) {
@@ -2813,7 +2820,8 @@ function bindCharacterEvents() {
 /* ---------- キャラクターの声の登録 ---------- */
 let recording = null;    // { source, cancel, finish } 録音している間だけ。source は "microphone" か "playback"
 let opening = false;     // 録音の準備をしている間
-let capture = null;      // PCの音の録音。{ pcm, seconds, from, to, heights, used } 声を作り終えるか、編集画面を閉じるまで、メモリの中だけに置く
+let capture = null;      // 録音した音か、選んだ音声ファイル。{ pcm, seconds, from, to, heights, used, clean, useClean } clean は、BGMを取り除いた音 { pcm, from, to, heights }。編集画面を閉じるまで、メモリの中だけに置く
+let removing = null;     // { startedAt, progress } BGMを取り除いている間だけ
 const rangePlayer = new RangePlayer();
 const SAMPLE_RATE = 48000;
 const MIN_SAMPLE_SECONDS = 5;
@@ -2838,7 +2846,7 @@ function renderCharacterVoice() {
   $("voice-try").hidden = $("voice-clear").hidden = $("voice-manner-box").hidden = !voice;
   $("voice-try").textContent = reader.owner === VOICE_TRIAL ? "止める" : "試し聞き";
   $("voice-make").textContent = voice?.caption && voice.caption === $("voice-caption").value.trim() ? "同じ説明で別の声にする" : "この説明で声を作る";
-  const busy = makingVoice || opening || Boolean(recording);
+  const busy = makingVoice || opening || Boolean(recording) || Boolean(removing);
   const consent = $("voice-consent").checked;
   for (const [source, label] of [["microphone", "マイクで録音する"], ["playback", "PCで再生中の音を録音する"]]) {
     const active = recording?.source === source;
@@ -2850,7 +2858,7 @@ function renderCharacterVoice() {
   for (const id of ["voice-make", "voice-try", "voice-clear", "character-save"]) $(id).disabled = busy;
   $("voice-file").disabled = busy || !consent;
   $("voice-range").hidden = !capture;
-  for (const id of ["range-from", "range-to", "range-play", "range-discard"]) $(id).disabled = busy;
+  for (const id of ["range-from", "range-to", "range-play", "range-discard", "music-remove"]) $(id).disabled = busy;
   $("range-make").disabled = busy || !consent;
   renderRange();
 }
@@ -2947,8 +2955,7 @@ async function startRecording(source) {
       close();
       const pcm = new Uint8Array(await new Blob(chunks).arrayBuffer());
       if (editing !== target || !$("character-dialog").open) return;
-      if (playback) pickRange(new Int16Array(pcm.buffer));
-      else makeVoice(() => api.recordVoice({ pcm, rate: SAMPLE_RATE }));
+      pickRange(new Int16Array(pcm.buffer), playback ? "Windowsの音の出力先と音量" : "マイクの音量");
     },
   };
   $("voice-level").hidden = false;
@@ -2958,16 +2965,17 @@ async function startRecording(source) {
   showVoiceNote();
 }
 
-/* ---------- PCの音の録音から、声に使う範囲を選ぶ ---------- */
-function pickRange(pcm) {
+/* ---------- 録音や音声ファイルから、声に使う範囲を選ぶ ---------- */
+/** toCheck は、音が入っていなかったときに確認してもらうこと。音声ファイルなら空。 */
+function pickRange(pcm, toCheck = "") {
   const seconds = Math.min(MAX_SAMPLE_SECONDS, pcm.length / SAMPLE_RATE);
   const found = soundRange(pcm, SAMPLE_RATE);
-  if (!found) return setVoiceNote("音が入っていませんでした。Windowsの音の出力先と音量を確認して、もう一度録音してください。", true);
-  if (seconds < MIN_SAMPLE_SECONDS) return setVoiceNote(`${MIN_SAMPLE_SECONDS}秒以上録音してください（30秒以上がおすすめです）`, true);
-  capture = { pcm, seconds, ...found, heights: waveform(pcm, 240), used: false };
+  if (!found) return setVoiceNote(toCheck ? `音が入っていませんでした。${toCheck}を確認して、もう一度録音してください。` : "この音声ファイルには、音が入っていません。", true);
+  if (seconds < MIN_SAMPLE_SECONDS) return setVoiceNote(`${MIN_SAMPLE_SECONDS}秒以上の音声を使ってください（30秒以上がおすすめです）`, true);
+  capture = { pcm, seconds, ...found, heights: waveform(pcm, 240), used: false, clean: null, useClean: false };
   for (const id of ["range-from", "range-to"]) $(id).max = seconds;
   moveRange("to", found.to);
-  setVoiceNote("録音しました。再生しながら、1人の声だけが入っている範囲を選んでください。");
+  setVoiceNote(`${toCheck ? "録音しました" : "読み込みました"}。再生しながら、1人の声だけが入っている範囲を選んでください。`);
   $("range-make").scrollIntoView({ block: "nearest" });
 }
 
@@ -2978,9 +2986,82 @@ function moveRange(edge, seconds) {
   renderCharacterVoice();
 }
 
+/** BGMを取り除いた範囲の中だけを使っているか。 */
+const isCleaned = () => Boolean(capture?.clean) && capture.from >= capture.clean.from && capture.to <= capture.clean.to;
+/** 再生と声作りに使う音。 */
+const usedSound = () => (capture.useClean && isCleaned() ? capture.clean : capture);
+
+function renderMusic() {
+  if (!capture) return;
+  const download = downloading.get("separate");
+  const active = Boolean(removing || download);
+  const cleaned = isCleaned();
+  $("music-remove").hidden = $("music-hint").hidden = active || cleaned;
+  $("music-hint").textContent = !voiceModelReady("separate") ? "BGMが入っている録音向けです。初めて使うときに、専用のモデル（約464MB）をダウンロードします。"
+    : capture.clean ? "取り除いた範囲の外が入っています。もう一度取り除くか、範囲を狭めてください。" : "BGMが入っている録音向けです。先に、使う範囲を選んでください。";
+  $("music-busy").hidden = !active;
+  $("music-compare").hidden = active || !cleaned;
+  for (const input of document.getElementsByName("music")) {
+    input.checked = (input.value === "after") === capture.useClean;
+    input.disabled = makingVoice;
+  }
+  if (removing) {
+    const { startedAt, progress } = removing;
+    $("music-progress").value = progress;
+    const left = Math.ceil((Date.now() - startedAt) / 1000 * (1 / progress - 1));
+    $("music-state").textContent = progress ? `取り除いています（あと約${left}秒）` : "取り除いています…";
+  } else if (download) {
+    $("music-progress").value = download.totalSize ? download.downloadedSize / download.totalSize : 0;
+    $("music-state").textContent = download.totalSize ? `モデルをダウンロード中 ${formatSize(download.downloadedSize)} / ${formatSize(download.totalSize)}` : "モデルをダウンロードする準備をしています…";
+  }
+}
+
+/** 選んだ範囲からBGMを取り除く。初めてなら、先にモデルをダウンロードする。 */
+async function removeMusic() {
+  const source = capture;
+  setVoiceNote("");
+  if (!voiceModelReady("separate")) {
+    await changeVoiceModel("separate", () => api.downloadVoiceModel("separate"), { downloads: true });
+    if (capture !== source) return;
+    if (!voiceModelReady("separate")) return setVoiceNote(voiceModels.find((m) => m.id === "separate").error ?? "", true);
+    if (removing || makingVoice) return;
+  }
+  rangePlayer.stop();
+  const { from, to } = source;
+  const [first, last] = [from, to].map((seconds) => Math.round(seconds * SAMPLE_RATE));
+  const part = source.pcm.slice(first, last);
+  const run = removing = { startedAt: Date.now(), progress: 0 };
+  renderCharacterVoice();
+  try {
+    const voice = await api.removeMusic({ pcm: new Uint8Array(part.buffer), rate: SAMPLE_RATE });
+    if (capture !== source || !voice) return;
+    const cleaned = new Int16Array(voice.slice().buffer);
+    if (!soundRange(cleaned, SAMPLE_RATE)) return setVoiceNote("この範囲には、人の声が見つかりませんでした。", true);
+    const pcm = source.pcm.slice();
+    pcm.set(cleaned, first);
+    source.clean = { pcm, from, to, heights: waveform(pcm, 240) };
+    source.useClean = true;
+    setVoiceNote("BGMを取り除きました。前と後を切り替えて再生し、聞き比べてください。");
+  } catch (error) {
+    if (capture === source) setVoiceNote(error.message, true);
+  } finally {
+    if (removing === run) removing = null;
+    renderCharacterVoice();
+  }
+}
+
+/** 取り除く前と後を切り替える。再生中なら、同じ位置から続ける。 */
+function compareMusic(useClean) {
+  capture.useClean = useClean;
+  if (rangePlayer.playing) playFrom(rangePlayer.position);
+  else renderRange();
+}
+
 function renderRange() {
   if (!capture) return;
-  const { from, to, seconds, heights } = capture;
+  renderMusic();
+  const { from, to, seconds } = capture;
+  const { heights } = usedSound();
   for (const [id, value] of [["range-from", from], ["range-to", to]]) {
     $(id).value = value;
     $(`${id}-out`).textContent = `${value.toFixed(1)}秒`;
@@ -3018,8 +3099,12 @@ function playRange() {
     rangePlayer.stop();
     return renderRange();
   }
+  playFrom(capture.from);
+}
+
+function playFrom(from) {
   reader.stop();
-  rangePlayer.play(capture.pcm, SAMPLE_RATE, { from: capture.from, to: capture.to, onEnd: renderRange });
+  rangePlayer.play(usedSound().pcm, SAMPLE_RATE, { from, to: capture.to, onEnd: renderRange });
   const follow = () => {
     if (!rangePlayer.playing) return;
     renderRange();
@@ -3030,7 +3115,7 @@ function playRange() {
 
 function makeFromRange() {
   const source = capture;
-  const pcm = source.pcm.slice(Math.round(source.from * SAMPLE_RATE), Math.round(source.to * SAMPLE_RATE));
+  const pcm = usedSound().pcm.slice(Math.round(source.from * SAMPLE_RATE), Math.round(source.to * SAMPLE_RATE));
   return makeVoice(async () => {
     const voice = await api.recordVoice({ pcm: new Uint8Array(pcm.buffer), rate: SAMPLE_RATE });
     source.used = true;
@@ -3038,9 +3123,27 @@ function makeFromRange() {
   });
 }
 
+async function openSoundFile(file) {
+  const target = editing;
+  opening = true;
+  discardCapture();
+  setVoiceNote("読み込んでいます…");
+  renderCharacterVoice();
+  try {
+    const { pcm } = await decodeSound(file, { rate: SAMPLE_RATE, maxSeconds: MAX_SAMPLE_SECONDS });
+    if (editing === target && $("character-dialog").open) pickRange(new Int16Array(pcm.buffer));
+  } catch (error) {
+    if (editing === target) setVoiceNote(error.message, true);
+  } finally {
+    opening = false;
+    renderCharacterVoice();
+  }
+}
+
 function discardCapture() {
   rangePlayer.stop();
   capture = null;
+  if (removing) api.cancelRemoveMusic().catch(() => {});
 }
 
 /* ---------- 読み上げと、声での会話 ---------- */
@@ -3174,7 +3277,7 @@ function bindVoiceEvents() {
   $("voice-file-input").onchange = async (event) => {
     const [file] = event.target.files;
     event.target.value = ""; // 同じファイルを選び直せるようにする
-    if (file) await makeVoice(async () => api.recordVoice(await decodeSound(file, { maxSeconds: MAX_SAMPLE_SECONDS })));
+    if (file) await openSoundFile(file);
   };
   for (const source of ["microphone", "playback"]) $(`voice-${source}`).onclick = () => (recording ? recording.finish() : startRecording(source));
   for (const edge of ["from", "to"]) {
@@ -3183,6 +3286,9 @@ function bindVoiceEvents() {
   }
   $("range-play").onclick = playRange;
   $("range-make").onclick = makeFromRange;
+  $("music-remove").onclick = removeMusic;
+  $("music-cancel").onclick = () => (removing ? api.cancelRemoveMusic() : api.cancelVoiceDownload());
+  for (const input of document.getElementsByName("music")) input.onchange = () => compareMusic(input.value === "after");
   $("range-discard").onclick = () => {
     discardCapture();
     setVoiceNote("");
@@ -3933,7 +4039,7 @@ async function refreshStorage() {
     el("h3", { textContent: `画像のモデル（${formatSize(usage.imageModels)}）` }),
     ...(installed.length ? installed.map((m) => row(m.name, [m.id === currentImageModel()?.id && "使用中", usage.freed[m.id] < m.size && `ほかのモデルとの共用分を除くと、${formatSize(usage.freed[m.id])}空きます`].filter(Boolean).join("・"), m.size, remove(m.name, () => after(() => removeImageModel(m)))))
       : [el("p", { className: "note", textContent: "まだありません" })]),
-    ...(voiceReady() ? [el("h3", { textContent: `声のモデル（${formatSize(usage.voiceModels)}）` }), ...voiceModels.filter((m) => m.installed).map((m) => row(m.name, "", m.size, remove(m.name, () => after(async () => {
+    ...(usage.voiceModels ? [el("h3", { textContent: `声のモデル（${formatSize(usage.voiceModels)}）` }), ...voiceModels.filter((m) => m.installed).map((m) => row(m.name, "", m.size, remove(m.name, () => after(async () => {
       if (await ask(`「${m.name}」のモデルを削除しますか？ キャラクターに登録した声は残ります。`)) await changeVoiceModel(m.id, () => api.deleteVoiceModel(m.id));
     }))))] : []),
     el("h3", { textContent: "画像と会話" }),

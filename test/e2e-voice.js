@@ -104,12 +104,16 @@ await text("#voice-note", "録音中 7秒");
 await shot("character-record");
 step("マイクの録音から声を作る");
 await page.click("#voice-microphone");
+await text("#voice-note", "録音しました");
+await page.click("#range-make");
 await text("#voice-note", "声ができました");
 await page.click("#voice-try"); // 止める
 await page.setInputFiles("#voice-file-input", { name: "だめ.wav", mimeType: "audio/wav", buffer: Buffer.from("ただの文章") });
 await text("#voice-note", "読めません");
 step("音声ファイルから声を作る");
 await page.setInputFiles("#voice-file-input", sample);
+await text("#voice-note", "読み込みました");
+await page.click("#range-make");
 await text("#voice-note", "声ができました");
 await text("#voice-try", "止める");
 await page.fill("#voice-manner", "落ち着いて、やわらかく話す");

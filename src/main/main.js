@@ -30,14 +30,15 @@ import {
 } from "./memory.js";
 import { MAX_NEGATIVE, splitItems } from "./negative.js";
 import { runProjectTool } from "./project.js";
+import { Separator } from "./separator.js";
 import { Storage } from "./storage.js";
 import { Store } from "./store.js";
 import { TITLE_PROMPT, TITLE_SCHEMA, cleanTitle, titleQuestion } from "./title.js";
 import { Updater, isNewer } from "./update.js";
 import { ModelFiles } from "./model-files.js";
-import { VOICE_MODELS } from "./voice-models.js";
+import { SEPARATE_FILE, VOICE_MODELS } from "./voice-models.js";
 import { VOICE_CAPTION_PROMPT, VOICE_CAPTION_SCHEMA, voiceCaptionQuestion } from "./voice-request.js";
-import { Voice, fitsGpu } from "./voice.js";
+import { MAX_SAMPLE_SECONDS, Voice, fitsGpu } from "./voice.js";
 import { fallbackRequest, searchRequest } from "./web-request.js";
 import { WebTools, hasLocalData, knownUrls } from "./web.js";
 
@@ -52,6 +53,7 @@ let window = null;
 const store = new Store(app.getPath("userData"));
 const engine = new Engine();
 const documents = new DocumentReader(() => utilityProcess.fork(path.join(here, "document-worker.js"), [], { serviceName: "document-reader" }));
+const separator = new Separator(() => utilityProcess.fork(path.join(here, "separate-worker.js"), [], { serviceName: "voice-separator" }));
 const downloader = new Engine(); // モデルの切り替えで engine を再起動しても、ダウンロードは続ける
 const updater = new Updater({ fetch: (url, options) => net.fetch(url, options), dir: path.join(app.getPath("userData"), "updates") });
 const imageMaker = new ImageMaker({
@@ -266,6 +268,10 @@ async function chooseVoiceDevice() {
 
 async function requireVoice() {
   if (!await voiceModels.isInstalled("voice")) throw new Error("声のモデルがありません。「モデル」の「声」からダウンロードしてください。");
+}
+
+function checkRate(rate) {
+  if (!Number.isInteger(rate) || rate < 8000 || rate > 96000) throw new Error("この音声は使えません");
 }
 
 /** 文を1つ読み上げる。音は voice-chunk で届ける。speech は、どの読み上げの分かを画面側で見分けるための番号。 */
@@ -907,6 +913,7 @@ const api = {
   downloadVoiceModel: (id) => downloadFiles(voiceModels, id),
   cancelVoiceDownload: () => voiceModels.cancelDownload(),
   deleteVoiceModel: async (id) => {
+    separator.cancel();
     voice.stopListening();
     await voice.unload();
     await voiceModels.remove(id);
@@ -942,9 +949,17 @@ const api = {
   /** 録音から、キャラクターの声を作る。録音そのものは残さない。 */
   recordVoice: async ({ pcm, rate }) => {
     await requireVoice();
-    if (!Number.isInteger(rate) || rate < 8000 || rate > 96000) throw new Error("この音声は使えません");
+    checkRate(rate);
     return { file: await voice.voiceFromRecording({ pcm: Buffer.from(pcm), rate }), caption: "" };
   },
+  /** 録音（16ビット、1チャンネル）からBGMを取り除き、話し声だけを返す。やめたときは null。どちらの音もファイルには残さない。 */
+  removeMusic: async ({ pcm, rate }) => {
+    if (!await voiceModels.isInstalled("separate")) throw new Error("「BGMの除去」のモデルをダウンロードしてください");
+    checkRate(rate);
+    if (!pcm.length || pcm.length % 2 || pcm.length / 2 / rate > MAX_SAMPLE_SECONDS + 1) throw new Error("この音声は使えません");
+    return separator.run({ model: voiceModels.path(SEPARATE_FILE), pcm, rate, onProgress: (progress) => notify({ type: "separate", progress }) });
+  },
+  cancelRemoveMusic: () => separator.cancel(),
   /** 使ってよい声だと確かめた後に呼ぶ。続けて1回だけ、PCで鳴っている音を録音できる。 */
   allowPlaybackCapture: async ({ consent }) => {
     await requireVoice();
@@ -1072,6 +1087,7 @@ app.on("will-quit", (event) => {
 app.on("before-quit", () => {
   imageRun?.controller.abort();
   documents.dispose();
+  separator.cancel();
   voice.dispose();
   engine.dispose();
   downloader.dispose();
