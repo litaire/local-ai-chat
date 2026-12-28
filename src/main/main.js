@@ -14,7 +14,7 @@ import { Engine } from "./engine.js";
 import { FileTools, MAX_DOCUMENT_BYTES, rejectOverlap, rejectRoot } from "./files.js";
 import { BrowserPane } from "./browser.js";
 import { BrowserTools, siteOf, toRecord } from "./browser-tools.js";
-import { VOICE_LIMITS, cleanCharacter } from "./character.js";
+import { SAMPLE_SECONDS, VOICE_LIMITS, cleanCharacter } from "./character.js";
 import { copyRequest } from "./copy-request.js";
 import { chooseGpu } from "./gpu.js";
 import { attachedFiles } from "./history.js";
@@ -38,7 +38,7 @@ import { Updater, isNewer } from "./update.js";
 import { ModelFiles } from "./model-files.js";
 import { SEPARATE_FILE, VOICE_MODELS } from "./voice-models.js";
 import { VOICE_CAPTION_PROMPT, VOICE_CAPTION_SCHEMA, voiceCaptionQuestion } from "./voice-request.js";
-import { MAX_SAMPLE_SECONDS, Voice, fitsGpu } from "./voice.js";
+import { Voice, fitsGpu, fromWav, toWav } from "./voice.js";
 import { fallbackRequest, searchRequest } from "./web-request.js";
 import { WebTools, hasLocalData, knownUrls } from "./web.js";
 
@@ -270,8 +270,12 @@ async function requireVoice() {
   if (!await voiceModels.isInstalled("voice")) throw new Error("声のモデルがありません。「モデル」の「声」からダウンロードしてください。");
 }
 
-function checkRate(rate) {
-  if (!Number.isInteger(rate) || rate < 8000 || rate > 96000) throw new Error("この音声は使えません");
+function checkSound({ pcm, rate }) {
+  if (!Number.isInteger(rate) || rate < 8000 || rate > 96000 || !pcm.length || pcm.length % 2 || pcm.length / 2 / rate > SAMPLE_SECONDS.max + 1) throw new Error("この音声は使えません");
+}
+
+async function readSample(file) {
+  return fromWav(await fs.readFile(store.samplePath(file)).catch(() => { throw new Error("素材のファイルが見つかりません。素材を入れ直してください"); }));
 }
 
 /** 文を1つ読み上げる。音は voice-chunk で届ける。speech は、どの読み上げの分かを画面側で見分けるための番号。 */
@@ -946,17 +950,30 @@ const api = {
     store.keptVoices.delete(file);
     return store.removeUnusedVoices();
   },
-  /** 録音から、キャラクターの声を作る。録音そのものは残さない。 */
-  recordVoice: async ({ pcm, rate }) => {
-    await requireVoice();
-    checkRate(rate);
-    return { file: await voice.voiceFromRecording({ pcm: Buffer.from(pcm), rate }), caption: "" };
+  /** 音（16ビット、1チャンネル）を、声の素材として保存する。キャラクターを保存するまでは仮で、使わなければ removeUnusedVoices で消える。 */
+  saveSample: async ({ pcm, rate, consent }) => {
+    if (consent !== true) throw new Error("使ってよい声かを確かめて、印を付けてください");
+    checkSound({ pcm, rate });
+    await fs.mkdir(store.samplesDir, { recursive: true });
+    const file = `${randomUUID()}.wav`;
+    await fs.writeFile(store.samplePath(file), toWav(Buffer.from(pcm), rate));
+    return file;
   },
-  /** 録音（16ビット、1チャンネル）からBGMを取り除き、話し声だけを返す。やめたときは null。どちらの音もファイルには残さない。 */
+  readSample: (file) => readSample(file),
+  /** 選んだ素材をつないで、キャラクターの声を作る。samples は、キャラクターの samples と同じ形。 */
+  makeVoice: async ({ samples }) => {
+    await requireVoice();
+    const sounds = [];
+    for (const { file, clean, useClean, from, to } of samples) {
+      const { pcm, rate } = await readSample(useClean ? clean.file : file);
+      sounds.push({ pcm: pcm.subarray(Math.round(from * rate) * 2, Math.round(to * rate) * 2), rate });
+    }
+    return { file: await voice.voiceFromSamples(sounds), caption: "" };
+  },
+  /** 録音（16ビット、1チャンネル）からBGMを取り除き、話し声だけを返す。やめたときは null。ここでは、どちらの音もファイルに残さない。 */
   removeMusic: async ({ pcm, rate }) => {
     if (!await voiceModels.isInstalled("separate")) throw new Error("「BGMの除去」のモデルをダウンロードしてください");
-    checkRate(rate);
-    if (!pcm.length || pcm.length % 2 || pcm.length / 2 / rate > MAX_SAMPLE_SECONDS + 1) throw new Error("この音声は使えません");
+    checkSound({ pcm, rate });
     return separator.run({ model: voiceModels.path(SEPARATE_FILE), pcm, rate, onProgress: (progress) => notify({ type: "separate", progress }) });
   },
   cancelRemoveMusic: () => separator.cancel(),

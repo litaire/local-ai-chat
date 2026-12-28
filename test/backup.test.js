@@ -51,7 +51,7 @@ test("バックアップを、別のPCで入れ替えて復元し、元にも戻
   await fs.writeFile(path.join(from.root, "chats", "broken.json"), "{");
   const progress = [];
   const made = await from.backup.create(from.file, { onProgress: (value) => progress.push(value) });
-  assert.deepEqual(made.counts, { chats: 2, projects: 1, characters: 1, images: 1, voices: 0 });
+  assert.deepEqual(made.counts, { chats: 2, projects: 1, characters: 1, images: 1, voices: 0, samples: 0 });
   assert.equal(made.skipped, 1);
   assert.equal(progress.at(-1), 1);
   // 標準のtarで読め、モデルやほかの機能のデータ、APIキーは入っていない
@@ -122,8 +122,8 @@ test("壊れたファイル、途中で切れたファイル、ほかのファ�
     const sums = Object.fromEntries(entries.map(([name, data]) => [name, createHash("sha256").update(data).digest("hex")]));
     return Buffer.concat([tarEntry("backup.json", Buffer.from(JSON.stringify({ app: "LocalAIChat", format: 1, ...head }))), ...entries.map(([name, data]) => tarEntry(name, Buffer.from(data))), tarEntry("checksums.json", Buffer.from(JSON.stringify(sums))), TAR_END]);
   };
-  await assert.rejects(attempt(pack([], { format: 3 })), /更新して/);
-  for (const [name, data] of [["../evil.json", "{}"], ["chats/../../x.json", "{}"], ["models/a.gguf", "x"], ["chats/a.json", '{"id":"b","title":"","messages":[]}'], ["images/a.png", "x"], ["browser.json", "{}"], [`voices/${randomUUID()}.gguf`, "x"], ["voices/a.gguf", "GGUF"], ["constructor", "{}"], ["settings.json", "[]"]]) {
+  await assert.rejects(attempt(pack([], { format: 4 })), /更新して/);
+  for (const [name, data] of [["../evil.json", "{}"], ["chats/../../x.json", "{}"], ["models/a.gguf", "x"], ["chats/a.json", '{"id":"b","title":"","messages":[]}'], ["images/a.png", "x"], ["browser.json", "{}"], [`voices/${randomUUID()}.gguf`, "x"], ["voices/a.gguf", "GGUF"], [`samples/${randomUUID()}.wav`, "x"], ["samples/a.wav", "RIFF"], ["constructor", "{}"], ["settings.json", "[]"]]) {
     await assert.rejects(attempt(pack([[name, data]])), /使えないデータ/, name);
   }
   assert.deepEqual(await titles(store), ["犬の話", "古い話"]);
@@ -181,5 +181,19 @@ test("キャラクターの声もバックアップに入れ、声がなけれ�
     await to.backup[way]();
     assert.equal(await fs.readFile(to.store.voicePath(voice), "utf8"), "GGUF声", way);
     assert.equal((await to.store.getCharacter("m-2")).voice.file, voice, way);
+  }
+  // 声の素材も入る
+  const sample = `${randomUUID()}.wav`;
+  await fs.mkdir(store.samplesDir, { recursive: true });
+  await fs.writeFile(store.samplePath(sample), "RIFF音");
+  await store.saveCharacter({ id: "m-2", name: "声の人", voice: { file: voice }, samples: [{ file: sample, name: "a", seconds: 9, from: 0, to: 9, use: true }] });
+  await backup.create(file);
+  assert.equal(await formatOf(), 3);
+  for (const way of ["replace", "merge"]) {
+    const to = await open(t);
+    await to.backup.open(file);
+    await to.backup[way]();
+    assert.equal(await fs.readFile(to.store.samplePath(sample), "utf8"), "RIFF音", way);
+    assert.equal((await to.store.getCharacter("m-2")).samples[0].file, sample, way);
   }
 });

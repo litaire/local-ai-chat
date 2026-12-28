@@ -209,12 +209,15 @@ PCの中だけで動くChatGPT風アプリ（Electron + node-llama-cpp / llama.c
 
 - 処理は `src/main/voice.js`。[speech.cpp](https://github.com/nyosegawa/speech.cpp)（MIT）の公式ビルド（Windows x64、Vulkan版）の `speech.exe` を別プロセスで動かし、標準入出力でやり取りする。版とSHA-256は `scripts/build-win.sh` で固定し、`resources/speech/` に同梱する。画面の側は `src/renderer/voice.js`（読み上げと会話の流れ）と `audio.js`（再生、マイク、音声ファイル）
 - モデルは `src/main/voice-models.js`。読み上げはIrodori-TTS v5（MIT）、聞き取りはHaas-ja v1.0（Apache 2.0）、話し始めと終わりの判定はSilero VAD（MIT）。`voice-models/` に置く
-- 声はキャラクターごとに登録し（`voice`）、`voices/` に見本から作った小さいファイルだけを置く。録音そのものは残さない。どのキャラクターも使わない声は、保存したとき、編集画面を閉じたとき、起動したときに消す
+- 声はキャラクターごとに登録し（`voice`）、見本から作った小さいファイルを `voices/` に置く。替える前の声は3つまで `pastVoices` に残し、同じ文で聞き比べて戻せる
+- 録音や音声ファイルは、キャラクターの「声の素材」（`samples`）として `samples/` にWAVで置く。素材ごとに使う範囲、BGMを取り除いた音、使うかどうかを持ち、使う素材を合計120秒までつないで声を作る（`speech voice` に順に渡す。大きさは素材ごとに `speech` がそろえる）
+  - 3人の声（英語2人、合成の日本語1人）で、素材の長さを変えて作った声と本人の別の録音を、話者を見分けるモデルで比べた（1に近いほど似ている）。5秒 0.55、15秒 0.63、30秒 0.64、60秒 0.60、120秒 0.61で、30秒ほどで頭打ち。30秒のきれいな素材に、BGM入りの30秒を足すと0.61、別の人の声15秒を足すと0.46に下がった
+- どのキャラクターも使わない声と素材は、保存したとき、編集画面を閉じたとき、起動したときに消す。声の素材もバックアップに入れる（入れたファイルは、0.26以前では読めない）
 - 言葉の説明から作るときは、決まった文を話させてから、それを見本にする。説明だけで毎回読ませると、文ごとに声が変わるため
-- 録音から作る前に、自分の声か、許可を得た声であることを確かめる。読み上げのモデルの使用条件でも、同意のない声の複製は禁止されている
+- 録音などから作る前に、自分の声か、許可を得た声であることを確かめる。読み上げのモデルの使用条件でも、同意のない声の複製は禁止されている
 - PCで再生中の音からも作れる（`openPlayback`）。`getDisplayMedia` に、既定の出力先の音（Electronの `loopback`。Windowsのみ）を渡す。許可の確認に印を付けて押した直後の1回だけ許し（`allowPlaybackCapture`）、映像はアプリ自身のウィンドウを渡してすぐに止める。120秒で止まる。URLからのダウンロードはしない
-- マイク、音声ファイル、再生中の音のどれも、使う範囲を波形と再生で選んでから作る（`src/renderer/sample.js`）。音はメモリの中だけに置き、編集画面を閉じると消える
-- 選んだ範囲から、BGMや雑音を取り除ける（`src/main/separate.js`）。モデルはMel-Band RoFormer Kim（MIT、ONNXのfp16、464MB。学習データは不明）で、「声の会話」とは別にダウンロードする。`onnxruntime-node`（MIT）を別プロセス（`separate-worker.js`）で動かし、1回ごとに終わらせてメモリを空ける。前後の音を聞き比べて、使う方を選ぶ。どちらの音も保存しない
+- マイク、音声ファイル、再生中の音のどれも、使う範囲を波形と再生で選んでから作る（`src/renderer/sample.js`）。素材に加えるまでは、音をメモリの中だけに置く。素材を足すたびに、許可の確認に印を付けてもらう
+- 選んだ範囲から、BGMや雑音を取り除ける（`src/main/separate.js`）。モデルはMel-Band RoFormer Kim（MIT、ONNXのfp16、464MB。学習データは不明）で、「声の会話」とは別にダウンロードする。`onnxruntime-node`（MIT）を別プロセス（`separate-worker.js`）で動かし、1回ごとに終わらせてメモリを空ける。前後の音を聞き比べて、使う方を選ぶ。素材に加えると、後で選び直せるように両方の音を保存する
   - CPUだけで動かし、VRAMは使わない。4コアのCPUで、録音の長さの約2倍の時間と、約3.2GBのメモリを使う。8秒ずつ、0.8秒重ねて処理する
   - 声より5dB小さいBGMを混ぜた音で、声だけの音との差（SI-SDR）は5dBから約22dBに良くなった。BGMが残ったまま声を作ると、読み上げの間にも音が残る。歌の声は残ることがある
   - インストーラーには、CPUで動かすのに要るファイルだけを入れる（`scripts/build-win.sh`）
@@ -228,6 +231,7 @@ PCの中だけで動くChatGPT風アプリ（Electron + node-llama-cpp / llama.c
 - `xvfb-run -a node test/e2e-voice.js 声のモデルのフォルダ 話し声.wav` … 画面テスト。`speech` とモデルは実物を使い、`LOCALCHAT_SPEECH_DIR` に `speech` のフォルダを指定する
 - `xvfb-run -a node test/e2e-voice-chat.js 声のモデルのフォルダ` … 会話の中で声を作る画面テスト。`LOCALCHAT_SPEECH_DIR` は上と同じ
 - `xvfb-run -a node test/e2e-capture.js 声のモデルのフォルダ 話し声.wav [limit]` … 再生中の音から作る画面テスト。先に `pulseaudio --start` と `pactl load-module module-null-sink sink_name=out` を行い、`out` を既定の出力先にする。`limit` を付けると、120秒で止まることを確かめる
+- `xvfb-run -a node test/e2e-samples.js 話し声1.wav 話し声2.wav` … 素材を足して作り直し、前の声と聞き比べる画面テスト。声作りは模擬
 - `xvfb-run -a node test/e2e-separate.js 声のモデルのフォルダ mel-roformer.fp16.onnx BGM入りの声.wav` … BGMを取り除いて声を作る画面テスト。`LOCALCHAT_SPEECH_DIR` は上と同じ
 
 ## GPUとモデルの読み込み

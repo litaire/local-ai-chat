@@ -6,14 +6,37 @@ export const CHARACTER_LABELS = { name: "名前", personality: "性格と設定"
 const ICON = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/;
 const MAX_ICON = 300_000;
 export const VOICE_PATTERN = /^[0-9a-f-]{36}\.gguf$/;
+export const SAMPLE_PATTERN = /^[0-9a-f-]{36}\.wav$/;
 export const VOICE_LIMITS = { caption: 300, manner: 200 };
+/** 声の素材の長さ（秒）。min は1つの素材と合計の両方、max は合計と1回の録音の上限。声のモデルは、120秒より後を使わない。 */
+export const SAMPLE_SECONDS = { min: 5, max: 120 };
+const MAX_SAMPLES = 100;
+const MAX_PAST_VOICES = 3;
 
-/** 声の登録。file は声のファイル、caption は声を作った説明（録音から作ったなら空）、manner は話し方。 */
+/** 声の登録。file は声のファイル、caption は声を作った説明（素材から作ったなら空）、manner は話し方。素材から作った声には、使った数（count）と長さ（seconds）も付く。madeAt は、作った時刻。 */
 function cleanVoice(voice) {
   if (!voice) return null;
   if (!VOICE_PATTERN.test(voice.file)) throw new Error("声のファイルの名前が正しくありません");
   const text = (key) => String(voice[key] ?? "").replace(/\s+/g, " ").trim().slice(0, VOICE_LIMITS[key]);
-  return { file: voice.file, caption: text("caption"), manner: text("manner") };
+  const numbers = Object.fromEntries(["madeAt", "count", "seconds"].filter((key) => Number.isFinite(voice[key])).map((key) => [key, voice[key]]));
+  return { file: voice.file, caption: text("caption"), manner: text("manner"), ...numbers };
+}
+
+/** 声の素材。file は元の音、clean はBGMを取り除いた音 { file, from, to } で、useClean ならそちらを使う。from と to は使う範囲（秒）。use が false なら、声を作るときに使わない。 */
+function cleanSample({ file, name, seconds, from, to, use, clean, useClean }) {
+  if (![file, ...(clean ? [clean.file] : [])].every((item) => SAMPLE_PATTERN.test(item))) throw new Error("声の素材のファイルの名前が正しくありません");
+  const isRange = (range) => range.from >= 0 && range.from < range.to && range.to <= seconds;
+  if (!isRange({ from, to }) || (clean && !isRange(clean))) throw new Error("声の素材の範囲が正しくありません");
+  return {
+    file, name: String(name ?? "").replace(/\s+/g, " ").trim().slice(0, 100), seconds, from, to, use: Boolean(use),
+    clean: clean ? { file: clean.file, from: clean.from, to: clean.to } : null, useClean: Boolean(clean && useClean),
+  };
+}
+
+/** 声を替える。それまでの声は、後で戻せるように pastVoices に残す。 */
+export function changeVoice({ voice, pastVoices = [] }, next) {
+  const past = [voice, ...pastVoices].filter((item, i, all) => item && item.file !== next?.file && all.findIndex((other) => other?.file === item.file) === i);
+  return { voice: next, pastVoices: past.slice(0, MAX_PAST_VOICES) };
 }
 
 /** 画面から届いた内容を、保存できる形にする。知らない項目は除く。 */
@@ -25,8 +48,10 @@ export function cleanCharacter(value) {
     character[key] = key === "name" ? text.replace(/\s+/g, " ") : text;
   }
   if (!character.name) throw new Error("名前を入力してください");
+  const samples = value.samples ?? [];
+  if (samples.length > MAX_SAMPLES) throw new Error(`声の素材は、1人に${MAX_SAMPLES}個までです`);
   if (value.icon && (value.icon.length > MAX_ICON || !ICON.test(value.icon))) throw new Error("この画像はアイコンに使えません");
-  return { ...character, icon: value.icon || null, modelFile: value.modelFile ? String(value.modelFile) : null, voice: cleanVoice(value.voice) };
+  return { ...character, icon: value.icon || null, modelFile: value.modelFile ? String(value.modelFile) : null, ...changeVoice({ pastVoices: (value.pastVoices ?? []).map(cleanVoice) }, cleanVoice(value.voice)), samples: samples.map(cleanSample) };
 }
 
 /** 会話の最初に、アプリが出したあいさつ。途中で変えた後のキャラクターには伝えない（自分の言葉としてくり返すため）。 */

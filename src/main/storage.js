@@ -51,14 +51,14 @@ export class Storage {
   async inspect() {
     const { store, imageMaker, voiceModels } = this;
     const { root } = store;
-    const [models, imageModels, voices, images, chats, previous, stray, leftovers, disk] = await Promise.all([
-      list(store.modelsDir), list(imageMaker.modelsDir), voiceModels ? list(voiceModels.modelsDir) : [], list(store.imagesDir),
+    const [models, imageModels, voices, images, samples, chats, previous, stray, leftovers, disk] = await Promise.all([
+      list(store.modelsDir), list(imageMaker.modelsDir), voiceModels ? list(voiceModels.modelsDir) : [], list(store.imagesDir), list(store.samplesDir),
       Promise.all(["chats", "projects", "characters", "voices", "memory.json", "favorites.json", "settings.json", "folders.json"].map((name) => sizeOf(path.join(root, name)))),
       sizeOf(this.previousDir), this.#strayImages(), this.#leftovers(), fs.statfs(root).catch(() => null),
     ]);
     const installedIds = (await imageMaker.list()).filter((m) => m.installed).map(({ id }) => id);
     return {
-      root, models: total(models), imageModels: total(imageModels), voiceModels: total(voices), images: total(images), imageCount: images.length,
+      root, models: total(models), imageModels: total(imageModels), voiceModels: total(voices), images: total(images), imageCount: images.length, samples: total(samples),
       chats: chats.reduce((sum, size) => sum + size, 0), previous,
       stray: { count: stray.length, size: total(stray) }, leftovers: { count: leftovers.length, size: total(leftovers) },
       freed: freedSizes(imageMaker.models, installedIds), free: disk && disk.bavail * disk.bsize,

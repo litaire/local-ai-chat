@@ -275,12 +275,18 @@
         <div id="voice-tools">
           <p id="voice-state"></p>
           <div class="row"><button type="button" id="voice-try">試し聞き</button><button type="button" id="voice-clear">声を外す</button></div>
+          <div id="voice-choices" role="radiogroup" aria-label="使う声"></div>
           <details id="voice-describe"><summary>言葉から作る</summary>
             <label>どんな声か<textarea id="voice-caption" rows="2" placeholder="例: 明るく元気な若い女性。少し高めの声"></textarea></label>
             <button type="button" id="voice-make"></button>
           </details>
-          <details id="voice-record"><summary>録音から作る</summary>
-            <p class="note">30秒以上の、雑音の少ない声がおすすめです。話し方もまねるので、キャラクターらしく話すと近づきます。使うのは120秒までで、録音そのものは残しません。BGMや雑音は、録音の後で取り除けます。</p>
+          <details id="voice-record"><summary>録音や音声ファイルから作る</summary>
+            <p class="note">1人の声だけがきれいに入った素材を、合計30秒ほど選ぶのがおすすめです（120秒まで）。増やすほど似るとは限らないので、組み合わせを変えて聞き比べてください。話し方もまねるので、キャラクターらしく話すと近づきます。素材はこのPCの中だけに保存し、ここから消せます。BGMや雑音は、録音の後で取り除けます。</p>
+            <div id="sample-box">
+              <div id="sample-list" role="group" aria-label="声の素材"></div>
+              <p id="sample-total" role="status"></p>
+              <button type="button" id="sample-make" class="primary">使う素材で声を作る</button>
+            </div>
             <label class="switch"><input type="checkbox" id="voice-consent"> 自分の声か、本人の許可を得た声、または利用が許可された素材です</label>
             <div class="row"><button type="button" id="voice-file">音声ファイルを選ぶ</button><button type="button" id="voice-microphone"></button><button type="button" id="voice-playback"></button></div>
             <p id="voice-playback-hint" class="note">「PCで再生中の音」は、押してから動画などを再生します。通知音なども入るので、1人の声だけが流れる場面が向いています。</p>
@@ -298,7 +304,7 @@
                 <div id="music-busy" class="row"><progress id="music-progress" max="1" aria-label="BGMの除去の進み具合"></progress><span id="music-state"></span><button type="button" id="music-cancel">やめる</button></div>
                 <div id="music-compare" class="row"><span>BGMを</span><label class="switch"><input type="radio" name="music" value="before"> 取り除く前</label><label class="switch"><input type="radio" name="music" value="after"> 取り除いた後</label></div>
               </div>
-              <div class="row"><button type="button" id="range-make" class="primary"></button><button type="button" id="range-discard">この音を捨てる</button></div>
+              <div class="row"><button type="button" id="range-make" class="primary"></button><button type="button" id="range-discard"></button></div>
             </div>
           </details>
           <p id="voice-note" role="status"></p>

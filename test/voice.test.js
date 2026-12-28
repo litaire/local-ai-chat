@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { speakable, takeSentences } from "../src/main/speech-text.js";
-import { Voice, fitsGpu, toWav } from "../src/main/voice.js";
+import { Voice, fitsGpu, fromWav, toWav } from "../src/main/voice.js";
 
 test("記号や、読んでも伝わらないものを除いて読む", () => {
   assert.equal(speakable("# 見出し\n- **大事**な`点`です😊"), "見出し\n大事な点です");
@@ -49,6 +49,8 @@ test("VRAMに余裕があるときだけ、読み上げをGPUで動かす", () =
 
 test("WAVの形にする", () => {
   const wav = toWav(Buffer.alloc(8), 48000);
+  assert.deepEqual(fromWav(toWav(Buffer.from([1, 2]), 44100)), { pcm: Buffer.from([1, 2]), rate: 44100 });
+  assert.throws(() => fromWav(Buffer.from("x")), /壊れて/);
   assert.deepEqual([wav.length, wav.readUInt32LE(4), wav.readUInt32LE(24), wav.readUInt32LE(40)], [52, 44, 48000, 8]);
 });
 
@@ -60,7 +62,7 @@ fs.appendFileSync(__dirname + "/log", JSON.stringify(args) + "\\n");
 const say = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
 if (args[0] === "voice") {
   if (fs.readFileSync(args[2]).length < 1000) process.exit(1);
-  fs.writeFileSync(args[3], "GGUF");
+  fs.writeFileSync(args.at(-1), "GGUF");
 } else if (args[0] === "worker") {
   if (args.includes("auto") && fs.existsSync(__dirname + "/no-gpu")) process.exit(1);
   say({ type: "ready" });
@@ -138,11 +140,15 @@ test("プログラムを起動できなければ、理由を伝える", async (t
   await assert.rejects(voice.speak({ text: "一" }, () => {}), /起動できません/);
 });
 
-test("声を作り、録音は残さない", { skip }, async (t) => {
-  const { voice, root } = await open(t);
-  await assert.rejects(voice.voiceFromRecording({ pcm: Buffer.alloc(48000 * 2 * 4), rate: 48000 }), /5秒以上/);
-  const files = [await voice.voiceFromRecording({ pcm: Buffer.alloc(16000 * 2 * 6), rate: 16000 }), await voice.voiceFromCaption("明るい声")];
+test("素材をつないで声を作り、渡した音のファイルは残さない", { skip }, async (t) => {
+  const { voice, root, log } = await open(t);
+  const sound = (seconds) => ({ pcm: Buffer.alloc(16000 * 2 * seconds), rate: 16000 });
+  await assert.rejects(voice.voiceFromSamples([sound(4)]), /5秒以上/);
+  await assert.rejects(voice.voiceFromSamples([sound(100), sound(21)]), /120秒まで/);
+  const files = [await voice.voiceFromSamples([sound(6), sound(4), sound(20)]), await voice.voiceFromCaption("明るい声")];
   assert.deepEqual((await fs.readdir(path.join(root, "voices"))).sort(), files.sort());
+  const [args] = (await log()).filter(([type]) => type === "voice");
+  assert.deepEqual(args.slice(2).map((name) => path.basename(name)), [...[0, 1, 2].map((i) => `${path.basename(args.at(-1))}.${i}.wav`), path.basename(args.at(-1))]);
 });
 
 test("聞き取った内容を知らせ、途中で落ちたら終わりを知らせる", { skip }, async (t) => {

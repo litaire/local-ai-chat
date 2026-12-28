@@ -94,7 +94,7 @@ console.log("取り除くのにかかった時間:", Math.round((Date.now() - st
 assert.ok(await page.isChecked("#music-compare input[value=after]"));
 await page.click("#range-play");
 const after = await page.evaluate(() => window.played);
-await page.waitForTimeout(1500);
+await page.waitForTimeout(4000); // 初めての再生は、音の出力先の準備に2秒ほどかかることがある
 await shot("4-聞き比べ");
 await page.check("#music-compare input[value=before]");
 const before = await page.evaluate(() => window.played);
@@ -114,14 +114,19 @@ const [from, to] = await page.evaluate(() => ["range-from", "range-to"].map((id)
 console.log("範囲:", from, to, max);
 
 await page.click("#range-make");
+await text("#voice-note", "素材に加えました");
+assert.match(await page.innerText("#sample-list"), /BGMを除去/);
+await page.click("#sample-make");
 await text("#voice-note", "声ができました");
 await page.click("#voice-try"); // 止める
 assert.equal((await voices()).length, 1);
 await page.click("#character-save");
 await page.waitForFunction(() => !document.getElementById("character-dialog").open);
-// 取り除く前の音も、後の音も、どこにも残らない
+// 素材として、取り除く前と後の音だけが残る
+const { samples: [kept] } = JSON.parse(await fs.readFile(path.join(dataDir, "characters", "c1.json"), "utf8"));
 const files = await fs.readdir(dataDir, { recursive: true });
-assert.deepEqual(files.filter((name) => /\.(wav|pcm|webm)$/.test(name)), []);
+assert.deepEqual(files.filter((name) => /\.(wav|pcm|webm)$/.test(name)).map((name) => path.basename(name)).sort(), [kept.file, kept.clean.file].sort());
+assert.ok(kept.useClean);
 
 // 取り除いている間に編集画面を閉じたら、やめる
 await page.locator("#character-list .model", { hasText: "ミナ" }).getByText("編集").click();

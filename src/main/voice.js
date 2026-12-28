@@ -4,17 +4,22 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { SAMPLE_SECONDS } from "./character.js";
 import { VOICE_FILES } from "./voice-models.js";
 
 export const SPEAK_RATE = 48000;
 export const HEAR_RATE = 16000;
-export const MIN_SAMPLE_SECONDS = 5;
-export const MAX_SAMPLE_SECONDS = 120;
 export const VOICE_BYTES = 2.6e9; // 読み上げに要る、VRAMの空き
 const GPU_TIMEOUT_MS = 120000; // 初回はGPUの準備に時間がかかる
 const BLOCKED = "声のプログラムを起動できませんでした。セキュリティソフトに止められていないか確認してください。";
 /** 説明から声を作るときに話させる文。いろいろな音と調子を含め、これを見本にして以後の声をそろえる。 */
 const SAMPLE_TEXT = "おはよう、今日はとてもいい天気ですね。せっかくだから、駅前の新しいパン屋さんまで、いっしょに散歩に行きませんか？ふふっ、楽しみです。そうそう、昨日読んだ本がすごくおもしろくて、つい夜ふかしをしてしまいました。今度、ぜひ貸してあげますね。";
+
+/** toWav で作ったWAVファイルから、音を取り出す。 */
+export function fromWav(wav) {
+  if (wav.length < 44 || wav.toString("latin1", 0, 4) !== "RIFF") throw new Error("素材のファイルが壊れています");
+  return { pcm: wav.subarray(44), rate: wav.readUInt32LE(24) };
+}
 
 /** 16ビット、1チャンネルの音を、WAVファイルの形にする。 */
 export function toWav(pcm, rate) {
@@ -226,15 +231,15 @@ export class Voice extends EventEmitter {
     this.#speech = null;
   }
 
-  /** 見本の音から、声のファイルを作る。 */
-  async #encode(pcm, rate, signal) {
+  /** 見本の音 [{ pcm, rate }] から、声のファイルを作る。2つ以上なら、順につなぐ。大きさは speech がそろえる。 */
+  async #encode(sounds, signal) {
     await fs.mkdir(this.voicesDir, { recursive: true });
     const file = `${randomUUID()}.gguf`;
     const target = path.join(this.voicesDir, file);
-    const sample = path.join(this.voicesDir, `${file}.wav`);
+    const samples = sounds.map((_, i) => path.join(this.voicesDir, `${file}.${i}.wav`));
     try {
-      await fs.writeFile(sample, toWav(pcm, rate));
-      const child = this.#spawn(["voice", this.models.speak, sample, target]);
+      for (const [i, { pcm, rate }] of sounds.entries()) await fs.writeFile(samples[i], toWav(pcm, rate));
+      const child = this.#spawn(["voice", this.models.speak, ...samples, target]);
       const stop = () => child.kill();
       signal?.addEventListener("abort", stop, { once: true });
       const code = await new Promise((resolve, reject) => {
@@ -247,15 +252,16 @@ export class Voice extends EventEmitter {
       await fs.rm(target, { force: true });
       throw error;
     } finally {
-      await fs.rm(sample, { force: true }); // 本人の声の録音は残さない
+      for (const sample of samples) await fs.rm(sample, { force: true });
     }
   }
 
-  /** 録音から声を作る。pcm は、16ビット、1チャンネル。 */
-  async voiceFromRecording({ pcm, rate }) {
-    const seconds = pcm.length / 2 / rate;
-    if (!(seconds >= MIN_SAMPLE_SECONDS)) throw new Error(`${MIN_SAMPLE_SECONDS}秒以上の音声を使ってください（30秒以上がおすすめです）`);
-    return this.#encode(pcm.subarray(0, MAX_SAMPLE_SECONDS * rate * 2), rate);
+  /** 素材 [{ pcm, rate }] から声を作る。pcm は、16ビット、1チャンネル。 */
+  async voiceFromSamples(sounds) {
+    const seconds = sounds.reduce((sum, { pcm, rate }) => sum + pcm.length / 2 / rate, 0);
+    if (!(seconds >= SAMPLE_SECONDS.min)) throw new Error(`${SAMPLE_SECONDS.min}秒以上の音声を使ってください`);
+    if (seconds > SAMPLE_SECONDS.max + 0.1) throw new Error(`使う素材は、合計${SAMPLE_SECONDS.max}秒までにしてください`);
+    return this.#encode(sounds);
   }
 
   /** 言葉での説明から声を作る。毎回違う声になる。 */
@@ -263,7 +269,7 @@ export class Voice extends EventEmitter {
     this.stopSpeaking();
     const chunks = [];
     await this.speak({ text: SAMPLE_TEXT, voice_caption: caption }, (pcm) => chunks.push(pcm)).then(({ cancelled }) => { if (cancelled) throw new Error("声を作るのを中止しました"); });
-    return this.#encode(Buffer.concat(chunks), SPEAK_RATE);
+    return this.#encode([{ pcm: Buffer.concat(chunks), rate: SPEAK_RATE }]);
   }
 
   /** 聞き取りを始める。heard で、話し始め（start）、途中の文字（partial）、1区切りの文章（text）、終了（end）を知らせる。 */
