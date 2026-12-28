@@ -1,6 +1,6 @@
 // 推論とダウンロードを担当する別プロセス。ここが落ちてもアプリ本体は落ちない。
 import os from "node:os";
-import { getLlama, createModelDownloader, resolveChatWrapper, InsufficientMemoryError, LlamaChatSession, LlamaLogLevel } from "node-llama-cpp";
+import { getLlama, createModelDownloader, readGgufFileInfo, resolveChatWrapper, GgufInsights, InsufficientMemoryError, LlamaChatSession, LlamaLogLevel } from "node-llama-cpp";
 import { shrinkPages } from "./browser-tools.js";
 import { characterPrompt, exampleTurns, leftCharacterPrompt, looksBack } from "./character.js";
 import { registeredSheet, withCopyPrompt } from "./copy-request.js";
@@ -9,6 +9,7 @@ import { DolphinToolChatWrapper } from "./dolphin.js";
 import { Gemma4ToolChatWrapper, cleanQuery } from "./gemma4.js";
 import { attachedFiles, toPrompt } from "./history.js";
 import { CHAT_IMAGE_PROMPT, PLAN_SCHEMA, imageRecord, isEcho } from "./image-plan.js";
+import { NO_MEMORY, loadFitting } from "./model-load.js";
 import { projectFilesPrompt, projectInstructions } from "./project.js";
 import { SPOKEN_PROMPT } from "./speech-text.js";
 import { IMAGE_ANSWER_PROMPT, IMAGE_GUIDE_PROMPT } from "./image-request.js";
@@ -22,9 +23,13 @@ const send = (message) => port.postMessage(message);
 
 let llama = null;
 let llamaGpu = null;
+let cpuLlama = null; // VRAMが足りないときに使う、CPUだけのエンジン
 let loaded = null; // { key, model, context, sequence, info }
 let loading = null; // 読み込み中の Promise
 let generating = null; // { id, controller }
+const LLAMA_OPTIONS = { build: "never", skipDownload: true, progressLogs: false, logLevel: LlamaLogLevel.error };
+const MIN_CONTEXT = 1024;
+const GOOD_CONTEXT = 8192; // 全部をGPUに載せたとき、これより短くなるなら、一部をCPUに回して長さを保つ
 const MAX_TOOL_CALLS = 25;
 const MAX_BROWSER_CALLS = 45; // ブラウザの操作そのものの上限は、browser-tools.js で数える
 const THOUGHT_END = "<channel|>";
@@ -39,8 +44,7 @@ async function ensureLlama(gpu) {
   await unload();
   await llama?.dispose();
   llama = null;
-  const options = { build: "never", skipDownload: true, progressLogs: false, logLevel: LlamaLogLevel.error };
-  llama = await getLlama({ ...options, gpu: gpu === "cpu" ? false : "auto" });
+  llama = await getLlama({ ...LLAMA_OPTIONS, gpu: gpu === "cpu" ? false : "auto" });
   llamaGpu = gpu;
   const { total, free, unifiedSize } = await llama.getVramState();
   // 専用GPUと内蔵GPUの両方が見えるとき、llama.cppは専用GPUだけを使うのに、VRAMは合計で返ってくる。
@@ -81,31 +85,75 @@ async function loadModel({ modelPath, contextSize, gpu }, signal) {
   send({ type: "status", status: "loading", progress: 0 });
   const engine = await ensureLlama(gpu);
   await unload();
-  const load = (gpuLayers) => engine.loadModel({
-    modelPath,
-    loadSignal: signal,
-    gpuLayers,
-    onLoadProgress: (progress) => send({ type: "status", status: "loading", progress }),
-  });
-  const model = await load({ fitContext: { contextSize } }).catch((error) => {
-    // ほかのアプリがVRAMを使い切っているときは、遅くてもCPUで動かす
-    if (error instanceof InsufficientMemoryError) return load(0);
-    throw error;
-  });
+  const hasGpu = (await engine.getGpuDeviceNames()).length > 0;
+  let tried = 0; // 読み込めたのに、コンテキストを作れなかったときの、GPUに載せた層の数
+  const load = async (on, gpuLayers, minContext = MIN_CONTEXT) => {
+    const model = await on.loadModel({
+      modelPath,
+      loadSignal: signal,
+      gpuLayers,
+      onLoadProgress: (progress) => send({ type: "status", status: "loading", progress }),
+    });
+    try {
+      const max = Math.min(contextSize, model.trainContextSize);
+      return { model, context: await model.createContext({ contextSize: { min: Math.min(minContext, max), max }, createSignal: signal }) };
+    } catch (error) {
+      tried = model.gpuLayers;
+      await model.dispose();
+      throw error;
+    }
+  };
+  const fitContext = { contextSize };
+  // GPU用のエンジンは、層を1つも載せなくてもVRAMを使うため、CPUで動かすときは別のエンジンにする
+  const onCpu = async () => load(cpuLlama ??= await getLlama({ ...LLAMA_OPTIONS, gpu: false }), 0);
   try {
-    const max = Math.min(contextSize, model.trainContextSize);
-    const context = await model.createContext({ contextSize: { min: Math.min(1024, max), max }, createSignal: signal });
+    let size = null;
+    const { model, context } = hasGpu
+      ? await loadFitting({
+        full: async () => {
+          size = await sizeOnGpu(engine, modelPath, contextSize);
+          return load(engine, { min: size.layers, fitContext }, GOOD_CONTEXT);
+        },
+        partial: () => load(engine, { fitContext }),
+        fewer: async () => {
+          if (tried < 2) throw new Error("これ以上、層を減らせません");
+          return load(engine, { max: Math.floor(tried / 2), fitContext });
+        },
+        cpu: onCpu, freeVram: () => untilAborted(freeVram(), signal), signal,
+      })
+      : await load(engine, { fitContext });
     const info = {
-      gpu: (await engine.getGpuDeviceNames()).length ? engine.gpu : null, gpuLayers: model.gpuLayers, totalLayers: model.fileInsights.totalLayers,
-      contextSize: context.contextSize, loadMs: performance.now() - startedAt,
+      gpu: hasGpu ? engine.gpu : null, gpuLayers: model.gpuLayers, totalLayers: model.fileInsights.totalLayers,
+      tooBig: Boolean(size?.tooBig), contextSize: context.contextSize, loadMs: performance.now() - startedAt,
     };
     loaded = { key: modelKey({ modelPath, contextSize, gpu }), model, context, sequence: context.getSequence(), info };
     send({ type: "status", status: "ready" });
     return loaded;
   } catch (error) {
-    await model.dispose();
-    throw error;
+    throw error instanceof InsufficientMemoryError ? new Error(NO_MEMORY) : error;
   }
+}
+
+/** モデルの層の数と、ほかのアプリを閉じても、全部はGPUに載らない大きさか（tooBig）。 */
+async function sizeOnGpu(engine, modelPath, contextSize) {
+  const insights = await GgufInsights.from(await readGgufFileInfo(modelPath), engine);
+  const layers = insights.totalLayers;
+  const model = await insights.estimateModelResourceRequirementsV2({ gpuLayers: layers });
+  const context = await insights.estimateContextResourceRequirementsV2({ contextSize: Math.min(contextSize, insights.trainContextSize ?? contextSize), modelGpuLayers: layers, sequences: 1 });
+  const { total, unifiedSize } = await engine.getVramState();
+  return { layers, tooBig: model.gpuVram + context.gpuVram + engine.vramPaddingSize > (total > unifiedSize ? total - unifiedSize : total) };
+}
+
+/** 読み上げが使っているVRAMを空けるよう、本体側に頼む。 */
+function freeVram() {
+  return new Promise((resolve) => {
+    const toolId = nextToolId++;
+    toolCalls.set(toolId, () => {
+      toolCalls.delete(toolId);
+      resolve();
+    });
+    send({ type: "free-vram", toolId });
+  });
 }
 
 /** ファイル操作とWeb検索を本体側に依頼し、結果だけを受け取る関数を作る。 */
@@ -137,7 +185,7 @@ async function askJson({ model, sequence }, { system, question, schema, signal, 
     warningLogs: false,
     customWrapperSettings: { qwen: { thoughts: "discourage" }, gemma4: { reasoning: false }, harmony: { reasoningEffort: "low" } },
   });
-  const grammar = await llama.createGrammarForJsonSchema(schema);
+  const grammar = await model.llama.createGrammarForJsonSchema(schema);
   const session = new LlamaChatSession({ contextSequence: sequence, chatWrapper, systemPrompt: system });
   try {
     return grammar.parse(await session.prompt(question, { signal, grammar, temperature: 0, maxTokens, budgets: { thoughtTokens: 0 } }));
@@ -429,7 +477,7 @@ async function hardware({ gpu }) {
   const engine = await ensureLlama(gpu);
   const names = engine.gpu ? await engine.getGpuDeviceNames() : [];
   const vram = engine.gpu ? await engine.getVramState() : { total: 0, free: 0, unifiedSize: 0 };
-  return { gpu: names.length ? engine.gpu : null, gpuNames: names, vramBytes: vram.total, vramFreeBytes: vram.free, sharedBytes: vram.unifiedSize, ramBytes: os.totalmem(), cpu: os.cpus()[0]?.model ?? "", loaded: loaded?.info ?? null };
+  return { gpu: names.length ? engine.gpu : null, gpuNames: names, vramBytes: vram.total, vramFreeBytes: vram.free, sharedBytes: vram.unifiedSize, ramBytes: os.totalmem(), cpu: os.cpus()[0]?.model ?? "", loaded: loaded?.info ?? null, loading: Boolean(loading) };
 }
 
 const handlers = {
@@ -437,7 +485,7 @@ const handlers = {
   generate,
   decide,
   summarize,
-  prepare: async (options) => { await ensureModel(options); },
+  prepare: async (options) => (await ensureModel(options)).info,
   download,
   toolResult: ({ toolId, result }) => { toolCalls.get(toolId)?.(result); },
   stop: ({ id }) => { if (generating?.id === id) generating.controller.abort(); },

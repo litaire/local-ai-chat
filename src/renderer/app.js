@@ -574,6 +574,31 @@ function messageNode(message, index) {
 }
 
 const partlyOnCpu = (stats) => Boolean(stats?.gpu && stats.gpuLayers < stats.totalLayers);
+/** VRAMが空けば、GPUだけで動くモデルか。tooBig は、もともとVRAMに収まらない大きさ。 */
+const lacksVram = (stats) => partlyOnCpu(stats) && !stats.tooBig;
+let slowed = false; // 読み込んでいるモデルが、VRAMの不足でCPUに回っているか
+
+/** VRAMが足りずCPUに回ったことの知らせ。ほかのアプリを閉じた後に、読み込み直せる。 */
+function slowNote({ gpuLayers }) {
+  const button = el("button", { textContent: "GPUで読み込み直す", onclick: async () => {
+    if (running) return setStatus("今の生成が終わってから押してください");
+    button.disabled = true;
+    try {
+      slowed = lacksVram(await api.reloadModel());
+      if (slowed) setStatus("まだVRAMが足りないため、CPUも使って動かします");
+      else {
+        setStatus("GPUで読み込み直しました");
+        note.remove();
+      }
+    } catch (error) {
+      setStatus(error.message);
+    }
+    button.disabled = false;
+  } });
+  const note = el("div", { className: "slow-note" },
+    el("p", { className: "note", textContent: `VRAMが足りないため、${gpuLayers ? "一部を" : ""}CPUで動かしています。返答が遅くなります。ゲームなど、GPUを使うほかのアプリを閉じてから押してください。` }), button);
+  return note;
+}
 
 /** 回答にかかった時間の内訳。 */
 function describeStats(stats) {
@@ -622,7 +647,7 @@ function updateAssistant(node, message, index) {
   if (message.error) node.append(el("p", { className: "error", textContent: message.error }));
   else if (message.content && !content) body.replaceChildren(el("p", { className: "note", textContent: "アプリの内部用の文章だけの返事だったため、表示していません" }));
   const copy = el("button", { textContent: "コピー", onclick: () => copyText(content, copy) });
-  const info = [shortModelName(message.model), message.tokensPerSecond && `${message.tokensPerSecond.toFixed(1)} トークン/秒`, partlyOnCpu(message.stats) && `GPU ${message.stats.gpuLayers}/${message.stats.totalLayers}層（一部がCPUで動作）`, message.cut ? "アプリが閉じたため、途中までです" : message.stopped && "停止しました"].filter(Boolean).join("・");
+  const info = [shortModelName(message.model), message.tokensPerSecond && `${message.tokensPerSecond.toFixed(1)} トークン/秒`, partlyOnCpu(message.stats) && `GPU ${message.stats.gpuLayers}/${message.stats.totalLayers}層（${message.stats.gpuLayers ? "一部が" : ""}CPUで動作）`, message.cut ? "アプリが閉じたため、途中までです" : message.stopped && "停止しました"].filter(Boolean).join("・");
   node.append(el("div", { className: "actions" }, timeLabel(message),
     content ? copy : null,
     content && findCharacter(message.characterId)?.voice ? readButton(message) : null,
@@ -630,6 +655,8 @@ function updateAssistant(node, message, index) {
     screen === "image" && index === chat.messages.length - 1 ? el("button", { className: "suggest", textContent: "この文で画像を作る", title: "文章で答えずに、画像の指示として使います", onclick: () => drawAnswered(index) }) : null,
     screen === "chat" && index === chat.messages.length - 1 && asksForImage(chat.messages[index - 1]) ? el("button", { className: "suggest", textContent: "この内容で画像を作る", onclick: () => askForImage(chat.messages[index - 1].content, chat.characterId) }) : null,
     el("span", { textContent: info, title: describeStats(message.stats) })));
+  node.querySelector(".slow-note")?.remove();
+  if (slowed && index === chat.messages.length - 1 && lacksVram(message.stats)) node.append(slowNote(message.stats));
   if (screen !== "chat") return;
   renderVoiceCard(node, message, index);
   renderMemoryCards(node, message);
@@ -1635,7 +1662,10 @@ async function generate(id, messages, message, place) {
 function recordResult(message, result) {
   message.content = stripName(message.content, message.speaker);
   message.tokensPerSecond = result.tokensPerSecond;
-  if (result.stats) message.stats = result.stats;
+  if (result.stats) {
+    message.stats = result.stats;
+    slowed = lacksVram(result.stats);
+  }
   if (result.stopReason === "abort") message.stopped = true;
   else if (!stripRecord(message.content)) {
     message.error = message.tools?.length
@@ -2346,7 +2376,7 @@ async function openModels(tab = screen) {
       `GPU: ${gpu} ／ メモリ: ${Math.round(hardware.ramBytes / 1024 ** 3)}GB`,
       hardware.gpu && `VRAMの空き: ${(hardware.vramFreeBytes / 1024 ** 3).toFixed(1)}GB`,
       loaded && `読み込み中のモデル: ${modelLabel(settings.modelFile)}（GPU ${loaded.gpu ? loaded.gpuLayers : 0}/${loaded.totalLayers}層、読み込み${(loaded.loadMs / 1000).toFixed(1)}秒）`,
-      partlyOnCpu(loaded) && `VRAMが足りず、モデルの一部がCPUで動いているため遅くなっています。「${catalog.find((m) => m.id === hardware.recommended)?.name}」など、小さめのモデルを使うか、GPUを使うほかのアプリを閉じてから開き直してください。`,
+      partlyOnCpu(loaded) && `VRAMが足りず、モデル${loaded.gpuLayers ? "の一部" : ""}がCPUで動いているため遅くなっています。「${catalog.find((m) => m.id === hardware.recommended)?.name}」など、小さめのモデルを使うか、GPUを使うほかのアプリを閉じてから開き直してください。`,
     ].filter(Boolean).join("\n");
     renderCatalog();
   } catch (error) {

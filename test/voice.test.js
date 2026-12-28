@@ -40,8 +40,10 @@ test("VRAMに余裕があるときだけ、読み上げをGPUで動かす", () =
   const gpu = { gpu: "vulkan", vramBytes: 16e9, vramFreeBytes: 6e9, loaded: true };
   assert.equal(fitsGpu(gpu, 7e9), true);
   assert.equal(fitsGpu({ ...gpu, vramFreeBytes: 2e9 }, 7e9), false);
-  assert.equal(fitsGpu({ ...gpu, loaded: false }, 7e9), true);
-  assert.equal(fitsGpu({ ...gpu, loaded: false }, 12e9), false);
+  assert.equal(fitsGpu({ ...gpu, vramFreeBytes: 15e9, loaded: false }, 7e9), true);
+  assert.equal(fitsGpu({ ...gpu, vramFreeBytes: 15e9, loaded: false }, 12e9), false);
+  assert.equal(fitsGpu({ ...gpu, vramFreeBytes: 9e9, loaded: false }, 7e9), false); // ほかのアプリが使っている
+  assert.equal(fitsGpu({ ...gpu, vramFreeBytes: 9e9, loaded: false, loading: true }, 7e9), true);
   assert.equal(fitsGpu({ gpu: null }, 0), false);
 });
 

@@ -324,7 +324,11 @@ async function applyUpdate() {
   app.quit();
 }
 
-engine.on("event", (event) => (event.type === "tool-call" ? handleToolCall(event).catch(() => {}) : notify(event)));
+engine.on("event", (event) => {
+  if (event.type === "tool-call") handleToolCall(event).catch(() => {});
+  else if (event.type === "free-vram") voice.unload().catch(() => {}).then(() => engine.call("toolResult", { toolId: event.toolId })).catch(() => {});
+  else notify(event);
+});
 engine.on("stopped", endRun);
 downloader.on("event", notify);
 
@@ -862,6 +866,13 @@ const api = {
     if (!settings.modelFile || generating) return;
     const options = await selectModel(settings);
     if (!generating) engine.call("prepare", options).catch(() => {}); // 失敗は、送信したときに改めて表示する
+  }),
+  /** VRAMが足りずCPUで動いているモデルを、読み込み直す。読み上げは、空きに合わせて次に読むときに装置を選び直す。 */
+  reloadModel: () => whenSelected(async () => {
+    if (generating) throw new Error("今の生成が終わってから試してください");
+    await engine.restart();
+    await voice.unload();
+    return engine.call("prepare", await selectModel(await store.getSettings()));
   }),
   generate: stoppable(generate, { stopReason: "abort", tokensPerSecond: null }),
   planImage: stoppable(planImage),
