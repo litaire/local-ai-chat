@@ -44,6 +44,7 @@ export const DEFAULT_SETTINGS = {
   interrupt: true, // 読み上げの途中で話しかけたら、読み上げを止めて聞く
   talkPause: "medium", // 話し終わったとみなすまでの間。short、medium、long
   microphone: "", // マイクのID。空ならWindowsの設定に従う
+  sidebarHidden: false, // 左の一覧をたたんでいるか
   openProjects: [], // 左の一覧で開いておくプロジェクトのID
 };
 
@@ -136,6 +137,8 @@ export class Store {
     this.foldersFile = path.join(root, "folders.json");
     this.memoryFile = path.join(root, "memory.json");
     this.browserFile = path.join(root, "browser.json");
+    this.windowFile = path.join(root, "window.json");
+    this.draftsFile = path.join(root, "drafts.json");
     this.favoritesFile = path.join(root, "favorites.json");
   }
 
@@ -244,6 +247,25 @@ export class Store {
       const kept = new Set(imagesOf(chat));
       await this.#removeImages(imagesOf(before).filter((image) => !kept.has(image)));
     });
+  }
+
+  /** 会話ごとの、書きかけの文章。{ 会話のIDか、新しい会話の印: 文章 } */
+  async getDrafts() {
+    const drafts = await readData(this.draftsFile, {}, isObject).catch(() => ({}));
+    return Object.fromEntries(Object.entries(drafts).filter(([, text]) => typeof text === "string"));
+  }
+
+  saveDrafts(drafts) {
+    return this.#enqueue(() => writeAtomic(this.draftsFile, JSON.stringify(drafts)));
+  }
+
+  /** 最後に使ったウィンドウの大きさと位置。{ x, y, width, height, maximized }。まだなければ null */
+  getWindow() {
+    return readData(this.windowFile, null, (saved) => isObject(saved) && ["x", "y", "width", "height"].every((key) => Number.isInteger(saved[key]))).catch(() => null);
+  }
+
+  saveWindow(place) {
+    return this.#enqueue(() => writeAtomic(this.windowFile, JSON.stringify(place)));
   }
 
   async #removeImages(files) {

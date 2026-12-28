@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 const methods = [
-  "getState", "getHardware", "saveSettings", "listChats", "getChat", "saveChat", "deleteChat", "listModels",
+  "getState", "getHardware", "saveSettings", "listChats", "getChat", "saveChat", "deleteChat", "saveDrafts", "listModels",
   "generate", "prepare", "stop", "downloadModel", "cancelDownload", "deleteModel", "importModel", "openModelsFolder",
   "pickAttachments", "decodeAttachment", "answerConfirm", "getFolders", "addFolder", "removeFolder", "inheritFolders", "setSearchKey",
   "listProjects", "createProject", "updateProject", "deleteProject", "addProjectFiles", "removeProjectFile",

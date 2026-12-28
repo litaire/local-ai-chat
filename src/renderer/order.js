@@ -12,3 +12,14 @@ export function moveChatOrder({ chats, order, group, id, target, after }) {
   const existing = new Set(chats.map((c) => c.id));
   return [...order.filter((other) => existing.has(other) && !next.includes(other)), ...next];
 }
+
+/** 新しい順に並んだチャットを、最後に話した日で分ける。[{ label, items }]。週は月曜から。 */
+export function groupByDay(chats, now = Date.now()) {
+  const daysAgo = (days) => {
+    const date = new Date(now);
+    return new Date(date.getFullYear(), date.getMonth(), date.getDate() - days).getTime(); // 夏時間のある地域でも、その日の0時にする
+  };
+  const starts = [["今日", daysAgo(0)], ["昨日", daysAgo(1)], ["今週", daysAgo((new Date(now).getDay() + 6) % 7)], ["それ以前", -Infinity]];
+  const groups = Map.groupBy(chats, ({ updatedAt }) => starts.find(([, start]) => updatedAt >= start)[0]);
+  return starts.filter(([label]) => groups.has(label)).map(([label]) => ({ label, items: groups.get(label) }));
+}

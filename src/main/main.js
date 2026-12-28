@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, Notification, safeStorage, shell, utilityProcess, Menu } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, Notification, safeStorage, screen, shell, utilityProcess, Menu } from "electron";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -71,12 +71,13 @@ let modelDownloads = 0; // 受け取っている途中の、会話用のモデ�
 let notification = null; // 表示中のWindowsの通知。押したことを受け取れるよう残しておく
 const stoppedIds = new Set(); // 本人が止めた依頼のID。エンジンに渡す前に止められた分も、始めないようにする
 let imageRun = null; // { id, controller } 画像の作成中だけ存在する
+const MIN_WINDOW = { minWidth: 720, minHeight: 500 };
 const notify = (event) => window?.webContents.send("engine-event", event);
 
 /* ---------- AIによるファイル操作、参考ファイルの参照、Web検索 ---------- */
 // { id, root, web, projectFiles, denied, controller }。root と web は、使わないとき null。回答の生成中だけ存在し、その間だけ操作を受け付ける
 let activeRun = null;
-let generating = false;
+let generating = null; // 作っている間だけ { id, done }。done は、終わると解決する
 let background = null; // { stop, done } 会話の題や、覚える内容の案を作っている間だけ存在する
 let gpuReady = null; // 使うGPUを決める処理。起動時に1回だけ行う
 let updateDownload = null; // 更新のダウンロードを止めるための AbortController
@@ -208,7 +209,7 @@ function callEngine(method, params) {
 }
 
 /** 止められたときに result を返す処理にする。 */
-const stoppable = (task, result = { stopped: true }) => (request) => exclusively(() => task(request)).catch((error) => {
+const stoppable = (task, result = { stopped: true }) => (request) => exclusively(() => task(request), request?.id).catch((error) => {
   if (error instanceof Stopped) return result;
   throw error;
 });
@@ -338,13 +339,40 @@ async function pickTextFiles(title) {
   }));
 }
 
-function createWindow() {
+/** 前に使っていた大きさと位置。画面の外に出ないように収める。 */
+function windowPlace(saved) {
+  if (!saved) return { width: 1200, height: 800 };
+  const { workArea } = screen.getDisplayMatching(saved); // 外したモニターにあったときは、いちばん近い画面になる
+  const width = Math.min(Math.max(saved.width, MIN_WINDOW.minWidth), workArea.width);
+  const height = Math.min(Math.max(saved.height, MIN_WINDOW.minHeight), workArea.height);
+  const within = (value, start, room) => Math.min(Math.max(value, start), start + Math.max(room, 0));
+  return { x: within(saved.x, workArea.x, workArea.width - width), y: within(saved.y, workArea.y, workArea.height - height), width, height };
+}
+
+/** 大きさや位置が変わるたびに残す。最大化していたら、その前の大きさも残す。 */
+function rememberPlace() {
+  const target = window;
+  let timer = null;
+  const save = () => {
+    clearTimeout(timer);
+    store.saveWindow({ ...target.getNormalBounds(), maximized: target.isMaximized() }).catch(() => {}); // 残せなくても、使うのに困らない
+  };
+  for (const name of ["resize", "move", "maximize", "unmaximize"]) target.on(name, () => { clearTimeout(timer); timer = setTimeout(save, 500); });
+  target.on("close", save);
+}
+
+async function createWindow() {
+  const saved = await store.getWindow();
+  const place = windowPlace(saved);
   window = new BrowserWindow({
-    width: 1200, height: 800, minWidth: 720, minHeight: 500,
+    ...place, ...MIN_WINDOW,
     title: "ローカルAIチャット",
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#1c1c1e" : "#ffffff",
     webPreferences: { preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
+  if (saved) window.setBounds(place); // 拡大率の違うモニターでは、作ったときの大きさがずれることがある
+  if (saved?.maximized) window.maximize();
+  rememberPlace();
   window.webContents.setWindowOpenHandler(({ url }) => { openExternal(url); return { action: "deny" }; });
   window.webContents.on("will-navigate", (event, url) => { event.preventDefault(); openExternal(url); });
   window.on("closed", () => {
@@ -692,10 +720,14 @@ async function notifyDone({ title, body, chatId }) {
   notification.show();
 }
 
-/** 回答と画像は、GPUを取り合わないよう1つずつ作る。 */
-async function exclusively(task) {
-  if (generating) throw new Error("別の回答を生成中です");
-  generating = true;
+/** 回答と画像は、GPUを取り合わないよう1つずつ作る。前のものを本人が止めた直後なら、止まるのを待ってから始める。 */
+async function exclusively(task, id = null) {
+  while (generating) {
+    if (!stoppedIds.has(generating.id)) throw new Error("別の回答を生成中です");
+    await generating.done;
+  }
+  let finished;
+  generating = { id, done: new Promise((resolve) => { finished = resolve; }) };
   try {
     while (background) { // 題や案は後からでも作れるので、本人の依頼を先にする
       background.stop();
@@ -703,7 +735,8 @@ async function exclusively(task) {
     }
     return await task();
   } finally {
-    generating = false;
+    generating = null;
+    finished();
   }
 }
 
@@ -719,7 +752,7 @@ function downloadFiles(files, id) {
 
 const api = {
   getState: async () => ({
-    settings: visible(await store.getSettings()), chats: await store.listChats(), projects: await store.listProjects(), characters: await store.listCharacters(),
+    settings: visible(await store.getSettings()), chats: await store.listChats(), projects: await store.listProjects(), characters: await store.listCharacters(), drafts: await store.getDrafts(),
     models: await store.listModels(), catalog: CATALOG, version: app.getVersion(),
   }),
   getHardware: async () => {
@@ -748,6 +781,7 @@ const api = {
   getChat: (id) => store.getChat(id),
   saveChat: (chat) => store.saveChat(chat),
   deleteChat: (id) => store.deleteChat(id),
+  saveDrafts: (drafts) => store.saveDrafts(drafts),
   listProjects: () => store.listProjects(),
   createProject: (project) => store.createProject(project),
   updateProject: (patch) => store.updateProject(patch),
@@ -982,6 +1016,11 @@ for (const [name, handler] of Object.entries(api)) {
 
 app.on("second-instance", focusWindow);
 app.on("window-all-closed", () => app.quit());
+// 閉じる直前に画面から届いた保存が、書き終わるのを待つ
+app.on("will-quit", (event) => {
+  event.preventDefault();
+  Promise.race([store.exclusively(() => {}), new Promise((resolve) => { setTimeout(resolve, 5000); })]).finally(() => app.exit()); // 一度止めた後の app.quit() では、終わらないことがある
+});
 app.on("before-quit", () => {
   imageRun?.controller.abort();
   documents.dispose();
@@ -1013,7 +1052,7 @@ app.whenReady().then(async () => {
   await store.init();
   await store.removeUnusedVoices().catch(() => {}); // 作ったまま保存しなかった声
   nativeTheme.themeSource = (await store.getSettings()).theme;
-  createWindow();
+  await createWindow();
   updater.clean();
   await checkVcRuntime();
   gpuReady = chooseGpu(engine, () => new Engine()).catch(() => {});

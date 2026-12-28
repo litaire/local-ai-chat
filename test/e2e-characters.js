@@ -106,11 +106,11 @@ assert.equal(await page.locator("#character-picker [aria-pressed='true']").inner
 await shot("picker");
 await page.locator("#character-picker button", { hasText: "ミナ" }).click();
 await page.locator(".empty .greeting", { hasText: "いらっしゃい" }).waitFor();
-assert.match(await page.locator("#character-advice").innerText(), /other/);
+assert.match(await page.locator("#advice").innerText(), /other/);
 await shot("picked");
-await page.locator("#character-advice button").click();
+await page.locator("#advice button").click();
 await page.waitForFunction(() => document.getElementById("model-select").value === "other.gguf");
-assert.equal(await page.locator("#character-advice").isVisible(), false);
+assert.equal(await page.locator("#advice").isVisible(), false);
 await say("こんにちは");
 let chat = await latest();
 assert.deepEqual(chat.messages.map((m) => [m.role, m.greeting, m.speaker]), [["assistant", true, "ミナ"], ["user", undefined, undefined], ["assistant", undefined, "ミナ"]]);
@@ -168,7 +168,7 @@ await fs.writeFile(path.join(models, OSS), "");
 await fs.writeFile(path.join(models, RPMAX), "");
 await page.reload();
 await page.waitForFunction((file) => [...document.getElementById("model-select").options].some((o) => o.value === file), OSS);
-const advice = page.locator("#character-advice");
+const advice = page.locator("#advice");
 const useModel = async (file) => {
   await page.selectOption("#model-select", file);
   await page.waitForFunction(async (name) => (await window.api.getState()).settings.modelFile === name, file);

@@ -10,6 +10,21 @@ const REQUEST = /覚え|おぼえ|憶え|記憶|忘れ|わすれ|メモリ|今�
 /** 本人の最新の発言だけで判断する。添付ファイルやWebページの文章では、覚える操作は使えるようにならない。 */
 export const mentionsMemory = (messages) => REQUEST.test(messages.at(-1)?.content ?? "");
 
+const KEPT = "(?:(?:今まで|これまで|いままで)(?:に|の|で)?)?(?:(?:私|わたし|僕|ぼく|俺|自分)(?:の|について|に関する|のことで)?)?(?:(?:覚え|おぼえ|記憶し)(?:た|てる|ている|てた|ていた|てくれた)(?:こと|内容|もの|の)|記憶|メモリ)";
+const ALL = "(?:全部|ぜんぶ|すべて|全て|みんな|一つ残らず)";
+const PLEASE = "(?:て|で)?(?:ください|下さい|くれ|ほしい|欲しい|もらえる|くれる|ね|よ)?";
+const FORGET_ALL = [
+  `(?:${KEPT}(?:は|を|も)?)?${ALL}(?:を)?(?:忘れ|わすれ)${PLEASE}`, // 全部忘れて
+  `${ALL}の?${KEPT}(?:は|を)?(?:忘れ|わすれ|消し|削除し|リセットし)${PLEASE}`,
+  `${KEPT}(?:は|を|も)?${ALL}(?:を)?(?:消し|削除し|リセットし)${PLEASE}`,
+].map((pattern) => new RegExp(`^${pattern}$`));
+
+/** 覚えたことをすべて忘れるよう頼まれたか。1件ずつしか消せないモデルや、返事だけするモデルがあるため、アプリが行う。「さっきの話は全部忘れて」のような、会話についての頼みは含めない。 */
+export const forgetsEverything = (content) => {
+  const text = String(content ?? "").replace(/[\s、。，．!！?？]/g, "");
+  return FORGET_ALL.some((pattern) => pattern.test(text));
+};
+
 export function cleanMemory(text) {
   const clean = String(text ?? "").replace(/\s+/g, " ").trim();
   if (!clean) throw new Error("覚える内容がありません");
