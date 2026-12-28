@@ -34,11 +34,13 @@ export function toWav(pcm, rate) {
   return Buffer.concat([head, pcm]);
 }
 
-/** 読み上げをGPUで動かせるか。loaded は、会話用のモデルを読み込んだ後か。読み込む前なら、モデルの大きさ（modelBytes）から見積もる。 */
-export function fitsGpu({ gpu, vramBytes = 0, sharedBytes = 0, vramFreeBytes = 0, loaded }, modelBytes) {
+/** 読み上げをGPUで動かせるか。loaded は、会話用のモデルを読み込んだ後か。その前なら、モデルの大きさ（modelBytes）から見積もる。読み込んでいる途中（loading）の空きは、どこまで進んだかで変わるので使わない。 */
+export function fitsGpu({ gpu, vramBytes = 0, sharedBytes = 0, vramFreeBytes = 0, loaded, loading }, modelBytes) {
   if (!gpu) return false;
   const total = vramBytes - sharedBytes;
-  const free = loaded ? Math.min(vramFreeBytes, total) : total - modelBytes * 1.15 - 2e9;
+  const now = Math.min(vramFreeBytes, total);
+  const model = modelBytes * 1.15;
+  const free = loaded ? now : Math.min(total - 2e9, loading ? total : now) - model;
   return free >= VOICE_BYTES;
 }
 
