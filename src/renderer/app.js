@@ -14,7 +14,8 @@ import { copyText, renderGrowing, renderMarkdown } from "./markdown.js";
 import { groupByDay, moveChatOrder, sortChats } from "./order.js";
 import { createFinder } from "./find.js";
 import { SHORTCUTS, shortcutFor } from "./shortcuts.js";
-import { decodeSound, listMicrophones, openMicrophone } from "./audio.js";
+import { RangePlayer, decodeSound, listMicrophones, openMicrophone, openPlayback } from "./audio.js";
+import { fitRange, isAudible, soundRange, waveform } from "./sample.js";
 import { Reader, Talk } from "./voice.js";
 
 const $ = (id) => document.getElementById(id);
@@ -2564,6 +2565,7 @@ function editCharacter(character, focus = "name") {
 }
 
 async function saveCharacter() {
+  if (capture && !capture.used && !await ask("録音した音から、まだ声を作っていません。録音を捨てて保存しますか？")) return;
   try {
     await api.saveCharacter({ ...editedCharacter(), id: editing.id });
   } catch (error) {
@@ -2577,7 +2579,7 @@ async function saveCharacter() {
 
 /** 保存していない変更があれば、確かめてから閉じる。 */
 async function cancelCharacter(event) {
-  if (JSON.stringify(editedCharacter()) === editing.opened) return;
+  if (JSON.stringify(editedCharacter()) === editing.opened && (!capture || capture.used)) return;
   event.preventDefault();
   if (await ask("変更を保存せずに閉じますか？")) $("character-dialog").close();
 }
@@ -2621,7 +2623,7 @@ async function sendTrial() {
   target.messages.push(message);
   $("trial-input").value = "";
   running = { id, chat: target, message, node: null };
-  if (character.voice && voiceReady() && settings.readAloud) reader.begin(message, character.voice);
+  if (character.voice && voiceReady() && settings.readAloud && !recording) reader.begin(message, character.voice);
   prepared = null; // おすすめのモデルに切り替わっていることがある
   updateSendButton();
   renderTrial();
@@ -2667,6 +2669,7 @@ function bindCharacterEvents() {
     if (running?.chat === trial) stopRunning();
     reader.stop();
     recording?.cancel();
+    discardCapture();
     if (makingVoice) api.stopSpeaking().catch(() => {}); // 作りかけの声をやめる
     api.removeUnusedVoices().catch(() => {});
   };
@@ -2680,7 +2683,12 @@ function bindCharacterEvents() {
 }
 
 /* ---------- キャラクターの声の登録 ---------- */
-let recording = null;    // { cancel, finish } マイクで録音している間だけ
+let recording = null;    // { source, cancel, finish } 録音している間だけ。source は "microphone" か "playback"
+let opening = false;     // 録音の準備をしている間
+let capture = null;      // PCの音の録音。{ pcm, seconds, from, to, heights, used } 声を作り終えるか、編集画面を閉じるまで、メモリの中だけに置く
+const rangePlayer = new RangePlayer();
+const SAMPLE_RATE = 48000;
+const MIN_SAMPLE_SECONDS = 5;
 let makingVoice = false; // 声を作っている間
 const MAX_SAMPLE_SECONDS = 120;
 
@@ -2702,18 +2710,28 @@ function renderCharacterVoice() {
   $("voice-try").hidden = $("voice-clear").hidden = $("voice-manner-box").hidden = !voice;
   $("voice-try").textContent = reader.owner === VOICE_TRIAL ? "止める" : "試し聞き";
   $("voice-make").textContent = voice?.caption && voice.caption === $("voice-caption").value.trim() ? "同じ説明で別の声にする" : "この説明で声を作る";
-  $("voice-microphone").textContent = recording ? "録音を終える" : "マイクで録音する";
-  $("voice-microphone").classList.toggle("danger", Boolean(recording));
-  for (const id of ["voice-make", "voice-try", "voice-clear"]) $(id).disabled = makingVoice || Boolean(recording);
-  $("voice-file").disabled = makingVoice || Boolean(recording) || !$("voice-consent").checked;
-  $("voice-microphone").disabled = makingVoice || !$("voice-consent").checked;
-  $("character-save").disabled = makingVoice || Boolean(recording);
+  const busy = makingVoice || opening || Boolean(recording);
+  const consent = $("voice-consent").checked;
+  for (const [source, label] of [["microphone", "マイクで録音する"], ["playback", "PCで再生中の音を録音する"]]) {
+    const active = recording?.source === source;
+    const button = $(`voice-${source}`);
+    button.textContent = active ? "録音を終える" : label;
+    button.classList.toggle("danger", active);
+    button.disabled = !active && (busy || !consent);
+  }
+  for (const id of ["voice-make", "voice-try", "voice-clear", "character-save"]) $(id).disabled = busy;
+  $("voice-file").disabled = busy || !consent;
+  $("voice-range").hidden = !capture;
+  for (const id of ["range-from", "range-to", "range-play", "range-discard"]) $(id).disabled = busy;
+  $("range-make").disabled = busy || !consent;
+  renderRange();
 }
 
 /** make で声を作り、編集中のキャラクターに付ける。 */
 async function makeVoice(make) {
   const target = editing;
   reader.stop();
+  rangePlayer.stop();
   makingVoice = true;
   setVoiceNote("声を作っています…（GPUを使えないPCでは、1分ほどかかることがあります）");
   renderCharacterVoice();
@@ -2735,52 +2753,162 @@ async function makeVoice(make) {
 const VOICE_TRIAL = {}; // 試し聞きの間、reader.owner になる
 /** 最初のあいさつがあればそれを、なければ決まった文を読む。 */
 function tryVoice() {
+  rangePlayer.stop();
   const text = $("character-greeting").value.trim() || "こんにちは。今日はどんなお話をしましょうか？";
   reader.begin(VOICE_TRIAL, editedCharacter().voice);
   reader.feed(VOICE_TRIAL, text, true);
 }
 
-async function startRecording() {
+async function startRecording(source) {
+  const playback = source === "playback";
   const chunks = [];
   let length = 0;
+  let heardAt = 0; // 最後に音が聞こえたとき（秒）
   const target = editing;
-  let mic;
+  let input;
+  const options = {
+    rate: SAMPLE_RATE, onLost: () => recording?.cancel(playback ? "PCの音を録音できなくなりました" : "マイクが外れました"),
+    onSound: (pcm, level) => {
+      if (!recording) return;
+      chunks.push(pcm);
+      length += pcm.length;
+      const seconds = length / 2 / SAMPLE_RATE;
+      if (isAudible(new Int16Array(pcm.buffer))) heardAt = seconds;
+      $("voice-level").value = level;
+      const silent = playback && seconds - heardAt >= 3;
+      setVoiceNote(`録音中 ${Math.floor(seconds)}秒（${silent ? "音が聞こえません。動画などを再生してください" : `30秒以上がおすすめ、${MAX_SAMPLE_SECONDS}秒で自動で止まります`}）`);
+      if (seconds >= MAX_SAMPLE_SECONDS) recording.finish();
+    },
+  };
+  opening = true;
+  discardCapture();
+  renderCharacterVoice();
   try {
-    mic = await openMicrophone({
-      deviceId: settings.microphone, rate: 48000, clean: false, onLost: () => recording?.cancel("マイクが外れました"),
-      onSound: (pcm, level) => {
-        chunks.push(pcm);
-        length += pcm.length;
-        const seconds = length / 2 / 48000;
-        $("voice-level").value = level;
-        setVoiceNote(`録音中 ${Math.floor(seconds)}秒（30秒以上がおすすめ、${MAX_SAMPLE_SECONDS}秒まで）`);
-        if (seconds >= MAX_SAMPLE_SECONDS) recording?.finish();
-      },
-    });
+    if (playback) {
+      // アプリ自身の声が入らないようにする
+      talk.end();
+      reader.stop();
+      await api.allowPlaybackCapture({ consent: $("voice-consent").checked });
+    }
+    input = await (playback ? openPlayback(options) : openMicrophone({ ...options, deviceId: settings.microphone, clean: false }));
   } catch (error) {
-    return setVoiceNote(error.message, true);
+    if (editing === target) setVoiceNote(error.message, true);
+    return;
+  } finally {
+    opening = false;
+    renderCharacterVoice();
   }
-  if (editing !== target || !$("character-dialog").open) return mic.stop();
+  if (editing !== target || !$("character-dialog").open) return input.stop();
   const close = () => {
-    mic.stop();
+    input.stop();
     recording = null;
     $("voice-level").hidden = $("voice-script").hidden = true;
     renderCharacterVoice();
   };
   recording = {
+    source,
     cancel: (reason = "") => {
       close();
       setVoiceNote(reason, true);
     },
-    finish: () => {
+    finish: async () => {
       close();
-      makeVoice(async () => api.recordVoice({ pcm: new Uint8Array(await new Blob(chunks).arrayBuffer()), rate: 48000 }));
+      const pcm = new Uint8Array(await new Blob(chunks).arrayBuffer());
+      if (editing !== target || !$("character-dialog").open) return;
+      if (playback) pickRange(new Int16Array(pcm.buffer));
+      else makeVoice(() => api.recordVoice({ pcm, rate: SAMPLE_RATE }));
     },
   };
-  $("voice-level").hidden = $("voice-script").hidden = false;
+  $("voice-level").hidden = false;
+  $("voice-script").hidden = playback;
   renderCharacterVoice();
   setVoiceNote("録音しています");
   showVoiceNote();
+}
+
+/* ---------- PCの音の録音から、声に使う範囲を選ぶ ---------- */
+function pickRange(pcm) {
+  const seconds = Math.min(MAX_SAMPLE_SECONDS, pcm.length / SAMPLE_RATE);
+  const found = soundRange(pcm, SAMPLE_RATE);
+  if (!found) return setVoiceNote("音が入っていませんでした。Windowsの音の出力先と音量を確認して、もう一度録音してください。", true);
+  if (seconds < MIN_SAMPLE_SECONDS) return setVoiceNote(`${MIN_SAMPLE_SECONDS}秒以上録音してください（30秒以上がおすすめです）`, true);
+  capture = { pcm, seconds, ...found, heights: waveform(pcm, 240), used: false };
+  for (const id of ["range-from", "range-to"]) $(id).max = seconds;
+  moveRange("to", found.to);
+  setVoiceNote("録音しました。再生しながら、1人の声だけが入っている範囲を選んでください。");
+  $("range-make").scrollIntoView({ block: "nearest" });
+}
+
+/** edge（"from" か "to"）を seconds の位置に動かす。 */
+function moveRange(edge, seconds) {
+  rangePlayer.stop();
+  Object.assign(capture, fitRange({ ...capture, [edge]: seconds }, edge, { seconds: capture.seconds, min: MIN_SAMPLE_SECONDS }));
+  renderCharacterVoice();
+}
+
+function renderRange() {
+  if (!capture) return;
+  const { from, to, seconds, heights } = capture;
+  for (const [id, value] of [["range-from", from], ["range-to", to]]) {
+    $(id).value = value;
+    $(`${id}-out`).textContent = `${value.toFixed(1)}秒`;
+  }
+  const { playing } = rangePlayer;
+  $("range-play").textContent = playing ? "止める" : "この範囲を再生";
+  $("range-set-from").disabled = $("range-set-to").disabled = !playing;
+  $("range-make").textContent = `この${Math.round(to - from)}秒で声を作る`;
+  const canvas = $("range-wave");
+  const scale = devicePixelRatio;
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  canvas.width = width * scale;
+  canvas.height = height * scale;
+  const context = canvas.getContext("2d");
+  context.scale(scale, scale);
+  const { color, accentColor } = getComputedStyle(canvas);
+  const bar = width / heights.length;
+  heights.forEach((value, i) => {
+    const at = (i + 0.5) / heights.length * seconds;
+    const used = at >= from && at <= to;
+    context.fillStyle = used ? accentColor : color;
+    context.globalAlpha = used ? 1 : 0.35;
+    const size = Math.max(1, value * height);
+    context.fillRect(i * bar, (height - size) / 2, Math.max(1, bar * 0.7), size);
+  });
+  if (!playing) return;
+  context.globalAlpha = 1;
+  context.fillStyle = color;
+  context.fillRect(rangePlayer.position / seconds * width - 1, 0, 2, height);
+}
+
+function playRange() {
+  if (rangePlayer.playing) {
+    rangePlayer.stop();
+    return renderRange();
+  }
+  reader.stop();
+  rangePlayer.play(capture.pcm, SAMPLE_RATE, { from: capture.from, to: capture.to, onEnd: renderRange });
+  const follow = () => {
+    if (!rangePlayer.playing) return;
+    renderRange();
+    requestAnimationFrame(follow);
+  };
+  follow();
+}
+
+function makeFromRange() {
+  const source = capture;
+  const pcm = source.pcm.slice(Math.round(source.from * SAMPLE_RATE), Math.round(source.to * SAMPLE_RATE));
+  return makeVoice(async () => {
+    const voice = await api.recordVoice({ pcm: new Uint8Array(pcm.buffer), rate: SAMPLE_RATE });
+    source.used = true;
+    return voice;
+  });
+}
+
+function discardCapture() {
+  rangePlayer.stop();
+  capture = null;
 }
 
 /* ---------- 読み上げと、声での会話 ---------- */
@@ -2915,7 +3043,18 @@ function bindVoiceEvents() {
     event.target.value = ""; // 同じファイルを選び直せるようにする
     if (file) await makeVoice(async () => api.recordVoice(await decodeSound(file, { maxSeconds: MAX_SAMPLE_SECONDS })));
   };
-  $("voice-microphone").onclick = () => (recording ? recording.finish() : startRecording());
+  for (const source of ["microphone", "playback"]) $(`voice-${source}`).onclick = () => (recording ? recording.finish() : startRecording(source));
+  for (const edge of ["from", "to"]) {
+    $(`range-${edge}`).oninput = () => moveRange(edge, Number($(`range-${edge}`).value));
+    $(`range-set-${edge}`).onclick = () => moveRange(edge, rangePlayer.position);
+  }
+  $("range-play").onclick = playRange;
+  $("range-make").onclick = makeFromRange;
+  $("range-discard").onclick = () => {
+    discardCapture();
+    setVoiceNote("");
+    renderCharacterVoice();
+  };
 }
 
 /* ---------- 覚えたこと ---------- */

@@ -338,6 +338,8 @@ async function pickTextFiles(title) {
   }));
 }
 
+let captureAllowedUntil = 0; // PCで鳴っている音の録音を許す期限
+
 function createWindow() {
   window = new BrowserWindow({
     width: 1200, height: 800, minWidth: 720, minHeight: 500,
@@ -347,6 +349,12 @@ function createWindow() {
   });
   window.webContents.setWindowOpenHandler(({ url }) => { openExternal(url); return { action: "deny" }; });
   window.webContents.on("will-navigate", (event, url) => { event.preventDefault(); openExternal(url); });
+  // PCで鳴っている音の録音。allowPlaybackCapture の直後の1回だけ許す。映像は使わないので、ほかの画面ではなく、このウィンドウ自身を渡す
+  window.webContents.session.setDisplayMediaRequestHandler(({ frame, audioRequested }, callback) => {
+    const allowed = Date.now() < captureAllowedUntil && audioRequested && frame && frame === window?.webContents.mainFrame;
+    captureAllowedUntil = 0;
+    callback(allowed ? { video: frame, audio: "loopback" } : null);
+  });
   window.on("closed", () => {
     browser.dispose();
     window = null;
@@ -874,6 +882,12 @@ const api = {
     await requireVoice();
     if (!Number.isInteger(rate) || rate < 8000 || rate > 96000) throw new Error("この音声は使えません");
     return { file: await voice.voiceFromRecording({ pcm: Buffer.from(pcm), rate }), caption: "" };
+  },
+  /** 使ってよい声だと確かめた後に呼ぶ。続けて1回だけ、PCで鳴っている音を録音できる。 */
+  allowPlaybackCapture: async ({ consent }) => {
+    await requireVoice();
+    if (consent !== true) throw new Error("使ってよい声かを確かめて、印を付けてください");
+    captureAllowedUntil = Date.now() + 5000;
   },
   removeUnusedVoices: () => store.removeUnusedVoices(),
   speak,
