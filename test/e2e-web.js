@@ -58,7 +58,7 @@ const send = async (text) => {
 const done = () => page.waitForFunction(() => document.getElementById("send").textContent === "送信", null, { timeout: 90000 });
 
 // 地域がわからない天気は、検索せずに聞き返す。答えると、検索して答える
-await page.waitForSelector("#web-advice:not([hidden])");
+await page.waitForSelector("#advice:not([hidden])");
 await send("明日の天気を調べて");
 await done();
 assert.match(await page.locator(".msg.assistant .body").last().innerText(), /どの地域/);
@@ -77,8 +77,8 @@ assert.ok(await page.locator(".sources a").count() > 0);
 await shot("web");
 
 // 得意なモデルをすすめ、押すと切り替わる
-await page.click("#web-advice button");
-await page.waitForSelector("#web-advice", { state: "hidden" });
+await page.click("#advice button");
+await page.waitForSelector("#advice", { state: "hidden" });
 assert.equal(await page.locator("#model-select").inputValue(), goodModel);
 
 // ファイルを添付した会話では、送る前に確認が出る。断れば何も送らない

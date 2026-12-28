@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { cleanQuery } from "../src/main/gemma4.js";
-import { cleanMemoryDraft, mayHoldMemory, memoryLine, mentionsMemory, requestedScope, runMemoryTool, usableMemories } from "../src/main/memory.js";
+import { cleanMemoryDraft, forgetsEverything, mayHoldMemory, memoryLine, mentionsMemory, requestedScope, runMemoryTool, usableMemories } from "../src/main/memory.js";
 import { Store } from "../src/main/store.js";
 
 const open = async (t) => {
@@ -120,4 +120,9 @@ test("覚える操作は、本人の最新の発言で頼まれたときだけ�
 test("覚える内容の後ろに混ざった制御用の文字列を取り除く", () => {
   assert.deepEqual(cleanQuery({ text: "コーヒーが苦手。}}<tool_call|><|channel>thoughtcall:memory_save{{" }), { text: "コーヒーが苦手。" });
   assert.deepEqual(cleanQuery({ number: 2 }), { number: 2 });
+});
+
+test("覚えたことをすべて忘れる頼みだけを見分ける", () => {
+  for (const text of ["全部忘れて", "覚えたことを全部忘れてください。", "今まで覚えたこと、すべて消して", "記憶を全部リセットして", "全部の記憶を消して", "すべて忘れてね！"]) assert.ok(forgetsEverything(text), text);
+  for (const text of ["さっきの話は全部忘れて", "全部消して", "このファイルを全部消して", "猫のことは忘れて", "全部忘れてしまった人の話を書いて", "嫌なことを全部忘れたい", ""]) assert.ok(!forgetsEverything(text), text);
 });

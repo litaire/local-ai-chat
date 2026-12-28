@@ -76,7 +76,7 @@ const notify = (event) => window?.webContents.send("engine-event", event);
 /* ---------- AIによるファイル操作、参考ファイルの参照、Web検索 ---------- */
 // { id, root, web, projectFiles, denied, controller }。root と web は、使わないとき null。回答の生成中だけ存在し、その間だけ操作を受け付ける
 let activeRun = null;
-let generating = false;
+let generating = null; // 作っている間だけ { id, done }。done は、終わると解決する
 let background = null; // { stop, done } 会話の題や、覚える内容の案を作っている間だけ存在する
 let gpuReady = null; // 使うGPUを決める処理。起動時に1回だけ行う
 let updateDownload = null; // 更新のダウンロードを止めるための AbortController
@@ -208,7 +208,7 @@ function callEngine(method, params) {
 }
 
 /** 止められたときに result を返す処理にする。 */
-const stoppable = (task, result = { stopped: true }) => (request) => exclusively(() => task(request)).catch((error) => {
+const stoppable = (task, result = { stopped: true }) => (request) => exclusively(() => task(request), request?.id).catch((error) => {
   if (error instanceof Stopped) return result;
   throw error;
 });
@@ -692,10 +692,14 @@ async function notifyDone({ title, body, chatId }) {
   notification.show();
 }
 
-/** 回答と画像は、GPUを取り合わないよう1つずつ作る。 */
-async function exclusively(task) {
-  if (generating) throw new Error("別の回答を生成中です");
-  generating = true;
+/** 回答と画像は、GPUを取り合わないよう1つずつ作る。前のものを本人が止めた直後なら、止まるのを待ってから始める。 */
+async function exclusively(task, id = null) {
+  while (generating) {
+    if (!stoppedIds.has(generating.id)) throw new Error("別の回答を生成中です");
+    await generating.done;
+  }
+  let finished;
+  generating = { id, done: new Promise((resolve) => { finished = resolve; }) };
   try {
     while (background) { // 題や案は後からでも作れるので、本人の依頼を先にする
       background.stop();
@@ -703,7 +707,8 @@ async function exclusively(task) {
     }
     return await task();
   } finally {
-    generating = false;
+    generating = null;
+    finished();
   }
 }
 
@@ -719,7 +724,7 @@ function downloadFiles(files, id) {
 
 const api = {
   getState: async () => ({
-    settings: visible(await store.getSettings()), chats: await store.listChats(), projects: await store.listProjects(), characters: await store.listCharacters(),
+    settings: visible(await store.getSettings()), chats: await store.listChats(), projects: await store.listProjects(), characters: await store.listCharacters(), drafts: await store.getDrafts(),
     models: await store.listModels(), catalog: CATALOG, version: app.getVersion(),
   }),
   getHardware: async () => {
@@ -748,6 +753,7 @@ const api = {
   getChat: (id) => store.getChat(id),
   saveChat: (chat) => store.saveChat(chat),
   deleteChat: (id) => store.deleteChat(id),
+  saveDrafts: (drafts) => store.saveDrafts(drafts),
   listProjects: () => store.listProjects(),
   createProject: (project) => store.createProject(project),
   updateProject: (patch) => store.updateProject(patch),
@@ -982,6 +988,11 @@ for (const [name, handler] of Object.entries(api)) {
 
 app.on("second-instance", focusWindow);
 app.on("window-all-closed", () => app.quit());
+// 閉じる直前に画面から届いた保存が、書き終わるのを待つ
+app.on("will-quit", (event) => {
+  event.preventDefault();
+  Promise.race([store.exclusively(() => {}), new Promise((resolve) => { setTimeout(resolve, 5000); })]).finally(() => app.exit()); // 一度止めた後の app.quit() では、終わらないことがある
+});
 app.on("before-quit", () => {
   imageRun?.controller.abort();
   documents.dispose();
