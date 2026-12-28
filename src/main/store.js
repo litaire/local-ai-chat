@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { VOICE_PATTERN, cleanCharacter } from "./character.js";
+import { SAMPLE_PATTERN, VOICE_PATTERN, cleanCharacter } from "./character.js";
 import { checkFavoriteCount, cleanFavorite } from "./favorites.js";
 import { DEFAULT_CHANGE } from "./image-change.js";
 import { chatKind } from "./image-plan.js";
@@ -134,6 +134,7 @@ export class Store {
     this.modelsDir = path.join(root, "models");
     this.imagesDir = path.join(root, "images");
     this.voicesDir = path.join(root, "voices");
+    this.samplesDir = path.join(root, "samples");
     this.keptVoices = new Set(); // 会話の中で案として出し、まだ決めていない声。アプリを閉じるまで残す
     this.settingsFile = path.join(root, "settings.json");
     this.foldersFile = path.join(root, "folders.json");
@@ -453,15 +454,23 @@ export class Store {
     return path.join(this.voicesDir, file);
   }
 
-  /** どのキャラクターも使っていない声を消す。読めないキャラクターの分も、文字のまま拾って残す。 */
+  /** 声の素材のファイルの場所。 */
+  samplePath(file) {
+    if (!SAMPLE_PATTERN.test(file)) throw new Error("不正な素材の名前です");
+    return path.join(this.samplesDir, file);
+  }
+
+  /** どのキャラクターも使っていない声と素材を消す。読めないキャラクターの分も、文字のまま拾って残す。 */
   async #removeUnusedVoices() {
     const names = (await fs.readdir(this.charactersDir)).filter((n) => /\.json(?:\.broken)?$/.test(n));
     const texts = await Promise.all(names.map((name) => fs.readFile(path.join(this.charactersDir, name), "utf8")));
-    const used = new Set([...this.keptVoices, ...texts.flatMap((text) => text.match(/[0-9a-f-]{36}\.gguf/g) ?? [])]);
-    for (const name of await fs.readdir(this.voicesDir).catch(() => [])) if (!used.has(name)) await fs.rm(path.join(this.voicesDir, name), { force: true });
+    const used = new Set([...this.keptVoices, ...texts.flatMap((text) => text.match(/[0-9a-f-]{36}\.(?:gguf|wav)/g) ?? [])]);
+    for (const dir of [this.voicesDir, this.samplesDir]) {
+      for (const name of await fs.readdir(dir).catch(() => [])) if (!used.has(name)) await fs.rm(path.join(dir, name), { force: true });
+    }
   }
 
-  /** 試しただけで、保存しなかった声を消す。 */
+  /** 試しただけで、保存しなかった声と素材を消す。 */
   removeUnusedVoices() { return this.#enqueue(() => this.#removeUnusedVoices()); }
 
   /** 会話は消さない。キャラクターのなくなった会話は、「なし」として扱う。 */

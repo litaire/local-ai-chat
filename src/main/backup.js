@@ -2,21 +2,22 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { VOICE_PATTERN, cleanCharacter } from "./character.js";
+import { SAMPLE_PATTERN, VOICE_PATTERN, cleanCharacter } from "./character.js";
 import { checkFavoriteCount, cleanFavorite } from "./favorites.js";
 import { MEMORY_FIELDS, checkMemorySize, cleanMemory, cleanScope } from "./memory.js";
 import { DEFAULT_SETTINGS, ID_PATTERN, IMAGE_PATTERN, imagesOf, move, usableSettings, writeAtomic } from "./store.js";
 import { TAR_END, readTar, tarEntry } from "./tar.js";
 
-const FORMAT = 2; // 2 は、声のファイルを含むもの。含まなければ、前の版でも読めるように 1 とする
+const FORMAT = 3; // 2 は声のファイル、3 は声の素材も含むもの。含まなければ、前の版でも読めるように小さい数にする
 const HEAD = "backup.json";  // 先頭に置く、作った版や件数
 const TAIL = "checksums.json"; // 最後に置く、中身を確かめるための値
-const FOLDERS = ["chats", "projects", "characters", "images", "voices"];
+const FOLDERS = ["chats", "projects", "characters", "images", "voices", "samples"];
 const FILES = ["settings.json", "folders.json", "memory.json", "favorites.json"];
 /** 入れ替えるもの。ここにないもの（モデル、ブラウザのログイン情報など）は、バックアップに入れず、戻すときも触らない。 */
 const ITEMS = [...FOLDERS, ...FILES];
 const GGUF = Buffer.from("GGUF");
 const MAX_VOICE_BYTES = 5e6;
+const MAX_SAMPLE_BYTES = 13e6;
 const PNG = Buffer.from("\x89PNG\r\n\x1a\n", "latin1");
 
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
@@ -51,6 +52,7 @@ function isUsable(name, data) {
   if (rest.length) return false;
   if (folder === "images") return IMAGE_PATTERN.test(file) && data.subarray(0, PNG.length).equals(PNG);
   if (folder === "voices") return VOICE_PATTERN.test(file) && data.length <= MAX_VOICE_BYTES && data.subarray(0, GGUF.length).equals(GGUF);
+  if (folder === "samples") return SAMPLE_PATTERN.test(file) && data.length <= MAX_SAMPLE_BYTES && data.toString("latin1", 0, 4) === "RIFF";
   const check = Object.hasOwn(CHECKS, folder) ? CHECKS[folder] : null;
   if (!check || FOLDERS.includes(folder) !== (file !== undefined)) return false;
   try {
@@ -90,6 +92,7 @@ export class Backup {
       for (const folder of FOLDERS) names.push(...(await fs.readdir(path.join(root, folder)).catch(() => [])).map((file) => `${folder}/${file}`));
       const sizes = await Promise.all(names.map((name) => fs.stat(path.join(root, name)).then((stat) => (stat.isFile() ? stat.size : null), () => null)));
       const found = names.map((name, i) => ({ name, size: sizes[i] })).filter(({ size }) => size !== null);
+      const has = (folder) => found.some(({ name }) => name.startsWith(folder));
       const total = found.reduce((sum, { size }) => sum + size, 0);
       const part = `${target}.part`;
       const checksums = {};
@@ -99,7 +102,7 @@ export class Backup {
       let handle;
       try {
         handle = await fs.open(part, "w");
-        await handle.writeFile(tarEntry(HEAD, Buffer.from(JSON.stringify({ app: "LocalAIChat", format: found.some(({ name }) => name.startsWith("voices/")) ? FORMAT : 1, version: this.version, createdAt: Date.now() }))));
+        await handle.writeFile(tarEntry(HEAD, Buffer.from(JSON.stringify({ app: "LocalAIChat", format: has("samples/") ? FORMAT : has("voices/") ? 2 : 1, version: this.version, createdAt: Date.now() }))));
         for (const { name, size } of found) {
           signal?.throwIfAborted();
           let data = await fs.readFile(path.join(root, name));
@@ -259,8 +262,13 @@ export class Backup {
     const added = { chats: 0, projects: 0, characters: 0, images: 0 };
     let left = 0; // 上限に達して加えられなかったもの
     await fs.mkdir(store.imagesDir, { recursive: true });
-    await fs.mkdir(store.voicesDir, { recursive: true });
-    for (const name of await fs.readdir(path.join(incoming, "voices"))) if (!await exists(store.voicePath(name))) await move(path.join(incoming, "voices", name), store.voicePath(name));
+    for (const folder of ["voices", "samples"]) {
+      await fs.mkdir(path.join(store.root, folder), { recursive: true });
+      for (const name of await fs.readdir(path.join(incoming, folder))) {
+        const target = path.join(store.root, folder, name);
+        if (!await exists(target)) await move(path.join(incoming, folder, name), target);
+      }
+    }
     for (const kind of ["projects", "characters"]) {
       for (const name of await fs.readdir(path.join(incoming, kind))) {
         const target = path.join(store.root, kind, name);

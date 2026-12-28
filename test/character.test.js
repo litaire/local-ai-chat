@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { CATALOG, findInCatalog, temperatureFor } from "../src/main/catalog.js";
-import { characterPrompt, cleanCharacter, drawnCharacter, exampleTurns, leftCharacterPrompt, lookRequest, looksBack, stripName } from "../src/main/character.js";
+import { changeVoice, characterPrompt, cleanCharacter, drawnCharacter, exampleTurns, leftCharacterPrompt, lookRequest, looksBack, stripName } from "../src/main/character.js";
 import { rejectPrompt } from "../src/main/image-prompt.js";
 import { imageRequests } from "../src/main/image-plan.js";
 import { DolphinToolChatWrapper } from "../src/main/dolphin.js";
@@ -22,7 +22,7 @@ const icon = "data:image/webp;base64,AAAA";
 
 test("キャラクターの内容を確かめ、知らない項目は除く", () => {
   const character = cleanCharacter({ name: " ミ\nナ ", speech: "一行目\r\n二行目 ", icon, extra: 1, id: "x" });
-  assert.deepEqual(character, { name: "ミ ナ", personality: "", speech: "一行目\n二行目", style: "", appearance: "", examples: "", greeting: "", icon, modelFile: null, voice: null });
+  assert.deepEqual(character, { name: "ミ ナ", personality: "", speech: "一行目\n二行目", style: "", appearance: "", examples: "", greeting: "", icon, modelFile: null, voice: null, pastVoices: [], samples: [] });
   assert.throws(() => cleanCharacter({ name: " " }), /名前/);
   assert.throws(() => cleanCharacter({ name: "あ", greeting: "あ".repeat(501) }), /最初のあいさつ.*500/);
   for (const bad of ["https://example.com/a.png", "data:image/svg+xml;base64,AAAA", "data:image/png;base64,AA\"onerror=", `data:image/png;base64,${"A".repeat(300_000)}`]) {
@@ -156,4 +156,38 @@ test("声を保存し、使わなくなった声のファイルは消す", async
   assert.deepEqual(await files(), []);
   assert.throws(() => cleanCharacter({ name: "あ", voice: { file: "../a.gguf" } }), /声/);
   assert.throws(() => store.voicePath("../a.gguf"));
+});
+
+test("声を替えると、前の声を3つまで残す", () => {
+  const [a, b, c, d, e] = ["a", "b", "c", "d", "e"].map((file) => ({ file }));
+  assert.deepEqual(changeVoice({}, a), { voice: a, pastVoices: [] });
+  assert.deepEqual(changeVoice({ voice: a, pastVoices: [b] }, c), { voice: c, pastVoices: [a, b] });
+  assert.deepEqual(changeVoice({ voice: a, pastVoices: [b, c] }, b), { voice: b, pastVoices: [a, c] }); // 前の声に戻す
+  assert.deepEqual(changeVoice({ voice: a, pastVoices: [e, a, b, c, d] }, null), { voice: null, pastVoices: [a, e, b] });
+});
+
+test("声の素材を確かめて保存し、使わなくなったファイルは消す", async (t) => {
+  const { store } = await open(t);
+  const [raw, clean, other, past] = [1, 2, 3, 4].map((n) => `aaaaaaaa-0000-4000-8000-00000000000${n}.${n === 4 ? "gguf" : "wav"}`);
+  const sample = { file: raw, name: " 声\n1 ", seconds: 20, from: 1, to: 9.5, use: true, clean: { file: clean, from: 0, to: 10 }, useClean: true };
+  await fs.mkdir(store.samplesDir, { recursive: true });
+  await fs.mkdir(store.voicesDir, { recursive: true });
+  for (const file of [raw, clean, other]) await fs.writeFile(store.samplePath(file), "RIFF");
+  await fs.writeFile(store.voicePath(past), "GGUF");
+  await store.saveCharacter({ id: "a-1", name: "ミナ", samples: [{ ...sample, extra: 1 }], pastVoices: [{ file: past, madeAt: 5, count: 2, seconds: 30 }] });
+  const saved = await store.getCharacter("a-1");
+  assert.deepEqual(saved.samples, [{ ...sample, name: "声 1" }]);
+  assert.deepEqual(saved.pastVoices, [{ file: past, caption: "", manner: "", madeAt: 5, count: 2, seconds: 30 }]);
+  assert.deepEqual((await fs.readdir(store.samplesDir)).sort(), [raw, clean]);
+  assert.deepEqual(await fs.readdir(store.voicesDir), [past]);
+  await store.saveCharacter({ id: "a-1", name: "ミナ", samples: [{ ...sample, clean: null }] });
+  assert.equal((await store.getCharacter("a-1")).samples[0].useClean, false);
+  assert.deepEqual(await fs.readdir(store.samplesDir), [raw]);
+  await store.deleteCharacter("a-1");
+  assert.deepEqual(await fs.readdir(store.samplesDir), []);
+  for (const bad of [{ file: "../a.wav" }, { clean: { ...sample.clean, file: "x" } }, { from: 10 }, { to: 21 }, { from: undefined }, { clean: { ...sample.clean, to: 30 } }]) {
+    assert.throws(() => cleanCharacter({ name: "あ", samples: [{ ...sample, ...bad }] }), /声の素材/, JSON.stringify(bad));
+  }
+  assert.throws(() => cleanCharacter({ name: "あ", samples: Array(101).fill(sample) }), /100個/);
+  assert.throws(() => store.samplePath("../a.wav"));
 });

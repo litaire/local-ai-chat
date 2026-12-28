@@ -106,23 +106,29 @@ step("マイクの録音から声を作る");
 await page.click("#voice-microphone");
 await text("#voice-note", "録音しました");
 await page.click("#range-make");
+await text("#voice-note", "素材に加えました");
+await page.click("#sample-make");
 await text("#voice-note", "声ができました");
 await page.click("#voice-try"); // 止める
 await page.setInputFiles("#voice-file-input", { name: "だめ.wav", mimeType: "audio/wav", buffer: Buffer.from("ただの文章") });
 await text("#voice-note", "読めません");
 step("音声ファイルから声を作る");
+await page.check("#voice-consent"); // 素材を足すたびに確かめる
 await page.setInputFiles("#voice-file-input", sample);
 await text("#voice-note", "読み込みました");
 await page.click("#range-make");
+await text("#voice-note", "素材に加えました");
+await page.click("#sample-make");
 await text("#voice-note", "声ができました");
 await text("#voice-try", "止める");
 await page.fill("#voice-manner", "落ち着いて、やわらかく話す");
 await page.click("#character-save");
 await page.waitForFunction(() => !document.getElementById("character-dialog").open);
 await page.waitForTimeout(500);
-assert.equal((await voices()).length, 1); // 作り直す前の声も、録音も残らない
+assert.equal((await voices()).length, 2); // 作り直す前の声も選べる
 const saved = JSON.parse(await fs.readFile(path.join(dataDir, "characters", "c1.json"), "utf8"));
-assert.deepEqual(saved.voice, { file: (await voices())[0], caption: "", manner: "落ち着いて、やわらかく話す" });
+assert.deepEqual([saved.voice.caption, saved.voice.manner, saved.voice.count, saved.pastVoices.length], ["", "落ち着いて、やわらかく話す", 2, 1]);
+assert.deepEqual([saved.voice, ...saved.pastVoices].map(({ file }) => file).sort(), await voices());
 await page.locator("#characters-dialog [data-close]").click();
 
 // 返事を読み上げる

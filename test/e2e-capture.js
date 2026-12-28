@@ -103,13 +103,15 @@ if (mode === "limit") {
 
   // 声を作らずに閉じようとしたら、確かめる
   await page.click("#character-save");
-  await page.locator("#prompt-dialog", { hasText: "まだ声を作っていません" }).waitFor();
+  await page.locator("#prompt-dialog", { hasText: "まだ素材に加えていません" }).waitFor();
   await page.click("#prompt-dialog button[value=cancel]");
   await page.uncheck("#voice-consent");
   assert.ok(await page.isDisabled("#range-make"));
   await page.check("#voice-consent");
 
   await page.click("#range-make");
+  await text("#voice-note", "素材に加えました");
+  await page.click("#sample-make");
   await text("#voice-note", "声ができました");
   await shot("4-声ができた");
   await page.click("#voice-try"); // 止める
@@ -119,9 +121,9 @@ if (mode === "limit") {
   await page.waitForTimeout(500);
   const saved = JSON.parse(await fs.readFile(path.join(dataDir, "characters", "c1.json"), "utf8"));
   assert.deepEqual([saved.voice.file], await voices());
-  // 録音は、どこにも残らない
+  // 録音は、素材としてだけ残る
   const files = await fs.readdir(dataDir, { recursive: true });
-  assert.deepEqual(files.filter((name) => /\.(wav|pcm|webm)$/.test(name)), []);
+  assert.deepEqual(files.filter((name) => /\.(wav|pcm|webm)$/.test(name)).map((name) => path.basename(name)), [saved.samples[0].file]);
   await edit();
   assert.ok(await page.isHidden("#voice-range") && !await page.isChecked("#voice-consent"));
 }
