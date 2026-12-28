@@ -2,7 +2,7 @@
 
 /** 登録できる文章の項目と、文字数の上限。毎回すべてAIに渡すため、会話に使える長さを圧迫しない量に抑える。 */
 export const CHARACTER_LIMITS = { name: 40, personality: 2000, speech: 1000, style: 1000, appearance: 500, examples: 2000, greeting: 500 };
-const LABELS = { name: "名前", personality: "性格と設定", speech: "口調", style: "返答の仕方", appearance: "見た目", examples: "会話例", greeting: "最初のあいさつ" };
+export const CHARACTER_LABELS = { name: "名前", personality: "性格と設定", speech: "口調", style: "返答の仕方", appearance: "見た目", examples: "会話例", greeting: "最初のあいさつ" };
 const ICON = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/;
 const MAX_ICON = 300_000;
 export const VOICE_PATTERN = /^[0-9a-f-]{36}\.gguf$/;
@@ -21,7 +21,7 @@ export function cleanCharacter(value) {
   const character = {};
   for (const [key, limit] of Object.entries(CHARACTER_LIMITS)) {
     const text = String(value?.[key] ?? "").replace(/\r\n?/g, "\n").trim();
-    if (text.length > limit) throw new Error(`「${LABELS[key]}」は${limit.toLocaleString("ja-JP")}文字までです`);
+    if (text.length > limit) throw new Error(`「${CHARACTER_LABELS[key]}」は${limit.toLocaleString("ja-JP")}文字までです`);
     character[key] = key === "name" ? text.replace(/\s+/g, " ") : text;
   }
   if (!character.name) throw new Error("名前を入力してください");

@@ -70,7 +70,9 @@ details.thought div { white-space: pre-wrap; margin-top: 6px; }
 pre { position: relative; background: light-dark(#f6f7f9, #111214); border: 1px solid var(--line); border-radius: 10px; padding: 14px; overflow-x: auto; line-height: 1.5; }
 code { font-family: Consolas, "Cascadia Mono", monospace; font-size: calc(13px * var(--text-size)); }
 :not(pre) > code { background: var(--soft); border-radius: 5px; padding: 1px 5px; }
-pre .copy { position: absolute; top: 6px; right: 6px; font-size: calc(12px * var(--text-size)); background: var(--bg); padding: 1px 8px; }
+pre .copy { position: absolute; top: 6px; right: 6px; font-size: calc(12px * var(--text-size)); background: var(--bg); padding: 1px 8px; user-select: none; }
+pre.prose { padding-top: 38px; white-space: pre-wrap; overflow-wrap: anywhere; } pre.prose code { font-family: inherit; font-size: inherit; line-height: 1.7; }
+.sheet-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px; } .sheet-tools button { font-size: calc(13px * var(--text-size)); padding: 3px 12px; } #sheet-note { flex-basis: 100%; margin: 0; } #sheet-note:empty { display: none; }
 table { border-collapse: collapse; display: block; overflow-x: auto; } th, td { border: 1px solid var(--line); padding: 5px 10px; }
 a { color: var(--accent); }
 .empty { max-width: 480px; margin: 16vh auto 0; text-align: center; } .empty h1 { font-size: calc(24px * var(--text-size)); margin: 0 0 8px; }

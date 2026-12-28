@@ -3,7 +3,9 @@ import { stripRecord } from "../main/echo.js";
 import { chatKind, imageRequests, previousImage } from "../main/image-plan.js";
 import { currentSummary } from "../main/summary.js";
 import { findInCatalog, shortModelName, temperatureFor } from "../main/catalog.js";
-import { CHARACTER_LIMITS, VOICE_LIMITS, drawnCharacter, lookRequest, stripName } from "../main/character.js";
+import { CHARACTER_LABELS, CHARACTER_LIMITS, VOICE_LIMITS, drawnCharacter, lookRequest, stripName } from "../main/character.js";
+import { formatCharacter, parseCharacter } from "../main/character-text.js";
+import { copyRequest, tidyReply } from "../main/copy-request.js";
 import { asksForImage, imageIntent } from "../main/image-request.js";
 import { extraItems, moveNegative } from "../main/negative.js";
 import { MEMORY_FIELDS, forgetsEverything, mayHoldMemory } from "../main/memory.js";
@@ -1618,6 +1620,9 @@ async function generate(id, messages, message, place) {
   if (!textOnly && (await api.getFolders(place)).paths.length) message.usedFiles = true;
   const result = await api.generate({ id, messages, summary, textOnly, ...(textOnly ? {} : { ...place, spoken: talk.active }) });
   recordResult(message, result);
+  if (textOnly || message.stopped || message.error) return;
+  reader.feed(message, spokenText(message), true); // 形を直すと、読み上げた位置がずれるため、先に渡し終える
+  message.content = tidyReply(copyRequest(messages), message.content);
 }
 
 function recordResult(message, result) {
@@ -2561,7 +2566,7 @@ async function removeCharacter({ id, name }) {
 }
 
 /* ---------- キャラクターの編集と、試しの会話 ---------- */
-let editing = null;           // 編集中のキャラクター。{ id, icon, choose, opened } opened は、開いたときの内容
+let editing = null;           // 編集中のキャラクター。{ id, icon, choose, opened, beforePaste } opened は、開いたときの内容。beforePaste は、まとめて貼り付ける前の内容
 let trial = { messages: [] }; // 試しの会話。保存しない
 
 function editedCharacter() {
@@ -2590,6 +2595,8 @@ function editCharacter(character, focus = "name") {
   $("character-model").replaceChildren(el("option", { value: "", textContent: "決めない" }), ...models.map((m) => el("option", { value: m.file, textContent: modelLabel(m.file) })),
     ...(missing ? [el("option", { value: modelFile, textContent: `${shortModelName(modelFile)}（今は入っていません）` })] : []));
   $("character-model").value = modelFile ?? "";
+  $("sheet-undo").hidden = true;
+  setSheetNote("");
   renderIcon();
   $("voice-caption").value = character?.voice?.caption ?? "";
   $("voice-manner").value = character?.voice?.manner ?? "";
@@ -2621,6 +2628,46 @@ async function cancelCharacter(event) {
   if (JSON.stringify(editedCharacter()) === editing.opened) return;
   event.preventDefault();
   if (await ask("変更を保存せずに閉じますか？")) $("character-dialog").close();
+}
+
+/* 設定のまとめてコピーと貼り付け。貼り付けは入力欄を変えるだけで、保存はしない。 */
+const labelsOf = (keys) => keys.map((key) => `「${CHARACTER_LABELS[key]}」`).join("");
+
+function setSheetNote(text, failed = false) {
+  $("sheet-note").textContent = text;
+  $("sheet-note").classList.toggle("error", failed);
+}
+
+function setFields(values) {
+  for (const [key, value] of Object.entries(values)) $(`character-${key}`).value = value;
+  renderIcon();
+  if (!trial.messages.length) renderTrial();
+}
+
+async function copySheet() {
+  const text = formatCharacter(editedCharacter());
+  if (!text) return setSheetNote("まだ何も書かれていません。", true);
+  await copyText(text, $("sheet-copy"));
+  setSheetNote("");
+}
+
+/** 見つかった欄だけを入れ替える。どの欄かを決められないときは、何も変えない。 */
+async function pasteSheet() {
+  const { values, repeated } = parseCharacter(await navigator.clipboard.readText());
+  const keys = Object.keys(values);
+  if (repeated.length) return setSheetNote(`${labelsOf(repeated)}が2つ以上あるため、入れていません。1人分だけをコピーしてください。`, true);
+  if (!keys.length) return setSheetNote(`コピーした文章に、欄の名前が見つかりません。「${CHARACTER_LABELS.speech}」のような名前と、その内容を一緒にコピーしてください。`, true);
+  editing.beforePaste = Object.fromEntries(keys.map((key) => [key, $(`character-${key}`).value]));
+  setFields(values);
+  $("sheet-undo").hidden = false;
+  const long = keys.filter((key) => values[key].length > CHARACTER_LIMITS[key]);
+  setSheetNote(`${labelsOf(keys)}に入れました。${long.length ? `${labelsOf(long)}は文字数の上限（${long.map((key) => `${CHARACTER_LIMITS[key].toLocaleString()}文字`).join("、")}）を超えているので、保存の前に短くしてください。` : "まだ保存していません。"}`, long.length > 0);
+}
+
+function undoPaste() {
+  setFields(editing.beforePaste);
+  $("sheet-undo").hidden = true;
+  setSheetNote("貼り付ける前に戻しました。");
 }
 
 function resetTrial() {
@@ -2684,6 +2731,9 @@ function bindCharacterEvents() {
   $("new-character").onclick = () => editCharacter();
   for (const [key, limit] of Object.entries(CHARACTER_LIMITS)) $(`character-${key}`).maxLength = limit;
   $("character-name").oninput = renderIcon;
+  $("sheet-copy").onclick = copySheet;
+  $("sheet-paste").onclick = pasteSheet;
+  $("sheet-undo").onclick = undoPaste;
   $("character-greeting").oninput = () => { if (!trial.messages.length) renderTrial(); };
   $("character-icon").onclick = () => $("character-icon-file").click();
   $("character-icon-clear").onclick = () => setIcon(null);
