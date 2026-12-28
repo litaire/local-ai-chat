@@ -35,6 +35,7 @@ async function launch() {
     replace("prepare", () => {});
     replace("generate", async ({ id }) => {
       BrowserWindow.getAllWindows()[0].webContents.send("engine-event", { id, type: "chunk", kind: "text", text: "うん、いいよ。" });
+      await new Promise((resolve) => { setTimeout(resolve, 100); }); // 文章が届く前に終わらないようにする
       return { stopReason: "eogToken", tokensPerSecond: 60 };
     });
     replace("draftVoice", async ({ request, current }) => {
