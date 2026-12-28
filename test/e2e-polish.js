@@ -311,6 +311,94 @@ await page.click("#prompt-dialog button.primary");
 await page.getByText("日付順に戻す").waitFor({ state: "detached" });
 assert.equal((await page.locator("#chat-list .open").allInnerTexts()).at(-1), "昔の会話");
 
+// ファイルを読んでいる間に別の会話へ移っても、頼んだ会話に添付する。読み終わるまでは送信しない
+await app.evaluate(({ ipcMain }) => {
+  ipcMain.removeHandler("api:decodeAttachment");
+  ipcMain.handle("api:decodeAttachment", async (_event, { name }) => {
+    await new Promise((resolve) => { setTimeout(resolve, 700); });
+    return { value: { name, text: "中身" } };
+  });
+});
+const drop = (type) => page.evaluate((kind) => {
+  const data = new DataTransfer();
+  if (kind === "file") data.items.add(new File(["中身"], "資料.txt"));
+  else data.setData("text/plain", "選んだ文章");
+  const event = new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true });
+  document.getElementById("input").dispatchEvent(event);
+  return event.defaultPrevented;
+}, type);
+assert.equal(await drop("text"), false); // 文章は、ふつうに入力欄へ入る
+await open("今日の会話");
+await page.fill("#input", "資料を読んで");
+const count = await page.locator(".msg").count();
+assert.equal(await drop("file"), true);
+await page.press("#input", "Enter");
+await page.getByText("読み終わってから").waitFor();
+assert.equal(await page.locator(".msg").count(), count);
+await open("昔の会話");
+await page.waitForTimeout(1000);
+assert.equal(await page.locator("#attachments .chip").count(), 0);
+await open("今日の会話");
+assert.match(await page.locator("#attachments").innerText(), /資料\.txt/);
+await page.locator("#attachments button").click();
+await page.fill("#input", "");
+
+// 設定の✕でも、保存していない変更があれば確かめる
+await page.click("#open-settings");
+await page.click("#set-tab-ai");
+await page.fill("#set-system", "敬語で答える");
+await page.click("#settings-dialog [data-close]");
+await page.getByText("変更を保存せずに閉じますか").waitFor();
+await page.click("#prompt-cancel");
+assert.ok(await page.locator("#settings-dialog").isVisible());
+await page.click("#settings-dialog [data-close]");
+await page.click("#prompt-dialog button.primary");
+await page.locator("#settings-dialog").waitFor({ state: "hidden" });
+
+// 覚えたことを直している間のEscは、書き換えだけをやめる
+await page.evaluate(() => window.api.addMemory({ text: "左利き" }));
+await page.click("#open-memory");
+await page.locator("#memory-list").getByText("直す").first().click();
+await page.fill("#memory-list input", "右利き");
+await page.press("#memory-list input", "Escape");
+await page.locator("#memory-list input").waitFor({ state: "detached" });
+assert.ok(await page.locator("#memory-dialog").isVisible());
+assert.match(await page.locator("#memory-list").innerText(), /左利き/);
+await page.click("#memory-dialog [data-close]");
+
+// 書いている途中のプロジェクトの指示は、アプリを閉じても残る。プロジェクトを消しても、見ている会話は変わらない
+await page.evaluate(() => window.api.createProject({ id: "p1", name: "仕事" }));
+const bounds = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getBounds());
+const resize = (place) => app.evaluate(({ BrowserWindow }, next) => BrowserWindow.getAllWindows()[0].setBounds(next), place);
+await app.close();
+await launch();
+await page.locator("#project-list .open", { hasText: "仕事" }).click();
+await page.locator("#project-instructions").pressSequentially("短く答える");
+await resize({ x: 40, y: 30, width: 900, height: 640 });
+await page.waitForTimeout(100);
+await app.close();
+assert.equal(JSON.parse(await fs.readFile(path.join(dir, "projects/p1.json"), "utf8")).instructions, "短く答える");
+
+// 閉じたときの大きさと位置で開く。画面の外や、壊れた記録では、見える大きさに直す
+await launch();
+assert.deepEqual(await bounds(), { x: 40, y: 30, width: 900, height: 640 });
+await open("今日の会話");
+await page.locator("#project-list .chat-item .more").click();
+await page.locator("#item-menu").getByText("削除").click();
+await page.click("#prompt-dialog button.primary");
+await page.locator("#project-list .open").waitFor({ state: "detached" });
+assert.equal(await page.locator("#chat-list .active .open").innerText(), "今日の会話");
+await app.close();
+const windowFile = path.join(dir, "window.json");
+await fs.writeFile(windowFile, JSON.stringify({ x: 9000, y: -9000, width: 99999, height: 10 }));
+await launch();
+const area = await app.evaluate(({ screen }) => screen.getPrimaryDisplay().workArea);
+assert.deepEqual(await bounds(), { x: area.x, y: area.y, width: area.width, height: 500 });
+await app.close();
+await fs.writeFile(windowFile, "{");
+await launch();
+assert.deepEqual([(await bounds()).width, (await bounds()).height], [1200, 800]);
+
 assert.deepEqual(errors, []);
 await app.close();
 await fs.rm(dir, { recursive: true });

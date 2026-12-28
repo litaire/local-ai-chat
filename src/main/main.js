@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, Notification, safeStorage, shell, utilityProcess, Menu } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, Notification, safeStorage, screen, shell, utilityProcess, Menu } from "electron";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -71,6 +71,7 @@ let modelDownloads = 0; // 受け取っている途中の、会話用のモデ�
 let notification = null; // 表示中のWindowsの通知。押したことを受け取れるよう残しておく
 const stoppedIds = new Set(); // 本人が止めた依頼のID。エンジンに渡す前に止められた分も、始めないようにする
 let imageRun = null; // { id, controller } 画像の作成中だけ存在する
+const MIN_WINDOW = { minWidth: 720, minHeight: 500 };
 const notify = (event) => window?.webContents.send("engine-event", event);
 
 /* ---------- AIによるファイル操作、参考ファイルの参照、Web検索 ---------- */
@@ -338,13 +339,40 @@ async function pickTextFiles(title) {
   }));
 }
 
-function createWindow() {
+/** 前に使っていた大きさと位置。画面の外に出ないように収める。 */
+function windowPlace(saved) {
+  if (!saved) return { width: 1200, height: 800 };
+  const { workArea } = screen.getDisplayMatching(saved); // 外したモニターにあったときは、いちばん近い画面になる
+  const width = Math.min(Math.max(saved.width, MIN_WINDOW.minWidth), workArea.width);
+  const height = Math.min(Math.max(saved.height, MIN_WINDOW.minHeight), workArea.height);
+  const within = (value, start, room) => Math.min(Math.max(value, start), start + Math.max(room, 0));
+  return { x: within(saved.x, workArea.x, workArea.width - width), y: within(saved.y, workArea.y, workArea.height - height), width, height };
+}
+
+/** 大きさや位置が変わるたびに残す。最大化していたら、その前の大きさも残す。 */
+function rememberPlace() {
+  const target = window;
+  let timer = null;
+  const save = () => {
+    clearTimeout(timer);
+    store.saveWindow({ ...target.getNormalBounds(), maximized: target.isMaximized() }).catch(() => {}); // 残せなくても、使うのに困らない
+  };
+  for (const name of ["resize", "move", "maximize", "unmaximize"]) target.on(name, () => { clearTimeout(timer); timer = setTimeout(save, 500); });
+  target.on("close", save);
+}
+
+async function createWindow() {
+  const saved = await store.getWindow();
+  const place = windowPlace(saved);
   window = new BrowserWindow({
-    width: 1200, height: 800, minWidth: 720, minHeight: 500,
+    ...place, ...MIN_WINDOW,
     title: "ローカルAIチャット",
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#1c1c1e" : "#ffffff",
     webPreferences: { preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
+  if (saved) window.setBounds(place); // 拡大率の違うモニターでは、作ったときの大きさがずれることがある
+  if (saved?.maximized) window.maximize();
+  rememberPlace();
   window.webContents.setWindowOpenHandler(({ url }) => { openExternal(url); return { action: "deny" }; });
   window.webContents.on("will-navigate", (event, url) => { event.preventDefault(); openExternal(url); });
   window.on("closed", () => {
@@ -1024,7 +1052,7 @@ app.whenReady().then(async () => {
   await store.init();
   await store.removeUnusedVoices().catch(() => {}); // 作ったまま保存しなかった声
   nativeTheme.themeSource = (await store.getSettings()).theme;
-  createWindow();
+  await createWindow();
   updater.clean();
   await checkVcRuntime();
   gpuReady = chooseGpu(engine, () => new Engine()).catch(() => {});
