@@ -15,6 +15,7 @@ import { FileTools, MAX_DOCUMENT_BYTES, rejectOverlap, rejectRoot } from "./file
 import { BrowserPane } from "./browser.js";
 import { BrowserTools, siteOf, toRecord } from "./browser-tools.js";
 import { VOICE_LIMITS, cleanCharacter } from "./character.js";
+import { copyRequest } from "./copy-request.js";
 import { chooseGpu } from "./gpu.js";
 import { attachedFiles } from "./history.js";
 import { ImageMaker } from "./image.js";
@@ -450,7 +451,7 @@ async function generate({ id, messages, chatId, projectId, characterId, summary,
     const folders = tools && { names: tools.folders.map(({ name }) => name), files: await tools.overview() };
     return await callEngine("generate", {
       id, messages, settings: { ...visible(settings), contextSize }, modelPath, textTools: Boolean(findInCatalog(settings.modelFile)?.textTools),
-      withExamples: Boolean(findInCatalog(settings.modelFile)?.exampleTurns), folders, project, character, summary, spoken: spoken === true,
+      withExamples: Boolean(findInCatalog(settings.modelFile)?.exampleTurns), folders, project, character, summary, spoken: spoken === true, copy: textOnly && !trial ? null : copyRequest(messages),
       imageTopic: trial ? null : textOnly ? "answer" : guideToImage ? "guide" : previousImage(messages) && "answer",
       memory: { texts: memories.map((item) => memoryLine(item, character?.name)), canEdit: canEditMemory, off: memoryAsked && !settings.memory },
       browser: useBrowser && { url: browser.current().url?.split(/[?#]/)[0] ?? null },

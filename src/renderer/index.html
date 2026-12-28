@@ -251,6 +251,12 @@
   <div class="dialog-head"><h2 id="character-title"></h2><button id="character-close" aria-label="閉じる">✕</button></div>
   <div class="character-editor">
     <form id="character-form">
+      <div class="sheet-tools">
+        <button type="button" id="sheet-copy" title="書いてある欄を、名前と枠を付けて1つの文章にしてコピーします">まとめてコピー</button>
+        <button type="button" id="sheet-paste" title="コピーしたキャラクターの設定を、各欄に分けて入れます。保存するまで登録は変わりません">まとめて貼り付け</button>
+        <button type="button" id="sheet-undo" hidden>貼り付ける前に戻す</button>
+        <p id="sheet-note" class="note" role="status"></p>
+      </div>
       <div class="character-name">
         <button type="button" id="character-icon" title="アイコンの画像を選ぶ" aria-label="アイコンの画像を選ぶ"></button>
         <label>名前（必須）<input id="character-name"></label>

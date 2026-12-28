@@ -3,6 +3,7 @@ import os from "node:os";
 import { getLlama, createModelDownloader, resolveChatWrapper, InsufficientMemoryError, LlamaChatSession, LlamaLogLevel } from "node-llama-cpp";
 import { shrinkPages } from "./browser-tools.js";
 import { characterPrompt, exampleTurns, leftCharacterPrompt, looksBack } from "./character.js";
+import { registeredSheet, withCopyPrompt } from "./copy-request.js";
 import { voicePrompt } from "./voice-request.js";
 import { DolphinToolChatWrapper } from "./dolphin.js";
 import { Gemma4ToolChatWrapper, cleanQuery } from "./gemma4.js";
@@ -191,7 +192,7 @@ async function summarizeMessages({ model, context, sequence }, { messages, previ
   return summary;
 }
 
-async function generate({ id, messages, settings, modelPath, textTools, withExamples, folders, project, character, web, browser, memory, imageTopic, summary, spoken }) {
+async function generate({ id, messages, settings, modelPath, textTools, withExamples, folders, project, character, web, browser, memory, imageTopic, summary, spoken, copy }) {
   if (generating) throw new Error("別の回答を生成中です");
   const controller = new AbortController();
   generating = { id, controller };
@@ -239,9 +240,11 @@ async function generate({ id, messages, settings, modelPath, textTools, withExam
       return ask(name, params);
     };
 
+    const speaking = copy === "character" ? null : character;
     /** found は、アプリが先に検索した結果。なければ、検索するかどうかをモデルに任せる。 */
     const answer = async (found) => {
-      const prompt = found?.results ? withResults(question, found) : question;
+      // 貼り付け用の形は、指示の側に書くと小さいモデルが守らないため、質問に添える
+      const prompt = withCopyPrompt(copy, found?.results ? withResults(question, found) : question);
       // 検索を任せられないモデルには、結果だけを渡して答えさせる
       const webTools = web && !(found?.results && web.weak);
       const useTools = Boolean(folders || webTools || browser || memory?.canEdit || projectTools);
@@ -258,14 +261,15 @@ async function generate({ id, messages, settings, modelPath, textTools, withExam
         memory?.canEdit && MEMORY_EDIT_PROMPT,
         memory?.off && MEMORY_OFF_PROMPT,
         summaryText && summaryPrompt(summaryText),
-        character ? characterPrompt(character, messages) : leftCharacterPrompt(messages),
-        character && voicePrompt(character, messages.at(-1).content),
+        speaking ? characterPrompt(speaking, messages) : leftCharacterPrompt(messages),
+        character && !speaking && registeredSheet(character),
+        speaking && voicePrompt(speaking, messages.at(-1).content),
         spoken && SPOKEN_PROMPT,
         { guide: IMAGE_GUIDE_PROMPT, answer: IMAGE_ANSWER_PROMPT }[imageTopic],
         imageRecord(messages),
       ].filter(Boolean).join("\n\n");
       const { history } = toPrompt(messages.slice(upTo), system, { namesOnly });
-      if (character && withExamples && !looksBack(messages.at(-1).content)) history.splice(1, 0, ...exampleTurns(character));
+      if (speaking && withExamples && !looksBack(messages.at(-1).content)) history.splice(1, 0, ...exampleTurns(speaking));
       if (countTokens(prompt) + countTokens(system) > context.contextSize * 0.75) {
         throw new Error("入力が長すぎます。添付、文章、指示を減らすか、設定でコンテキスト長を増やしてください。");
       }
