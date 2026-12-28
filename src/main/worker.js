@@ -4,6 +4,7 @@ import { getLlama, createModelDownloader, resolveChatWrapper, InsufficientMemory
 import { shrinkPages } from "./browser-tools.js";
 import { characterPrompt, exampleTurns, leftCharacterPrompt, looksBack } from "./character.js";
 import { registeredSheet, withCopyPrompt } from "./copy-request.js";
+import { voicePrompt } from "./voice-request.js";
 import { DolphinToolChatWrapper } from "./dolphin.js";
 import { Gemma4ToolChatWrapper, cleanQuery } from "./gemma4.js";
 import { attachedFiles, toPrompt } from "./history.js";
@@ -262,6 +263,7 @@ async function generate({ id, messages, settings, modelPath, textTools, withExam
         summaryText && summaryPrompt(summaryText),
         speaking ? characterPrompt(speaking, messages) : leftCharacterPrompt(messages),
         character && !speaking && registeredSheet(character),
+        speaking && voicePrompt(speaking, messages.at(-1).content),
         spoken && SPOKEN_PROMPT,
         { guide: IMAGE_GUIDE_PROMPT, answer: IMAGE_ANSWER_PROMPT }[imageTopic],
         imageRecord(messages),

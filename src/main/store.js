@@ -117,6 +117,7 @@ function cleanChat(chat) {
   for (const message of chat.messages) {
     if (typeof message.content !== "string") message.content = message.content == null ? "" : String(message.content);
     for (const key of ["tools", "attachments", "remembered"]) if (key in message && !(Array.isArray(message[key]) && message[key].every(isObject))) delete message[key];
+    if ("voice" in message && !(isObject(message.voice) && typeof message.voice.request === "string")) delete message.voice;
     if ("createdAt" in message && !Number.isFinite(message.createdAt)) delete message.createdAt;
   }
   return chat;
@@ -133,6 +134,7 @@ export class Store {
     this.modelsDir = path.join(root, "models");
     this.imagesDir = path.join(root, "images");
     this.voicesDir = path.join(root, "voices");
+    this.keptVoices = new Set(); // 会話の中で案として出し、まだ決めていない声。アプリを閉じるまで残す
     this.settingsFile = path.join(root, "settings.json");
     this.foldersFile = path.join(root, "folders.json");
     this.memoryFile = path.join(root, "memory.json");
@@ -455,7 +457,7 @@ export class Store {
   async #removeUnusedVoices() {
     const names = (await fs.readdir(this.charactersDir)).filter((n) => /\.json(?:\.broken)?$/.test(n));
     const texts = await Promise.all(names.map((name) => fs.readFile(path.join(this.charactersDir, name), "utf8")));
-    const used = new Set(texts.flatMap((text) => text.match(/[0-9a-f-]{36}\.gguf/g) ?? []));
+    const used = new Set([...this.keptVoices, ...texts.flatMap((text) => text.match(/[0-9a-f-]{36}\.gguf/g) ?? [])]);
     for (const name of await fs.readdir(this.voicesDir).catch(() => [])) if (!used.has(name)) await fs.rm(path.join(this.voicesDir, name), { force: true });
   }
 

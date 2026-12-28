@@ -79,6 +79,27 @@ export async function openMicrophone({ deviceId, rate, onSound, onLost = () => {
       : error.name === "NotAllowedError" ? "マイクを使えません。Windowsの「設定」→「プライバシーとセキュリティ」→「マイク」で、デスクトップ アプリの使用を許可してください。"
         : "マイクを開けませんでした。ほかのアプリが使っていないか確認してください。");
   }
+  return listenTo(stream, { rate, onSound, onLost });
+}
+
+/** PCで鳴っている音を録る（Windowsのみ）。既定の出力先の音が、すべて入る。先に api.allowPlaybackCapture が必要。引数と戻り値は openMicrophone と同じ。 */
+export async function openPlayback({ rate, onSound, onLost = () => {} }) {
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+  } catch {
+    throw new Error("PCの音を録音できませんでした。スピーカーかイヤホンがつながっているか確認して、もう一度試してください。");
+  }
+  // 映像を求めないと開けないため、開いたらすぐに止める
+  for (const track of stream.getVideoTracks()) {
+    track.stop();
+    stream.removeTrack(track);
+  }
+  if (!stream.getAudioTracks().length) throw new Error("このPCでは、再生中の音を録音できません。");
+  return listenTo(stream, { rate, onSound, onLost });
+}
+
+async function listenTo(stream, { rate, onSound, onLost }) {
   const context = new AudioContext({ sampleRate: rate });
   const stop = () => {
     for (const track of stream.getTracks()) track.stop();
@@ -86,7 +107,7 @@ export async function openMicrophone({ deviceId, rate, onSound, onLost = () => {
   };
   try {
     await context.audioWorklet.addModule("mic-worklet.js");
-    const node = new AudioWorkletNode(context, "mic", { numberOfOutputs: 0 });
+    const node = new AudioWorkletNode(context, "mic", { numberOfOutputs: 0, channelCount: 1, channelCountMode: "explicit" });
     node.port.onmessage = ({ data }) => {
       const power = data.reduce((sum, value) => sum + value * value, 0) / data.length;
       onSound(new Uint8Array(data.buffer), Math.min(1, Math.sqrt(power) / 6000));
@@ -123,4 +144,42 @@ export async function decodeSound(file, { rate = PLAY_RATE, maxSeconds }) {
     pcm[i] = Math.round(Math.max(-1, Math.min(1, value)) * 32767);
   }
   return { pcm: new Uint8Array(pcm.buffer), rate, seconds: length / rate };
+}
+
+/** 録音した音の一部を鳴らす。 */
+export class RangePlayer {
+  #context = null;
+  #node = null;
+  #from = 0;
+  #startedAt = 0;
+
+  get playing() { return Boolean(this.#node); }
+
+  /** 鳴らしている位置（秒）。 */
+  get position() { return this.#from + Math.max(0, this.#context.currentTime - this.#startedAt); }
+
+  /** from から to まで（秒）を鳴らす。onEnd は、最後まで鳴らし終わったとき。 */
+  play(pcm, rate, { from, to, onEnd }) {
+    this.stop();
+    this.#context = new AudioContext();
+    const samples = Float32Array.from(pcm.subarray(Math.round(from * rate), Math.round(to * rate)), (value) => value / 32768);
+    const buffer = this.#context.createBuffer(1, samples.length, rate);
+    buffer.copyToChannel(samples, 0);
+    this.#node = new AudioBufferSourceNode(this.#context, { buffer });
+    this.#node.connect(this.#context.destination);
+    this.#node.onended = () => {
+      this.stop();
+      onEnd();
+    };
+    this.#from = from;
+    this.#startedAt = this.#context.currentTime;
+    this.#node.start();
+  }
+
+  stop() {
+    if (!this.#node) return;
+    this.#node.onended = null;
+    this.#node = null;
+    this.#context.close();
+  }
 }
