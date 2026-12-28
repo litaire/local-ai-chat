@@ -66,7 +66,7 @@ export const CATALOG = [
     licenseUrl: "https://huggingface.co/OS-Software/gemma-4-12B-it-qat-q4_0-uncensored-heretic-v3-GGUF",
     uri: "hf:OS-Software/gemma-4-12B-it-qat-q4_0-uncensored-heretic-v3-GGUF/gemma-4-12B-it-qat-q4_0-uncensored-heretic-v3-Q4_0.gguf#7e1f9bc1a2056f68a3307d88e76e87ee7588bee6",
     warning: "このモデルは、断る反応を弱めた改造版です。不正確な内容や有害な内容も、断らずに答えることがあります。答えをそのまま信じず、使い方には注意してください。",
-    description: "Gemma 4 12Bの検閲解除版。断ることが少なく、口調の指示に従いやすい。ファイル操作とWeb検索も使える。VRAM 12GB以上のPC向け",
+    description: "Gemma 4 12Bの検閲解除版。断ることが少なく、キャラクターの口調も保ちやすい。ファイル操作とWeb検索も使える。長い説明に外国語が混ざることがある。VRAM 12GB以上のPC向け",
   },
 ];
 

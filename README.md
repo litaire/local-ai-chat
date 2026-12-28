@@ -245,5 +245,7 @@ PCの中だけで動くChatGPT風アプリ（Electron + node-llama-cpp / llama.c
 - おすすめモデルの一覧は `src/main/catalog.js`
 - Dolphin Mistral 24B Venice Edition 1.2は、個人が変換したファイルのため、中身（形式、テンプレート、SHA-256）を確かめた版に固定する。版を変えるときは確かめ直す。`warning` は初めて使う前に出し、`temperature` はほかのモデルと別に `modelTemperatures` に覚える
 - 同じモデルは、付属の形式でツールを渡しても呼び出さず、ファイルの中身を作って答えた。`src/main/dolphin.js` で、指示の中で説明して `<tool_call>` の形で書かせる（`catalog.js` の `textTools`）
+- Gemma 4 12B heretic v3は、断る反応を弱めた個人の改造版。実物（CPU、各1〜2回）で口調、ファイル操作、Web検索、ブラウザ操作（模擬のサイト）を確かめ、その版に固定する。同じ作者のheretic-ja-v2は、ツールを呼ばずに「変更しました」と答えたため載せない
+- 改造版のファイル名は元のモデルの名前で始まるため、`findInCatalog` はいちばん長く合うものを選ぶ
 - 創作・ロールプレイ向けのMistral Nemo 12B RPMaxは、v1.3の元のモデルが壊れていて文章にならないため、v1.2を載せる
 - Wineのインストール先の中に、外部ファイルへのリンクを置かない（上書きインストール時にリンク先が消える）
