@@ -60,12 +60,23 @@ export const CATALOG = [
     warning: "このモデルは制限が弱く、不正確な内容や有害な内容も、断らずに答えることがあります。答えをそのまま信じず、使い方には注意してください。",
     description: "Venice AIで使われてきたモデルのバージョン1.2。断ることが少なく、性格や口調の指示に従いやすい。VRAM 16GBのPC向け。Intel ArcのノートPCなど、VRAMがそれより少ないPCには重く、とても遅いか、動かないことがある",
   },
+  {
+    // 個人が改造したファイルなので、中身を確かめた版に固定する。同じ作者のheretic-ja-v2は、ツールを呼ばずに「しました」と答えたため入れない
+    id: "gemma4-12b-heretic", browser: true, name: "Gemma 4 12B heretic v3", tier: "制限が弱い", sizeGB: 6.7, license: "Apache 2.0",
+    licenseUrl: "https://huggingface.co/OS-Software/gemma-4-12B-it-qat-q4_0-uncensored-heretic-v3-GGUF",
+    uri: "hf:OS-Software/gemma-4-12B-it-qat-q4_0-uncensored-heretic-v3-GGUF/gemma-4-12B-it-qat-q4_0-uncensored-heretic-v3-Q4_0.gguf#7e1f9bc1a2056f68a3307d88e76e87ee7588bee6",
+    warning: "このモデルは、断る反応を弱めた改造版です。不正確な内容や有害な内容も、断らずに答えることがあります。答えをそのまま信じず、使い方には注意してください。",
+    description: "Gemma 4 12Bの検閲解除版。断ることが少なく、キャラクターの口調も保ちやすい。ファイル操作とWeb検索も使える。長い説明に外国語が混ざることがある。VRAM 12GB以上のPC向け",
+  },
 ];
 
 const bareName = (file) => file?.replace(/\.gguf$/i, "").replace(/^hf_[^_]+_/, "") ?? "";
 
-/** ファイル名に合う、一覧のモデル。 */
-export const findInCatalog = (file) => CATALOG.find(({ uri }) => bareName(file).toLowerCase().startsWith(uri.split(/[/:]/)[2].replace(/-GGUF$/, "").toLowerCase()));
+const repoName = ({ uri }) => uri.split(/[/:]/)[2].replace(/-GGUF$/, "").toLowerCase();
+
+/** ファイル名に合う、一覧のモデル。改造版の名前は元のモデルの名前で始まるため、いちばん長く合うものを選ぶ。 */
+export const findInCatalog = (file) => CATALOG.filter((model) => bareName(file).toLowerCase().startsWith(repoName(model)))
+  .sort((a, b) => repoName(b).length - repoName(a).length)[0];
 
 /** 画面に出す、短いモデル名。一覧にあるモデルならその名前、ほかはファイル名から配布者と量子化の種類を除く。 */
 export function shortModelName(file) {

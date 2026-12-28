@@ -86,6 +86,14 @@ test("返事の初めに付いた、名前の見出しを除く", () => {
   assert.equal(stripName("ミナ: やあ", undefined), "ミナ: やあ");
 });
 
+test("改造版のモデルを、元のモデルと取り違えない", () => {
+  const id = (file) => findInCatalog(file)?.id;
+  assert.equal(id("hf_OS-Software_gemma-4-12B-it-qat-q4_0-uncensored-heretic-v3_0123abcd_gemma-4-12B-it-qat-q4_0-uncensored-heretic-v3-Q4_0.gguf"), "gemma4-12b-heretic");
+  assert.equal(id("gemma-4-12B-it-qat-q4_0-uncensored-heretic-v3-Q4_0.gguf"), "gemma4-12b-heretic");
+  assert.equal(id("hf_unsloth_gemma-4-12B-it-qat-UD-Q4_K_XL.gguf"), "gemma4-12b");
+  assert.ok(CATALOG.find((m) => m.id === "gemma4-12b-heretic").warning);
+});
+
 test("おすすめの値を持つモデルは、回答のランダムさを別に覚える", () => {
   const venice = CATALOG.find((m) => m.id === "venice");
   const [, , repo, file] = venice.uri.split(/[/:#]/);
