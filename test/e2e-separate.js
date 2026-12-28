@@ -94,7 +94,7 @@ console.log("取り除くのにかかった時間:", Math.round((Date.now() - st
 assert.ok(await page.isChecked("#music-compare input[value=after]"));
 await page.click("#range-play");
 const after = await page.evaluate(() => window.played);
-await page.waitForTimeout(1500);
+await page.waitForTimeout(4000); // 初めての再生は、音の出力先の準備に2秒ほどかかることがある
 await shot("4-聞き比べ");
 await page.check("#music-compare input[value=before]");
 const before = await page.evaluate(() => window.played);

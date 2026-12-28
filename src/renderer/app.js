@@ -2949,7 +2949,7 @@ async function startRecording(source) {
       if (isAudible(new Int16Array(pcm.buffer))) heardAt = seconds;
       $("voice-level").value = level;
       const silent = playback && seconds - heardAt >= 3;
-      setVoiceNote(`録音中 ${Math.floor(seconds)}秒（${silent ? "音が聞こえません。動画などを再生してください" : `30秒以上がおすすめ、${MAX_SAMPLE_SECONDS}秒で自動で止まります`}）`);
+      setVoiceNote(`録音中 ${Math.floor(seconds)}秒（${silent ? "音が聞こえません。動画などを再生してください" : `30秒ほどがおすすめ、${MAX_SAMPLE_SECONDS}秒で自動で止まります`}）`);
       if (seconds >= MAX_SAMPLE_SECONDS) recording.finish();
     },
   };
@@ -3004,7 +3004,7 @@ function pickRange(pcm, name, toCheck = "") {
   const seconds = Math.min(MAX_SAMPLE_SECONDS, pcm.length / SAMPLE_RATE);
   const found = soundRange(pcm, SAMPLE_RATE);
   if (!found) return setVoiceNote(toCheck ? `音が入っていませんでした。${toCheck}を確認して、もう一度録音してください。` : "この音声ファイルには、音が入っていません。", true);
-  if (seconds < MIN_SAMPLE_SECONDS) return setVoiceNote(`${MIN_SAMPLE_SECONDS}秒以上の音声を使ってください（30秒以上がおすすめです）`, true);
+  if (seconds < MIN_SAMPLE_SECONDS) return setVoiceNote(`${MIN_SAMPLE_SECONDS}秒以上の音声を使ってください（30秒ほどがおすすめです）`, true);
   openCapture({ sample: null, name, pcm, seconds, ...found, clean: null, useClean: false });
   setVoiceNote(`${toCheck ? "録音しました" : "読み込みました"}。再生しながら、1人の声だけが入っている範囲を選んでください。`);
 }
