@@ -17,6 +17,7 @@ import { SHORTCUTS, shortcutFor } from "./shortcuts.js";
 import { RangePlayer, decodeSound, listMicrophones, openMicrophone, openPlayback } from "./audio.js";
 import { fitRange, isAudible, soundRange, waveform } from "./sample.js";
 import { Reader, Talk } from "./voice.js";
+import { tuned, voiceRequest } from "../main/voice-request.js";
 
 const $ = (id) => document.getElementById(id);
 const api = window.api;
@@ -610,7 +611,9 @@ function updateAssistant(node, message, index) {
     screen === "image" && index === chat.messages.length - 1 ? el("button", { className: "suggest", textContent: "この文で画像を作る", title: "文章で答えずに、画像の指示として使います", onclick: () => drawAnswered(index) }) : null,
     screen === "chat" && index === chat.messages.length - 1 && asksForImage(chat.messages[index - 1]) ? el("button", { className: "suggest", textContent: "この内容で画像を作る", onclick: () => askForImage(chat.messages[index - 1].content, chat.characterId) }) : null,
     el("span", { textContent: info, title: describeStats(message.stats) })));
-  if (screen === "chat") renderMemoryCards(node, message);
+  if (screen !== "chat") return;
+  renderVoiceCard(node, message, index);
+  renderMemoryCards(node, message);
 }
 
 /** まとめたプロンプト。その場で直して、コピーや画像の作成に使える。 */
@@ -1476,6 +1479,7 @@ function stopRunning() {
   if (!running) return;
   running.stopped = true;
   if (reader.owner === running.message) reader.stop();
+  if (running.message.voice) api.stopSpeaking().catch(() => {}); // 作りかけの声をやめる
   return api.stop(running.id);
 }
 
@@ -1495,6 +1499,8 @@ async function forgetEverything() {
 /** 最後のユーザーのメッセージに、文章で答える。 */
 async function respond() {
   if (chat.kind !== "image" && forgetsEverything(chat.messages.at(-1).content)) return forgetEverything();
+  const asked = chat.kind !== "image" && requestedVoice();
+  if (asked) return answerVoice(asked);
   const project = findProject(chat.projectId);
   const character = chat.kind === "image" ? null : findCharacter(chat.characterId); // 「画像」では、見た目だけを使う
   const message = { role: "assistant", content: "", thought: "", model: modelLabel(settings.modelFile), ...(character && speakerOf(character)), ...(project?.files.length && { usedFiles: true }) };
@@ -2081,6 +2087,7 @@ function renderVoiceModels() {
   })));
   for (const event of downloading.values()) updateProgress(event);
   renderCharacterVoice();
+  renderAllVoiceCards();
 }
 
 async function changeVoiceModel(id, change, { downloads = false } = {}) {
@@ -2754,9 +2761,13 @@ const VOICE_TRIAL = {}; // 試し聞きの間、reader.owner になる
 /** 最初のあいさつがあればそれを、なければ決まった文を読む。 */
 function tryVoice() {
   rangePlayer.stop();
-  const text = $("character-greeting").value.trim() || "こんにちは。今日はどんなお話をしましょうか？";
-  reader.begin(VOICE_TRIAL, editedCharacter().voice);
-  reader.feed(VOICE_TRIAL, text, true);
+  readSample(VOICE_TRIAL, editedCharacter());
+}
+
+/** owner として、声の見本を読む。 */
+function readSample(owner, { greeting, voice }) {
+  reader.begin(owner, voice);
+  reader.feed(owner, greeting.trim() || "こんにちは。今日はどんなお話をしましょうか？", true);
 }
 
 async function startRecording(source) {
@@ -2918,6 +2929,7 @@ const reader = new Reader({
   api,
   onChange: () => {
     for (const button of document.querySelectorAll(".read-aloud")) button.textContent = reader.owner === button.message ? "読み上げを止める" : "読み上げ";
+    for (const button of document.querySelectorAll(".voice-trial")) button.textContent = reader.owner === button.voice ? "止める" : "試し聞き";
     renderCharacterVoice();
     renderTalk();
   },
@@ -3029,7 +3041,7 @@ function bindVoiceEvents() {
   for (const [id, limit] of [["voice-caption", VOICE_LIMITS.caption], ["voice-manner", VOICE_LIMITS.manner]]) $(id).maxLength = limit;
   $("voice-caption").oninput = renderCharacterVoice;
   $("voice-consent").onchange = renderCharacterVoice;
-  $("voice-make").onclick = () => makeVoice(() => api.describeVoice($("voice-caption").value));
+  $("voice-make").onclick = () => makeVoice(() => api.describeVoice({ caption: $("voice-caption").value }));
   $("voice-try").onclick = () => (reader.owner === VOICE_TRIAL ? reader.stop() : tryVoice());
   $("voice-clear").onclick = () => {
     reader.stop();
@@ -3294,7 +3306,7 @@ function suggestionNode(target, message) {
 
 /** 発言の下に、覚えたこと、提案、書きかけの内容を出す。 */
 function renderMemoryCards(node, message) {
-  node.querySelector(".memory-cards")?.remove();
+  node.querySelector(".memory-cards:not(.voice-cards)")?.remove();
   if (running?.message === message) return;
   const target = chat;
   const editing = remembering?.message === message ? remembering : null;
@@ -3316,7 +3328,7 @@ function renderAllMemoryCards() {
 /** 返答の後に、本人の発言に好みや決まりごとがあれば、覚えるかを聞く。押すまでは覚えない。 */
 async function suggestMemory({ id, kind, messages, projectId: project, characterId: character }) {
   const [asked, reply] = messages.slice(-2);
-  if (kind !== "chat" || running || !settings.memory || !settings.memorySuggest || !settings.modelFile || asked?.role !== "user" || asked.remembered || !mayHoldMemory(asked.content, reply)) return;
+  if (kind !== "chat" || running || !settings.memory || !settings.memorySuggest || !settings.modelFile || asked?.role !== "user" || asked.remembered || reply.voice || !mayHoldMemory(asked.content, reply)) return;
   const { text } = await api.draftMemory({ content: asked.content, suggest: true, projectId: project, characterId: character });
   if (!text || !chats.some((c) => c.id === id)) return;
   const target = chat?.id === id ? chat : await loadChat(id);
@@ -3325,6 +3337,198 @@ async function suggestMemory({ id, kind, messages, projectId: project, character
   last.suggestion = text;
   await saveMemoryRecord(target);
   if (chat === target) renderAllMemoryCards();
+}
+
+/* ---------- 会話の中で、声を作る・調整する ---------- */
+// 返事（message）の voice に記録する。{ request, missing, caption, file, state } state は、決めた（accepted）か、やめた（cancelled）か。
+// missing は、声のモデルがなくて作れなかったとき。tuned は、速さか音量だけを変えたとき
+const draftVoices = new Set(); // 案として作った声のファイル。アプリを閉じると消えるため、前に作った分は作り直してもらう
+let makingCard = null;         // 声を作り直しているカードの message.voice
+
+/** 直前に出した案。速さや音量を変えた返事は飛ばす。 */
+function openVoice() {
+  const voice = chat.messages.findLast((m) => m.role === "assistant" && !m.voice?.tuned)?.voice;
+  return voice?.caption && voice.state !== "cancelled" ? voice : null;
+}
+
+/** 最後の発言が、キャラクターの声についての頼みか。 */
+function requestedVoice() {
+  const character = findCharacter(chat.characterId);
+  if (!character) return null;
+  const { content, attachments: files } = chat.messages.at(-1);
+  return files?.length ? null : voiceRequest(content, { open: Boolean(openVoice()), hasVoice: Boolean(character.voice), aloud: settings.readAloud || talk.active });
+}
+
+async function answerVoice(asked) {
+  const character = findCharacter(chat.characterId);
+  const request = chat.messages.at(-1).content;
+  const open = openVoice();
+  const message = { role: "assistant", content: "", ...speakerOf(character), voice: { request } };
+  const { voice } = message;
+  if (asked.kind === "tune") {
+    voice.tuned = true;
+    if (character.voice && voiceReady() && (settings.readAloud || talk.active)) reader.begin(message, character.voice); // 変えた後の声で答える
+    return fillAnswer(message, {}, async () => { message.content = await tuneVoice(asked); });
+  }
+  if (asked.kind === "accept") {
+    voice.tuned = true;
+    return fillAnswer(message, {}, async () => { message.content = "この声に決めるときは、上のカードの「この声にする」を押してください。"; });
+  }
+  await fillAnswer(message, {}, async (id) => {
+    if (!voiceReady()) {
+      voice.missing = true;
+      message.content = "声を作るには、先に「声のモデル」のダウンロードが必要です。";
+      return;
+    }
+    const { voice: registered } = character;
+    if (asked.kind === "change" && !open && registered && !registered.caption) {
+      message.content = "今の声は録音から作ったので、会話で変えられるのは速さと音量だけです。「もっとゆっくり話して」「声を小さくして」のように頼んでください。新しい声を作るときは、「新しい声を作って」と頼んでください。";
+      return;
+    }
+    const current = asked.kind === "change" ? open?.caption ?? registered?.caption : undefined;
+    const job = running;
+    message.stage = "どんな声にするか考えています…";
+    renderRunning();
+    const { caption, stopped } = await api.draftVoice({ id, characterId: character.id, request, current });
+    if (stopped || job.stopped) return void (message.stopped = true);
+    message.stage = `「${caption}」の声を作っています…（GPUを使えないPCでは、1分ほどかかることがあります）`;
+    renderRunning();
+    try {
+      const { file } = await api.describeVoice({ caption, keep: true });
+      draftVoices.add(file);
+      Object.assign(voice, { caption, file });
+    } catch (error) {
+      if (!job.stopped) throw error;
+    }
+    if (job.stopped) return void (message.stopped = true);
+    message.content = `${current ? "声を作り直しました。" : "声の案を作りました。"}試し聞きして、気に入ったら「この声にする」を押してください。「もう少し低く」のように、続けて頼むこともできます。`;
+    if (chat === job.chat && screen === "chat") tryCard(voice, character);
+  });
+}
+
+/** 速さか音量を変えて、結果を伝える文を返す。 */
+async function tuneVoice(asked) {
+  const { key } = asked;
+  const before = settings[key];
+  const value = tuned(before, asked);
+  const [name, show] = key === "voiceSpeed" ? ["読み上げの速さ", (n) => `${n.toFixed(2)}倍`] : ["読み上げの音量", (n) => `${n}%`];
+  if (value === before) return `${name}は、もう${asked.sign > 0 ? "一番上" : "一番下"}の${show(before)}です。`;
+  settings = await api.saveSettings({ [key]: value });
+  reader.volume = settings.voiceVolume;
+  return `${name}を、${show(before)}から${show(value)}に変えました。どのキャラクターでも同じ設定です。`;
+}
+
+function renderRunning() {
+  const index = running.chat.messages.indexOf(running.message);
+  if (chat === running.chat && messageNodes[index]) updateAssistant(messageNodes[index], running.message, index);
+}
+
+const tryCard = (voice, { greeting, voice: registered }) => readSample(voice, { greeting, voice: { file: voice.file, manner: registered?.manner ?? "" } });
+
+/** カードの説明で、声を作り直す。できるまでは、前の案を残す。 */
+async function remakeCard(target, voice, caption) {
+  if (makingCard || running || !caption.trim()) return;
+  makingCard = voice;
+  delete voice.error;
+  reader.stop();
+  renderAllVoiceCards();
+  try {
+    const made = await api.describeVoice({ caption, keep: true });
+    draftVoices.add(made.file);
+    const old = voice.file;
+    delete voice.draft;
+    if (voice.state === "cancelled") return void await dropVoice(made.file); // 作っている間にやめた
+    Object.assign(voice, made);
+    if (old && draftVoices.has(old)) await dropVoice(old);
+    const character = findCharacter(target.characterId);
+    if (chat === target && screen === "chat" && character) tryCard(voice, character);
+  } catch (error) {
+    voice.error = error.message;
+  } finally {
+    makingCard = null;
+    renderAllVoiceCards();
+  }
+  await saveMemoryRecord(target);
+}
+
+async function dropVoice(file) {
+  draftVoices.delete(file);
+  await api.dropVoice(file).catch(() => {});
+}
+
+/** 案の声を、キャラクターの声にする。 */
+async function acceptCard(target, voice) {
+  const character = findCharacter(target.characterId);
+  delete voice.error;
+  try {
+    if (!character) throw new Error("キャラクターが見つかりません");
+    const { file, caption } = voice;
+    await api.saveCharacter({ ...character, voice: { file, caption, manner: character.voice?.manner ?? "" } });
+    await dropVoice(file); // 登録したので、消えない
+    voice.state = "accepted";
+    await refreshCharacters();
+  } catch (error) {
+    voice.error = error.message;
+  }
+  renderAllVoiceCards();
+  await saveMemoryRecord(target);
+}
+
+async function cancelCard(target, voice) {
+  if (reader.owner === voice) reader.stop();
+  if (makingCard === voice) api.stopSpeaking().catch(() => {});
+  voice.state = "cancelled";
+  delete voice.error;
+  if (voice.file) await dropVoice(voice.file);
+  renderAllVoiceCards();
+  await saveMemoryRecord(target);
+}
+
+function voiceCard(target, voice, index) {
+  const { missing, state, error } = voice;
+  const row = (...buttons) => el("div", { className: "memory-row" }, ...buttons);
+  if (missing) {
+    if (!voiceReady()) return el("div", { className: "memory-card" }, row(el("button", { className: "primary", textContent: "声のモデルを入れる", onclick: () => openModels("voice") })));
+    if (index !== target.messages.length - 1) return null;
+    return el("div", { className: "memory-card" }, el("p", { textContent: "声のモデルの準備ができました。" }), row(el("button", { className: "primary", textContent: "声を作る", onclick: () => regenerate(index) })));
+  }
+  if (!voice.caption) return null;
+  if (state === "cancelled") return el("div", { className: "memory-card gone" }, el("p", { textContent: `やめました: ${voice.caption}` }));
+  const character = findCharacter(target.characterId);
+  const registered = Boolean(voice.file) && character?.voice?.file === voice.file;
+  const making = makingCard === voice;
+  const alive = registered || draftVoices.has(voice.file);
+  const trial = Object.assign(el("button", { className: "voice-trial", textContent: reader.owner === voice ? "止める" : "試し聞き", disabled: making, onclick: () => (reader.owner === voice ? reader.stop() : tryCard(voice, character)) }), { voice });
+  if (state === "accepted") {
+    return el("div", { className: "memory-card" }, el("p", {}, el("b", { textContent: registered ? "この声にしました" : "前に選んだ声" }), voice.caption),
+      registered && !settings.readAloud ? el("p", {}, el("small", { textContent: "返事を声で聞くには、入力欄の「＋」で「返事を読み上げる」をオンにしてください" })) : null, registered ? row(trial) : null);
+  }
+  const again = el("button", { disabled: making || !voiceReady(), onclick: () => remakeCard(target, voice, area.value) });
+  const area = el("textarea", { value: voice.draft ?? voice.caption, rows: 2, maxLength: VOICE_LIMITS.caption, ariaLabel: "声の説明", disabled: making });
+  const label = () => { again.textContent = alive && area.value.trim() === voice.caption ? "別の声にする" : "この説明で作り直す"; };
+  area.oninput = () => {
+    voice.draft = area.value;
+    label();
+  };
+  label();
+  return el("div", { className: "memory-card" }, el("p", {}, el("b", { textContent: "声の案" }), el("small", { textContent: "説明は直せます" })), area,
+    making ? el("p", { role: "status", textContent: "声を作っています…（GPUを使えないPCでは、1分ほどかかることがあります）" }) : null,
+    !making && !alive ? el("p", {}, el("small", { textContent: "アプリを閉じたため、この案の声は残っていません" })) : null,
+    error ? el("p", { className: "error", textContent: error }) : null,
+    row(alive ? trial : null, alive ? el("button", { className: "primary", textContent: "この声にする", disabled: making || !character, onclick: () => acceptCard(target, voice) }) : null, again,
+      el("button", { textContent: "やめる", onclick: () => cancelCard(target, voice) })));
+}
+
+function renderVoiceCard(node, message, index) {
+  node.querySelector(".voice-cards")?.remove();
+  if (!message.voice || running?.message === message) return;
+  const card = voiceCard(chat, message.voice, index);
+  if (card) node.append(el("div", { className: "memory-cards voice-cards" }, card));
+}
+
+function renderAllVoiceCards() {
+  if (!chat || screen !== "chat") return;
+  chat.messages.forEach((message, index) => { if (message.voice && messageNodes[index]) renderVoiceCard(messageNodes[index], message, index); });
 }
 
 /* ---------- アプリの更新 ---------- */

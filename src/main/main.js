@@ -35,6 +35,7 @@ import { TITLE_PROMPT, TITLE_SCHEMA, cleanTitle, titleQuestion } from "./title.j
 import { Updater, isNewer } from "./update.js";
 import { ModelFiles } from "./model-files.js";
 import { VOICE_MODELS } from "./voice-models.js";
+import { VOICE_CAPTION_PROMPT, VOICE_CAPTION_SCHEMA, voiceCaptionQuestion } from "./voice-request.js";
 import { Voice, fitsGpu } from "./voice.js";
 import { fallbackRequest, searchRequest } from "./web-request.js";
 import { WebTools, hasLocalData, knownUrls } from "./web.js";
@@ -871,11 +872,32 @@ const api = {
     await voiceModels.remove(id);
   },
   /** 言葉での説明から、キャラクターの声を作る。 */
-  describeVoice: async (caption) => {
+  describeVoice: async ({ caption, keep = false }) => {
     await requireVoice();
     const text = String(caption ?? "").replace(/\s+/g, " ").trim().slice(0, VOICE_LIMITS.caption);
     if (!text) throw new Error("どんな声にするか、説明を書いてください");
-    return { file: await voice.voiceFromCaption(text), caption: text };
+    const file = await voice.voiceFromCaption(text);
+    if (keep) store.keptVoices.add(file);
+    return { file, caption: text };
+  },
+  /** 会話で頼まれた内容から、声の説明を考える。current は、直す前の説明。 */
+  draftVoice: stoppable(async ({ id, characterId, request, current }) => {
+    await requireVoice();
+    const character = (await store.listCharacters()).find((c) => c.id === characterId);
+    if (!character) throw new Error("キャラクターが見つかりません");
+    const engineSettings = await chatEngine();
+    if (!engineSettings) throw new Error("会話用のモデルを選んでください");
+    const question = voiceCaptionQuestion(character, { request: String(request).slice(0, 500), current });
+    const answer = await callEngine("decide", { id, ...engineSettings, system: VOICE_CAPTION_PROMPT, question, schema: VOICE_CAPTION_SCHEMA });
+    if (!answer) return { stopped: true };
+    const caption = answer.caption.replace(/\s+/g, " ").trim();
+    if (!caption) throw new Error("声の説明を作れませんでした。もう一度頼んでください。");
+    return { caption };
+  }),
+  /** 会話の中で出した案をやめたとき、または登録し終えたとき。どのキャラクターも使っていなければ消す。 */
+  dropVoice: (file) => {
+    store.keptVoices.delete(file);
+    return store.removeUnusedVoices();
   },
   /** 録音から、キャラクターの声を作る。録音そのものは残さない。 */
   recordVoice: async ({ pcm, rate }) => {

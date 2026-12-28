@@ -3,6 +3,7 @@ import os from "node:os";
 import { getLlama, createModelDownloader, resolveChatWrapper, InsufficientMemoryError, LlamaChatSession, LlamaLogLevel } from "node-llama-cpp";
 import { shrinkPages } from "./browser-tools.js";
 import { characterPrompt, exampleTurns, leftCharacterPrompt, looksBack } from "./character.js";
+import { voicePrompt } from "./voice-request.js";
 import { DolphinToolChatWrapper } from "./dolphin.js";
 import { Gemma4ToolChatWrapper, cleanQuery } from "./gemma4.js";
 import { attachedFiles, toPrompt } from "./history.js";
@@ -258,6 +259,7 @@ async function generate({ id, messages, settings, modelPath, textTools, withExam
         memory?.off && MEMORY_OFF_PROMPT,
         summaryText && summaryPrompt(summaryText),
         character ? characterPrompt(character, messages) : leftCharacterPrompt(messages),
+        character && voicePrompt(character, messages.at(-1).content),
         spoken && SPOKEN_PROMPT,
         { guide: IMAGE_GUIDE_PROMPT, answer: IMAGE_ANSWER_PROMPT }[imageTopic],
         imageRecord(messages),
