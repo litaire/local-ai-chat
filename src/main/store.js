@@ -139,6 +139,7 @@ export class Store {
     this.foldersFile = path.join(root, "folders.json");
     this.memoryFile = path.join(root, "memory.json");
     this.browserFile = path.join(root, "browser.json");
+    this.windowFile = path.join(root, "window.json");
     this.draftsFile = path.join(root, "drafts.json");
     this.favoritesFile = path.join(root, "favorites.json");
   }
@@ -258,6 +259,15 @@ export class Store {
 
   saveDrafts(drafts) {
     return this.#enqueue(() => writeAtomic(this.draftsFile, JSON.stringify(drafts)));
+  }
+
+  /** 最後に使ったウィンドウの大きさと位置。{ x, y, width, height, maximized }。まだなければ null */
+  getWindow() {
+    return readData(this.windowFile, null, (saved) => isObject(saved) && ["x", "y", "width", "height"].every((key) => Number.isInteger(saved[key]))).catch(() => null);
+  }
+
+  saveWindow(place) {
+    return this.#enqueue(() => writeAtomic(this.windowFile, JSON.stringify(place)));
   }
 
   async #removeImages(files) {

@@ -321,8 +321,10 @@ function showDraft() {
 
 /** 新しい会話が始まったら、入力欄の内容をその会話のものにする。 */
 function moveDraft() {
-  drafts.delete(draftKey);
+  const before = draftKey;
+  drafts.delete(before);
   draftKey = currentDraftKey();
+  for (const entry of reading) if (entry.key === before) entry.key = draftKey;
   keepDraft();
 }
 
@@ -484,9 +486,10 @@ async function removeProject({ id, name }) {
   if (running?.chat.projectId === id) return setStatus("回答の生成中は削除できません");
   if (!await ask(`プロジェクト「${name}」を削除しますか？ 指示と参考ファイルは元に戻せません。中の会話は残り、「チャット」の一覧に移ります。${memories.some((item) => item.projectId === id) ? "このプロジェクトだけで覚えたことも消えます。" : ""}`)) return;
   await api.deleteProject(id);
+  for (const name of ["chat", "image"]) dropDraft(`new-${name}-${id}`);
   await refreshMemories();
   await refreshProjects();
-  newChat();
+  if (projectId === id) newChat(); // ほかの会話を見ていたら、そのままにする
 }
 
 async function changeProjectFiles(action) {
@@ -508,16 +511,30 @@ function renderProjectBar() {
   $("project-bar").replaceChildren(project ? el("button", { title: "プロジェクトの設定を開く", textContent: `プロジェクト: ${project.name}${used ? `（${used}を使用）` : ""}`, onclick: () => newChat(project.id) }) : "");
 }
 
+let keepInstructions = () => {}; // 書いている途中の、プロジェクトの指示を保存する
+
 function projectPage(project) {
   const area = el("textarea", { id: "project-instructions", rows: 5, maxLength: 8000, value: project.instructions, placeholder: "例: 結論から先に、箇条書きで答えてください" });
-  area.onchange = async () => {
+  let timer = null;
+  let saved = project.instructions;
+  keepInstructions = async () => {
+    clearTimeout(timer);
+    if (area.value === saved) return;
+    saved = area.value;
     try {
-      await api.updateProject({ id: project.id, instructions: area.value });
+      await api.updateProject({ id: project.id, instructions: saved });
       await refreshProjects();
       setStatus("指示を保存しました");
     } catch (error) {
       setStatus(`保存できませんでした: ${error.message}`);
     }
+  };
+  const keep = keepInstructions;
+  area.onchange = keep;
+  area.oninput = () => { // 書いている途中で閉じたり、画面が描き直されたりしても残す
+    project.instructions = area.value;
+    clearTimeout(timer);
+    timer = setTimeout(keep, 800);
   };
   return el("div", { className: "project" },
     el("div", { className: "title" }, el("h1", { textContent: project.name }),
@@ -1243,6 +1260,7 @@ function showStop(button, stop) {
 async function submit(said = null) {
   const content = said ?? $("input").value.trim();
   if (running || !content) return;
+  if (said === null && reading.some(({ key }) => key === draftKey)) return setStatus("ファイルを読み終わってから、送信してください");
   if (screen === "image") return submitImage(content);
   if (!settings.modelFile) return openModels("chat");
   chat ??= { id: draftId, kind: "chat", title: toTitle(content), untitled: true, createdAt: Date.now(), messages: greetingMessages(currentCharacter()), ...(projectId && { projectId }), ...(currentCharacter() && { characterId }) };
@@ -2058,11 +2076,32 @@ function renderAttachments() {
     el("button", { textContent: "✕", ariaLabel: `${a.name}を外す`, onclick: () => { attachments = attachments.filter((x) => x !== a); renderAttachments(); } }))));
 }
 
-function addAttachments(files) {
-  const failed = files.filter((f) => f.error);
-  attachments.push(...files.filter((f) => !f.error));
-  setStatus(failed.map((f) => `${f.name}: ${f.error}`).join(" / "));
-  renderAttachments();
+const reading = []; // 読み取り中のファイルを添付する会話。[{ key }] key は、下書きの印
+
+/** read で読んだファイルを、頼んだときの会話に添付する。待つ間に別の会話へ移っても、そちらには付けない。 */
+async function attach(read) {
+  const entry = { key: draftKey };
+  reading.push(entry);
+  const files = await read().catch((error) => [{ name: "ファイル", error: error.message }]);
+  reading.splice(reading.indexOf(entry), 1);
+  const added = files.filter((f) => !f.error);
+  setStatus(files.filter((f) => f.error).map((f) => `${f.name}: ${f.error}`).join(" / "));
+  if (entry.key === draftKey) {
+    attachments.push(...added);
+    renderAttachments();
+  } else if (added.length) {
+    const { text = "", attachments: before = [] } = drafts.get(entry.key) ?? {};
+    drafts.set(entry.key, { text, attachments: [...before, ...added] });
+  }
+}
+
+async function readDropped(file) {
+  if (file.size > 30 * 1024 * 1024) return { name: file.name, error: "30MBを超えるファイルは読めません" };
+  try {
+    return await api.decodeAttachment({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) });
+  } catch {
+    return { name: file.name, error: "読み込めませんでした。フォルダは、「＋」の「フォルダを使う」から選んでください" };
+  }
 }
 
 /* ---------- モデル ---------- */
@@ -2102,7 +2141,6 @@ async function changeVoiceModel(id, change, { downloads = false } = {}) {
   voiceModels = await api.listVoiceModels();
   if (failure) voiceModels.find((m) => m.id === id).error = failure;
   renderVoiceModels();
-  if (chat) renderMessages();
 }
 
 function renderModelSelect() {
@@ -2138,7 +2176,7 @@ async function refreshModels(selectFile) {
   renderModelSelect();
   renderInstalled();
   if ($("models-dialog").open) renderCatalog();
-  if (!chat) renderMessages();
+  if (!chat && !(models.length && $("project-instructions"))) renderMessages(); // 指示を書いている途中なら、描き直さない
 }
 
 function renderCatalog() {
@@ -2275,7 +2313,7 @@ async function removeModel(model) {
     if (settings.modelFile === model.file) settings.modelFile = null;
     await refreshModels();
   } catch (error) {
-    setStatus(error.message);
+    $($("storage-dialog").open ? "storage-status" : "hardware").textContent = `削除できませんでした: ${error.message}`;
   }
 }
 
@@ -2374,13 +2412,16 @@ async function cancelSettings(event) {
 async function saveSettings() {
   const temperature = Number($("set-temp").value);
   const special = findInCatalog(settings.modelFile);
-  settings = await api.saveSettings({
+  $("settings-error").textContent = "";
+  const saved = await api.saveSettings({
     systemPrompt: $("set-system").value,
     ...(special?.temperature === undefined ? { temperature } : { modelTemperatures: { ...settings.modelTemperatures, [special.id]: temperature } }),
     contextSize: Number($("set-context").value), gpu: $("set-gpu").value, theme: $("set-theme").value, fontSize: $("set-font").value, notify: $("set-notify").checked,
     voiceVolume: Number($("set-volume").value), voiceSpeed: Number($("set-speed").value), interrupt: $("set-interrupt").checked,
     talkPause: $("set-pause").value, voiceDevice: $("set-voice-device").value, microphone: $("set-microphone").value,
-  });
+  }).catch((error) => { $("settings-error").textContent = `保存できませんでした: ${error.message}`; });
+  if (!saved) return;
+  settings = saved;
   applyFontSize();
   reader.volume = settings.voiceVolume;
   try {
@@ -3136,6 +3177,15 @@ function renderMemories() {
   $("memory-list").replaceChildren(...(others.length ? others.map(memoryNode) : [el("p", { className: "note", textContent: "まだありません。" })]));
 }
 
+/** 一覧の中で書き換えている間のEscは、画面を閉じずに、書き換えだけをやめる。 */
+function cancelOnEscape(node, cancel) {
+  node.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || event.isComposing || event.keyCode === 229 || !node.querySelector("input, textarea")) return;
+    event.preventDefault();
+    cancel();
+  });
+}
+
 function memoryNode(item) {
   const { id, text } = item;
   const node = el("div", { className: "model" });
@@ -3144,9 +3194,11 @@ function memoryNode(item) {
     const scope = fillScopes(el("select", { ariaLabel: "使う範囲" }), item);
     const save = () => changeMemory(() => api.updateMemory({ id, text: input.value, ...toScope(scope.value) }));
     input.onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) save(); };
-    node.replaceChildren(input, scope, el("button", { textContent: "保存", onclick: save }), el("button", { textContent: "取消", onclick: () => node.replaceWith(memoryNode(item)) }));
+    node.replaceChildren(input, scope, el("button", { textContent: "保存", onclick: save }), el("button", { textContent: "取消", onclick: cancel }));
     input.focus();
   };
+  const cancel = () => node.replaceWith(memoryNode(item));
+  cancelOnEscape(node, cancel);
   node.append(el("div", { className: "info" }, text, el("small", { textContent: scopeName(item) })),
     el("button", { textContent: "直す", onclick: edit }),
     el("button", { textContent: "消す", onclick: () => changeMemory(() => api.deleteMemory(id)) }));
@@ -3630,9 +3682,11 @@ function favoriteNode(favorite) {
     const avoid = negative === undefined ? null : el("textarea", { value: negative, rows: 2, maxLength: 2000, ariaLabel: "入れたくないもの", placeholder: "入れたくないもの" });
     node.replaceChildren(el("div", { className: "info" }, title, area, ...(avoid ? [avoid] : [])),
       el("button", { textContent: "保存", onclick: () => changeFavorites(() => api.saveFavorite({ id, name: title.value, text: area.value, ...(avoid && { negative: avoid.value, modelId }) })) }),
-      el("button", { textContent: "取消", onclick: () => node.replaceWith(favoriteNode(favorite)) }));
+      el("button", { textContent: "取消", onclick: cancel }));
     title.focus();
   };
+  const cancel = () => node.replaceWith(favoriteNode(favorite));
+  cancelOnEscape(node, cancel);
   node.append(el("div", { className: "info" }, el("b", { textContent: name }), el("small", { textContent: text, title: text }),
     ...(negative === undefined ? [] : [el("small", { textContent: `入れたくないもの: ${addedNegative(favorite).join("、") || negative || "なし"}`, title: negative })])),
     el("button", { className: "primary", textContent: "使う", onclick: () => useFavorite(favorite) }), el("button", { textContent: "直す", onclick: edit }),
@@ -3878,11 +3932,13 @@ function resizeInput() {
 }
 
 function bindEvents() {
+  addEventListener("unhandledrejection", ({ reason }) => setStatus(`うまくいきませんでした: ${reason?.message ?? reason}`)); // 押しても何も起きないように見えるのを防ぐ
   $("new-chat").onclick = $("new-chat-small").onclick = () => newChat();
   $("toggle-sidebar").onclick = actions.sidebar;
   addEventListener("pagehide", () => { // 閉じる直前の内容も残す
     keepDraft();
     keepPartial();
+    keepInstructions();
   });
   for (const name of ["chat", "image"]) $(`screen-${name}`).onclick = () => switchScreen(name);
   for (const id of CHANGE_INPUTS) $(id).oninput = (e) => setChange(id, Number(e.target.value));
@@ -3939,14 +3995,15 @@ function bindEvents() {
   $("send").onclick = () => (running ? stopRunning() : submit());
   $("attach").onclick = async () => {
     $("plus-menu").hidePopover();
-    addAttachments(await api.pickAttachments());
+    await attach(() => api.pickAttachments());
   };
   $("import-model").onclick = async () => {
+    const before = $("hardware").textContent;
     $("hardware").textContent = "モデルを取り込んでいます…";
     try {
       const file = await api.importModel();
       if (file) await refreshModels(file);
-      $("hardware").textContent = file ? "モデルを追加しました" : "";
+      $("hardware").textContent = file ? "モデルを追加しました" : before;
     } catch (error) {
       $("hardware").textContent = `追加できませんでした: ${error.message}`;
     }
@@ -3959,7 +4016,7 @@ function bindEvents() {
   $("tab-voice").onclick = () => showModelTab("voice");
   bindVoiceEvents();
   $("models-folder").onclick = () => api.openModelsFolder();
-  document.querySelectorAll("[data-close]").forEach((b) => { b.onclick = () => b.closest("dialog").close(); });
+  document.querySelectorAll("[data-close]").forEach((b) => { b.onclick = () => b.closest("dialog").requestClose(); }); // 保存していない変更があれば、確かめる
   $("input").oninput = () => {
     resizeInput();
     prepareModel();
@@ -3975,18 +4032,23 @@ function bindEvents() {
   };
   document.ondragover = (e) => {
     if (e.dataTransfer.types.includes(CHAT_DRAG)) return;
+    if (!e.dataTransfer.types.includes("Files")) { // 選んだ文章は、文字を書ける欄にだけ入れられる
+      if (e.target.closest?.("input, textarea")) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "none";
+      return;
+    }
     e.preventDefault();
     document.body.classList.add("dragging");
   };
   document.ondragleave = (e) => { if (!e.relatedTarget) document.body.classList.remove("dragging"); };
   document.ondrop = async (e) => {
-    if (e.dataTransfer.types.includes(CHAT_DRAG)) return;
+    if (!e.dataTransfer.types.includes("Files")) return;
     e.preventDefault();
     document.body.classList.remove("dragging");
     if (screen === "image") return setStatus("ファイルは「チャット」で使えます");
-    addAttachments(await Promise.all([...e.dataTransfer.files].map(async (f) => (f.size > 30 * 1024 * 1024
-      ? { name: f.name, error: "30MBを超えるファイルは読めません" }
-      : api.decodeAttachment({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) })))));
+    const files = [...e.dataTransfer.files];
+    await attach(() => Promise.all(files.map(readDropped)));
   };
 }
 
