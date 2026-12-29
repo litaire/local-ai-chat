@@ -5,6 +5,7 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { SAMPLE_SECONDS } from "./character.js";
+import { shortenSilence, trimEdges } from "./silence.js";
 import { VOICE_FILES } from "./voice-models.js";
 
 export const SPEAK_RATE = 48000;
@@ -221,7 +222,12 @@ export class Voice extends EventEmitter {
   speak(options, onChunk) {
     this.#speech ??= new AbortController();
     const { signal } = this.#speech;
-    const run = this.#queue.then(() => this.#synthesize(options, { onChunk, signal }));
+    const run = this.#queue.then(async () => {
+      const sound = trimEdges(SPEAK_RATE, onChunk);
+      const result = await this.#synthesize(options, { onChunk: sound.push, signal });
+      if (!result.cancelled) sound.end();
+      return result;
+    });
     this.#queue = run.catch(() => {});
     return run;
   }
@@ -231,14 +237,14 @@ export class Voice extends EventEmitter {
     this.#speech = null;
   }
 
-  /** 見本の音 [{ pcm, rate }] から、声のファイルを作る。2つ以上なら、順につなぐ。大きさは speech がそろえる。 */
+  /** 見本の音 [{ pcm, rate }] から、声のファイルを作る。2つ以上なら、順につなぐ。長い無音は詰める。大きさは speech がそろえる。 */
   async #encode(sounds, signal) {
     await fs.mkdir(this.voicesDir, { recursive: true });
     const file = `${randomUUID()}.gguf`;
     const target = path.join(this.voicesDir, file);
     const samples = sounds.map((_, i) => path.join(this.voicesDir, `${file}.${i}.wav`));
     try {
-      for (const [i, { pcm, rate }] of sounds.entries()) await fs.writeFile(samples[i], toWav(pcm, rate));
+      for (const [i, { pcm, rate }] of sounds.entries()) await fs.writeFile(samples[i], toWav(shortenSilence(pcm, rate), rate));
       const child = this.#spawn(["voice", this.models.speak, ...samples, target]);
       const stop = () => child.kill();
       signal?.addEventListener("abort", stop, { once: true });

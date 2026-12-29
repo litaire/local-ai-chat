@@ -1,13 +1,15 @@
 // 音の再生、マイク、音声ファイルの読み取り。
+import { Pace } from "./pace.js";
+
 const PLAY_RATE = 48000;
-const SENTENCE_GAP = 0.18; // 文と文の間（秒）
+const SENTENCE_GAP = 0.3; // 文と文の間（秒）。文の前後の無音は、届く前に除いてある
 
 const toFloat = (bytes) => {
   const view = new Int16Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
   return Float32Array.from(view, (value) => value / 32768);
 };
 
-/** 届いた順に、切れ目なく鳴らす。 */
+/** 届いた文を順に鳴らす。文の途中で切れないよう、届くのが遅い文は、ためてから鳴らす。 */
 export class Player {
   #context = null;
   #gain = null;
@@ -15,21 +17,36 @@ export class Player {
   #next = 0;
   #volume = 1;
   #waiting = [];
+  #held = []; // 鳴らし始める前の、今の文の音
+  #pace = new Pace();
+
+  /** 鳴らし始めた音があるか。 */
+  get started() { return Boolean(this.#next); }
 
   set volume(value) {
     this.#volume = value;
     if (this.#gain) this.#gain.gain.value = value;
   }
 
+  /** 今の文の音を、届いた分だけ渡す。 */
   push(bytes) {
+    const samples = toFloat(bytes);
+    if (!samples.length) return;
+    this.#held.push(samples);
+    if (this.#pace.add(samples.length / PLAY_RATE, performance.now() / 1000)) this.#play();
+  }
+
+  #play() {
+    for (const samples of this.#held.splice(0)) this.#schedule(samples);
+  }
+
+  #schedule(samples) {
     if (!this.#context) {
       this.#context = new AudioContext({ sampleRate: PLAY_RATE });
       this.#gain = this.#context.createGain();
       this.#gain.gain.value = this.#volume;
       this.#gain.connect(this.#context.destination);
     }
-    const samples = toFloat(bytes);
-    if (!samples.length) return;
     const context = this.#context;
     const buffer = context.createBuffer(1, samples.length, PLAY_RATE);
     buffer.copyToChannel(samples, 0);
@@ -45,8 +62,12 @@ export class Player {
     node.start(at);
   }
 
-  /** 次の文との間をあける。 */
-  pause() { this.#next += SENTENCE_GAP; }
+  /** 今の文が、最後まで届いた。残りを鳴らして、次の文との間をあける。 */
+  endSentence() {
+    this.#play();
+    this.#pace = new Pace();
+    if (this.#next) this.#next += SENTENCE_GAP;
+  }
 
   #release() {
     for (const resolve of this.#waiting.splice(0)) resolve();
@@ -63,6 +84,8 @@ export class Player {
       node.stop();
     }
     this.#nodes.clear();
+    this.#held = [];
+    this.#pace = new Pace();
     this.#next = 0;
     this.#release();
   }

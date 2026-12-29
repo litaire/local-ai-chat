@@ -38,7 +38,11 @@ export class Reader {
     for (const sentence of sentences) {
       const { speech, voice } = current;
       const request = this.api.speak({ speech, text: sentence, file: voice.file, manner: voice.manner });
-      current.pending = Promise.all([current.pending, request]).then(() => { if (this.#current === current) this.#player.pause(); });
+      current.pending = Promise.all([current.pending, request]).then(() => {
+        if (this.#current !== current) return;
+        this.#player.endSentence();
+        this.#checkSounding();
+      });
       current.pending.catch((error) => this.#fail(current, error));
     }
     if (!final) return;
@@ -58,7 +62,11 @@ export class Reader {
   receive({ speech, pcm }) {
     if (this.#current?.speech !== speech) return;
     this.#player.push(pcm);
-    if (this.#current.sounding) return;
+    this.#checkSounding();
+  }
+
+  #checkSounding() {
+    if (this.#current.sounding || !this.#player.started) return;
     this.#current.sounding = true;
     this.onChange();
   }

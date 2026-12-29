@@ -4,6 +4,8 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { speakable, takeSentences } from "../src/main/speech-text.js";
+import { shortenSilence, trimEdges } from "../src/main/silence.js";
+import { Pace } from "../src/renderer/pace.js";
 import { Voice, fitsGpu, fromWav, toWav } from "../src/main/voice.js";
 
 test("記号や、読んでも伝わらないものを除いて読む", () => {
@@ -52,6 +54,36 @@ test("WAVの形にする", () => {
   assert.deepEqual(fromWav(toWav(Buffer.from([1, 2]), 44100)), { pcm: Buffer.from([1, 2]), rate: 44100 });
   assert.throws(() => fromWav(Buffer.from("x")), /壊れて/);
   assert.deepEqual([wav.length, wav.readUInt32LE(4), wav.readUInt32LE(24), wav.readUInt32LE(40)], [52, 44, 48000, 8]);
+});
+
+/** 大きさと秒数の並びから、音を作る。 */
+const tone = (...parts) => Buffer.concat(parts.map(([level, seconds]) => Buffer.from(new Int16Array(Math.round(seconds * 48000)).fill(level).buffer)));
+const seconds = (pcm) => pcm.length / 96000;
+
+test("素材の長い無音だけを詰める", () => {
+  const sound = tone([0, 1], [5000, 1], [0, 0.2], [5000, 1], [20, 2], [5000, 1], [0, 1]);
+  assert.equal(seconds(shortenSilence(sound, 48000)).toFixed(2), "3.80"); // 声3秒、短い間0.2秒、詰めた間0.3秒、両端0.15秒ずつ
+  const loud = tone([5000, 1], [1000, 2], [5000, 1]); // 後ろで音が鳴り続けている
+  assert.deepEqual(shortenSilence(loud, 48000), loud);
+  assert.equal(seconds(shortenSilence(tone([0, 2]), 48000)), 2);
+});
+
+test("読み上げの前後の無音を除き、途中の間は残す", () => {
+  const sound = tone([0, 0.3], [5000, 0.5], [0, 0.6], [5000, 0.5], [0, 0.4]);
+  for (const size of [sound.length, 48000, 9602]) { // 区切り方が違っても、同じ音になる
+    const heard = [];
+    const edges = trimEdges(48000, (pcm) => heard.push(pcm));
+    for (let at = 0; at < sound.length; at += size) edges.push(sound.subarray(at, at + size));
+    edges.end();
+    assert.ok(Math.abs(seconds(Buffer.concat(heard)) - 1.7) < 0.021, `${size}: ${seconds(Buffer.concat(heard))}`);
+  }
+});
+
+test("音が届くのが遅い文は、最後まで届くのを待つ", () => {
+  const pace = (...sounds) => { const p = new Pace(); return sounds.map(([length, at]) => p.add(length, at)); };
+  assert.deepEqual(pace([0.5, 1], [1, 1.1], [1, 5]), [false, true, true]);
+  assert.deepEqual(pace([0.5, 1], [1, 3], [1, 5]), [false, false, false]);
+  assert.deepEqual(pace([0.5, 1], [1, 2], [2, 2.5]), [false, false, true]);
 });
 
 /** speech の代わり。どう起動されたかを log に残す。 */
