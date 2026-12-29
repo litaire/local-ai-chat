@@ -136,6 +136,15 @@ await choose("ミナ");
 const send = async (value) => { await page.fill("#input", value); await page.press("#input", "Enter"); };
 const readButton = page.locator(".msg.assistant:last-child .read-aloud");
 const before = await sound();
+// 鳴らす予定（始まりと終わり、秒）を記録する
+await page.evaluate(() => {
+  window.planned = [];
+  const start = AudioBufferSourceNode.prototype.start;
+  AudioBufferSourceNode.prototype.start = function (at) {
+    window.planned.push([at, at + this.buffer.duration]);
+    return start.call(this, at);
+  };
+});
 await send("週末はどこに行こうか？");
 await page.waitForFunction((from) => window.sound > from, before);
 step("返事の最初の声が届いた");
@@ -144,6 +153,11 @@ await shot("reading");
 await page.waitForFunction(() => document.querySelector(".msg.assistant:last-child .read-aloud")?.textContent === "読み上げ");
 step(`読み終わった（${(await sound() - before).toFixed(1)}秒の声）`);
 assert.ok(await sound() - before > 8);
+// 音が切れるのは文と文の間だけで、文の途中では途切れない
+const planned = await page.evaluate(() => window.planned);
+const gaps = planned.slice(1).map(([at], i) => at - planned[i][1]).filter((gap) => gap > 0.001);
+console.log("音の切れ目（秒）:", gaps.map((gap) => gap.toFixed(2)).join("、"));
+assert.ok(gaps.length <= 3 && gaps.every((gap) => gap > 0.29), "文の途中で途切れた");
 await readButton.click();
 await page.waitForFunction((from) => window.sound > from, await sound());
 await page.keyboard.press("Escape");

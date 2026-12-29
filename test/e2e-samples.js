@@ -115,7 +115,7 @@ await page.click("#sample-make");
 await text("#voice-note", "声ができました");
 const [[first, second]] = await made();
 console.log("つないだ素材の長さ:", first, second);
-assert.ok(first > 5 && Math.abs(second - 5) < 0.01);
+assert.ok(first > 5 && second > 2.5 && second < 5.01); // 5秒の範囲から、長い無音を詰めた長さ
 await rows.nth(1).locator("input").uncheck();
 await text("#sample-total", "1つ");
 await page.click("#sample-make");
