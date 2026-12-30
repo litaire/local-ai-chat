@@ -12,6 +12,7 @@ export const SPEAK_RATE = 48000;
 export const HEAR_RATE = 16000;
 export const VOICE_BYTES = 2.6e9; // 読み上げに要る、VRAMの空き
 const GPU_TIMEOUT_MS = 120000; // 初回はGPUの準備に時間がかかる
+const TURN_BYTES = HEAR_RATE * 2 * 8; // 話し終わったかを見分けるのに使う、音の長さ
 const BLOCKED = "声のプログラムを起動できませんでした。セキュリティソフトに止められていないか確認してください。";
 /** 説明から声を作るときに話させる文。いろいろな音と調子を含め、これを見本にして以後の声をそろえる。 */
 const SAMPLE_TEXT = "おはよう、今日はとてもいい天気ですね。せっかくだから、駅前の新しいパン屋さんまで、いっしょに散歩に行きませんか？ふふっ、楽しみです。そうそう、昨日読んだ本がすごくおもしろくて、つい夜ふかしをしてしまいました。今度、ぜひ貸してあげますね。";
@@ -167,10 +168,14 @@ export class Voice extends EventEmitter {
   #queue = Promise.resolve();
   #listener = null;
   #gpuFailed = false;
+  #recent = [];          // 今の話の音。{ at, pcm }。at は、聞き取りを始めてからの位置（バイト）
+  #heardBytes = 0;
+  #newTurn = true;       // 次の話し始めから、新しい話として扱う
 
-  constructor({ exe, modelsDir, voicesDir, chooseDevice, gpuDevice = () => null }) {
+  /** turnJudge は、話し終わったかを見分けるもの（TurnJudge）。なければ、決まった時間で判断する。 */
+  constructor({ exe, modelsDir, voicesDir, chooseDevice, gpuDevice = () => null, turnJudge = null }) {
     super();
-    Object.assign(this, { exe, voicesDir, chooseDevice, gpuDevice });
+    Object.assign(this, { exe, voicesDir, chooseDevice, gpuDevice, turnJudge });
     this.models = Object.fromEntries(Object.entries(VOICE_FILES).map(([key, { name }]) => [key, path.join(modelsDir, name)]));
   }
 
@@ -213,20 +218,26 @@ export class Voice extends EventEmitter {
     }
   }
 
+  /** 読み上げの準備をする。GPUで動くなら短い文を作ってみて、作る速さ（speak の speed）を返す。CPUなら null。 */
   async warmUp(voiceFile) {
     const speaker = await this.#ensureSpeaker();
     if (voiceFile) await speaker.addVoice(voiceFile);
+    if (speaker.device === "cpu") return null;
+    return (await this.speak({ voiceFile, text: "はい、聞こえています。" }, () => {})).speed ?? null;
   }
 
-  /** 前に頼んだ文の後に続けて読む。読み終わるか、止められたら終わる。 */
+  /** 前に頼んだ文の後に続けて読む。読み終わるか、止められたら終わる。speed は、音の長さの何倍の速さで作れたか。 */
   speak(options, onChunk) {
     this.#speech ??= new AbortController();
     const { signal } = this.#speech;
     const run = this.#queue.then(async () => {
       const sound = trimEdges(SPEAK_RATE, onChunk);
-      const result = await this.#synthesize(options, { onChunk: sound.push, signal });
-      if (!result.cancelled) sound.end();
-      return result;
+      let bytes = 0;
+      const startedAt = performance.now();
+      const result = await this.#synthesize(options, { onChunk: (pcm) => { bytes += pcm.length; sound.push(pcm); }, signal });
+      if (result.cancelled) return result;
+      sound.end();
+      return { ...result, speed: bytes / 2 / SPEAK_RATE / ((performance.now() - startedAt) / 1000) };
     });
     this.#queue = run.catch(() => {});
     return run;
@@ -278,18 +289,31 @@ export class Voice extends EventEmitter {
     return this.#encode([{ pcm: Buffer.concat(chunks), rate: SPEAK_RATE }]);
   }
 
-  /** 聞き取りを始める。heard で、話し始め（start）、途中の文字（partial）、1区切りの文章（text）、終了（end）を知らせる。 */
+  /**
+   * 聞き取りを始める。heard で、話し始め（start）、途切れたところ（stop）、話し終わっている見込み（turn）、途中の文字（partial）、1区切りの文章（text）、終了（end）を知らせる。
+   * 前の区切りの文章が届く前に、次を話し始めることがあるため、どの区切りかを item で示す。
+   */
   startListening({ silenceMs = 500 } = {}) {
     this.stopListening();
     const child = this.#spawn(["asr", this.models.hear, "--device", "cpu", "--vad", this.models.detect, "--format", "json", "--rate", String(HEAR_RATE), "--min-silence-duration-ms", String(silenceMs), "--max-speech-duration-s", "20", "-"]);
     this.#listener = child;
+    this.#recent = [];
+    this.#heardBytes = 0;
+    this.#newTurn = true;
+    this.turnJudge?.start();
     const report = (event) => { if (this.#listener === child) this.emit("heard", event); };
     child.stdin.on("error", () => {});
-    readLines(child.stdout, ({ type, delta, transcript }) => {
-      if (type === "input_audio_buffer.speech_started") report({ kind: "start" });
-      else if (type?.endsWith("transcription.delta")) report({ kind: "partial", text: delta });
-      else if (type?.endsWith("transcription.completed")) report({ kind: "text", text: transcript });
-      else if (type?.endsWith("transcription.failed")) report({ kind: "text", text: "" });
+    readLines(child.stdout, ({ type, delta, transcript, item_id: item, audio_start_ms: startMs = 0 }) => {
+      if (type === "input_audio_buffer.speech_started") {
+        if (this.#newTurn) this.#dropBefore(startMs * HEAR_RATE * 2 / 1000);
+        this.#newTurn = false;
+        report({ kind: "start", item });
+      } else if (type === "input_audio_buffer.speech_stopped") {
+        report({ kind: "stop", item });
+        this.turnJudge?.judge(Buffer.concat(this.#recent.map(({ pcm }) => pcm)).subarray(-TURN_BYTES)).then((done) => { if (done !== null) report({ kind: "turn", item, done }); });
+      } else if (type?.endsWith("transcription.delta")) report({ kind: "partial", item, text: delta });
+      else if (type?.endsWith("transcription.completed")) report({ kind: "text", item, text: transcript });
+      else if (type?.endsWith("transcription.failed")) report({ kind: "text", item, text: "" });
     });
     const end = (error) => {
       report({ kind: "end", error });
@@ -301,13 +325,27 @@ export class Voice extends EventEmitter {
 
   hear(pcm) {
     const child = this.#listener;
-    if (child && child.stdin.writableLength < HEAR_RATE * 2 * 60) child.stdin.write(pcm); // 1分以上たまるほど遅れているときは、捨てる
+    if (!child || child.stdin.writableLength >= HEAR_RATE * 2 * 60) return; // 1分以上たまるほど遅れているときは、捨てる
+    child.stdin.write(pcm);
+    this.#recent.push({ at: this.#heardBytes, pcm });
+    this.#heardBytes += pcm.length;
+    this.#dropBefore(this.#heardBytes - TURN_BYTES);
   }
+
+  /** 覚えておく音から、position（バイト）より前の分を除く。 */
+  #dropBefore(position) {
+    while (this.#recent.length && this.#recent[0].at + this.#recent[0].pcm.length <= position) this.#recent.shift();
+  }
+
+  /** 話を受け取った。次に話し始めたら、新しい話として扱う。 */
+  endTurn() { this.#newTurn = true; }
 
   stopListening() {
     const child = this.#listener;
     this.#listener = null;
     child?.kill();
+    this.#recent = [];
+    this.turnJudge?.stop();
   }
 
   /** 読み上げのプロセスを終わらせて、GPUのメモリを空ける。 */

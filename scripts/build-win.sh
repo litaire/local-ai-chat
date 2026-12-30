@@ -31,6 +31,12 @@ unzip -q speech.zip -d speech
 rm speech.zip speech/speech.h speech/speech.lib
 curl -sfL -o speech/LICENSE "https://raw.githubusercontent.com/nyosegawa/speech.cpp/v$speech_version/LICENSE"
 echo "688f8aca0abe167966d277ed00bd594a5a51b028a4fbc1516ff9de7ef05c521a  speech/LICENSE" | sha256sum -c -
+# 話し終わったかを見分ける Smart Turn v3.2（BSD-2-Clause）
+mkdir turn
+curl -sfL -o turn/smart-turn.onnx https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93/smart-turn-v3.2-cpu.onnx
+echo "2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f  turn/smart-turn.onnx" | sha256sum -c -
+curl -sfL -o turn/LICENSE https://raw.githubusercontent.com/pipecat-ai/smart-turn/main/LICENSE
+echo "0d66364067f678c08586ebb60a16a2aed4fa081ec11057df35585759ce0e774f  turn/LICENSE" | sha256sum -c -
 electron_version=$(node -p "require('../node_modules/electron/package.json').version")
 # アンインストーラー生成にWineを使う。Ubuntu版WineはTMPDIRが設定されていると落ちるため外す
 unset TMPDIR

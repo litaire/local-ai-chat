@@ -1,11 +1,15 @@
 import test from "node:test";
+import { EventEmitter } from "node:events";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { speakable, takeSentences } from "../src/main/speech-text.js";
 import { shortenSilence, trimEdges } from "../src/main/silence.js";
+import { SHAPE, toFeatures } from "../src/main/turn.js";
+import { TurnJudge } from "../src/main/turn-judge.js";
 import { Pace } from "../src/renderer/pace.js";
+import { Reader, Talk } from "../src/renderer/voice.js";
 import { Voice, fitsGpu, fromWav, toWav } from "../src/main/voice.js";
 
 test("記号や、読んでも伝わらないものを除いて読む", () => {
@@ -111,9 +115,10 @@ if (args[0] === "voice") {
   });
 } else {
   process.stdin.once("data", () => {
-    say({ type: "input_audio_buffer.speech_started" });
-    say({ type: "conversation.item.input_audio_transcription.delta", delta: "こん" });
-    say({ type: "conversation.item.input_audio_transcription.completed", transcript: "こんにちは" });
+    say({ type: "input_audio_buffer.speech_started", item_id: "a", audio_start_ms: 0 });
+    say({ type: "conversation.item.input_audio_transcription.delta", item_id: "a", delta: "こん" });
+    say({ type: "input_audio_buffer.speech_stopped", item_id: "a" });
+    say({ type: "conversation.item.input_audio_transcription.completed", item_id: "a", transcript: "こんにちは" });
   }).on("data", (data) => { if (data.toString() === "終") process.exit(1); });
 }
 `;
@@ -191,7 +196,7 @@ test("聞き取った内容を知らせ、途中で落ちたら終わりを知�
   voice.startListening();
   voice.hear(Buffer.from("音"));
   await until("text");
-  assert.deepEqual(events, [{ kind: "start" }, { kind: "partial", text: "こん" }, { kind: "text", text: "こんにちは" }]);
+  assert.deepEqual(events, [{ kind: "start", item: "a" }, { kind: "partial", item: "a", text: "こん" }, { kind: "stop", item: "a" }, { kind: "text", item: "a", text: "こんにちは" }]);
   voice.hear(Buffer.from("終"));
   await until("end");
   assert.match(events.at(-1).error, /止まりました/);
@@ -199,5 +204,133 @@ test("聞き取った内容を知らせ、途中で落ちたら終わりを知�
   voice.startListening();
   voice.stopListening();
   await new Promise((resolve) => { setTimeout(resolve, 100); });
-  assert.equal(events.length, 4);
+  assert.equal(events.length, 5);
+});
+
+test("最初の文だけは、読点で区切って早く取り出す", () => {
+  const eager = (text, options) => takeSentences(text, 0, { eager: true, ...options });
+  assert.deepEqual(eager("お昼ごはんは、新"), { sentences: ["お昼ごはんは、"], next: 7, clause: true });
+  assert.deepEqual(eager("お昼ごはんは、").sentences, []); // 続きがあるとわかるまで待つ
+  assert.deepEqual(eager("うん、いいね").sentences, []); // 短すぎる
+  assert.deepEqual(eager("うん、いいね、行こう").sentences, ["うん、いいね、"]);
+  assert.deepEqual(eager("お昼ごはんは、パンにしよう。それで").sentences, ["お昼ごはんは、", "パンにしよう。"]);
+  assert.deepEqual(eager("[お昼ごはんは、パン").sentences, []);
+  assert.deepEqual(takeSentences("お昼ごはんは、新", 0).sentences, []);
+});
+
+test("音を、話し終わりを見分けるモデルの形にする", () => {
+  const sound = Int16Array.from({ length: 16000 }, (_, i) => 8000 * Math.sin(2 * Math.PI * 1000 * i / 16000));
+  const features = toFeatures(sound);
+  assert.equal(features.length, SHAPE[1] * SHAPE[2]);
+  const column = (frame) => Array.from({ length: SHAPE[1] }, (_, mel) => features[mel * SHAPE[2] + frame]);
+  const loud = column(750);
+  assert.equal(loud.indexOf(Math.max(...loud)), 26); // 1000Hz は、下から27番目
+  assert.ok(Math.max(...column(300)) < Math.max(...loud) - 1); // 足りない分は、前に無音を足す
+  assert.ok(toFeatures(new Int16Array(0)).every(Number.isFinite));
+});
+
+test("話し終わりを見分けられなければ、null を返す", async () => {
+  const child = Object.assign(new EventEmitter(), { sent: [], postMessage(message) { this.sent.push(message); }, kill() {} });
+  const judge = new TurnJudge({ fork: () => child, model: "m" });
+  assert.equal(await judge.judge(Buffer.alloc(2)), null); // 動かしていない
+  judge.start();
+  const first = judge.judge(Buffer.alloc(2));
+  child.emit("message", { id: child.sent.at(-1).id, done: 0.9 });
+  assert.equal(await first, 0.9);
+  const second = judge.judge(Buffer.alloc(2));
+  child.emit("message", { id: child.sent.at(-1).id });
+  assert.equal(await second, null);
+  const third = judge.judge(Buffer.alloc(2));
+  child.emit("exit");
+  assert.equal(await third, null);
+});
+
+/** 会話の流れだけを試す。log に、呼ばれた順に残る。 */
+function converse({ busy = () => false, talkPause = "medium" } = {}) {
+  const log = [];
+  const note = (name) => (value) => log.push(value === undefined || name === "commit" ? name : `${name}:${value}`);
+  const talk = new Talk({
+    api: { endTurn: async () => {}, stopListening: async () => {} }, settings: () => ({ talkPause, interrupt: true }), isBusy: busy,
+    onInterrupt: note("interrupt"), onDuck: note("duck"), onDraft: note("draft"), onCommit: note("commit"), onDrop: note("drop"), onChange: () => {}, onEnd: () => {},
+  });
+  talk.active = true;
+  const say = (item, kind, value) => talk.receive({ item, kind, ...(kind === "turn" ? { done: value } : { text: value }) });
+  return { log, talk, say };
+}
+
+test("途切れたら返事を作り始め、話し終わりらしければすぐに、続きがありそうなら待ってから決める", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { log, say } = converse();
+  const finish = (item, text, done) => { say(item, "start"); say(item, "partial", text); say(item, "stop"); if (done !== undefined) say(item, "turn", done); say(item, "text", text); };
+  finish("a", "ねえ。", 0.95);
+  assert.deepEqual(log, ["draft:ねえ。"]);
+  t.mock.timers.tick(200);
+  assert.deepEqual(log.splice(0), ["draft:ねえ。", "commit"]);
+  finish("b", "明日なんだけど", 0.02);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(log, ["draft:明日なんだけど"]);
+  finish("c", "散歩に行こう。", 0.9); // 続きを話したら、作り直す
+  t.mock.timers.tick(200);
+  assert.deepEqual(log.splice(0), ["draft:明日なんだけど", "drop", "draft:明日なんだけど、散歩に行こう。", "commit"]);
+  finish("d", "いいね。"); // 見分けられない
+  t.mock.timers.tick(600);
+  assert.equal(log.length, 1);
+  t.mock.timers.tick(100);
+  assert.deepEqual(log.splice(0), ["draft:いいね。", "commit"]);
+});
+
+test("前の文章が届く前に話し始めたら、続きを待つ。物音なら、作り始めた返事を使う", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { log, say } = converse();
+  say("a", "start"); say("a", "stop"); say("a", "turn", 0.9);
+  say("b", "start");
+  say("a", "text", "あのね。");
+  t.mock.timers.tick(5000);
+  assert.deepEqual(log, []);
+  say("b", "partial", "明日"); say("b", "stop"); say("b", "turn", 0.9); say("b", "text", "明日ひま？");
+  assert.deepEqual(log.splice(0), ["draft:あのね。明日ひま？"]);
+  say("c", "start");
+  t.mock.timers.tick(5000);
+  assert.deepEqual(log, []); // 音がしている間は、決めない
+  say("c", "stop"); say("c", "text", "");
+  t.mock.timers.tick(700);
+  assert.deepEqual(log, ["commit"]);
+});
+
+test("返事の途中の音では音量を下げ、言葉とわかったら止める", () => {
+  const { log, talk, say } = converse({ busy: () => true });
+  say("a", "start"); say("a", "stop"); say("a", "text", "");
+  assert.deepEqual(log.splice(0), ["duck:true", "duck:false"]);
+  say("b", "start"); say("b", "partial", "待");
+  assert.deepEqual(log.splice(0), ["duck:true", "interrupt"]);
+  say("b", "stop"); say("b", "text", "待って");
+  talk.end(); // 話した分は、送ってから終える
+  assert.deepEqual(log.slice(-3), ["draft:待って", "commit", "duck:false"]);
+});
+
+test("遅いPCでは、話し終わるまで声を作らず、声が出る前に話しかけられたら作るのをやめる", async () => {
+  const asked = [];
+  const api = { speak: ({ text }) => { asked.push(text); return new Promise(() => {}); }, stopSpeaking: async () => { asked.push("止める"); } };
+  const make = (speed) => Object.assign(new Reader({ api, onChange: () => {}, onError: assert.fail }), { speed });
+  const settle = () => new Promise((resolve) => { setImmediate(resolve); });
+  const slow = make(0.5);
+  slow.begin("返事", { file: "a" });
+  slow.hold();
+  slow.feed("返事", "お昼ごはんは、パンにしよう。それで");
+  await settle();
+  assert.deepEqual(asked, []);
+  slow.release();
+  await settle();
+  assert.deepEqual(asked.splice(0), ["お昼ごはんは、パンにしよう。"]);
+  slow.duck(true);
+  slow.feed("返事", "お昼ごはんは、パンにしよう。それでいい？", true);
+  assert.deepEqual(asked.splice(0), ["止める"]);
+  slow.duck(false); // 物音だった
+  assert.deepEqual(asked.splice(0), ["止める", "お昼ごはんは、パンにしよう。", "それでいい？"]);
+  const quick = make(4);
+  quick.begin("返事", { file: "a" });
+  quick.hold();
+  quick.feed("返事", "お昼ごはんは、パンに");
+  quick.duck(true);
+  assert.deepEqual(asked, ["お昼ごはんは、"]);
 });
