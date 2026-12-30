@@ -4,6 +4,9 @@ import { Pace } from "./pace.js";
 const PLAY_RATE = 48000;
 const SENTENCE_GAP = 0.3; // 文と文の間（秒）。文の前後の無音は、届く前に除いてある
 
+const CLAUSE_GAP = 0.12; // 読点で区切ったところの間（秒）
+const DUCKED = 0.25;
+
 const toFloat = (bytes) => {
   const view = new Int16Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
   return Float32Array.from(view, (value) => value / 32768);
@@ -19,14 +22,44 @@ export class Player {
   #waiting = [];
   #held = []; // 鳴らし始める前の、今の文の音
   #pace = new Pace();
+  #blocked = null; // 鳴らすのを待つ間の、音と間。待っていなければ null
+  #ducked = false;
 
   /** 鳴らし始めた音があるか。 */
   get started() { return Boolean(this.#next); }
 
   set volume(value) {
     this.#volume = value;
-    if (this.#gain) this.#gain.gain.value = value;
+    this.#applyVolume();
   }
+
+  /** 話しかけられたかもしれない間、音を小さくする。 */
+  set ducked(value) {
+    this.#ducked = value;
+    this.#applyVolume();
+  }
+
+  #applyVolume() {
+    this.#gain?.gain.setTargetAtTime(this.#volume * (this.#ducked ? DUCKED : 1), this.#context.currentTime, 0.03); // 急に変えると、雑音が入る
+  }
+
+  /** release するまで、音をためるだけにする。 */
+  hold() { this.#blocked ??= []; }
+
+  /** ためた音を鳴らし始める。 */
+  release() {
+    const blocked = this.#blocked;
+    if (!blocked) return;
+    this.#blocked = null;
+    for (const item of blocked) {
+      if (typeof item === "number") this.#leaveGap(item);
+      else this.#schedule(item);
+    }
+    if (!this.#nodes.size) this.#release();
+  }
+
+  /** 音を鳴らせる状態になったか。hold の間も調べられる。 */
+  get ready() { return this.started || Boolean(this.#blocked?.length); }
 
   /** 今の文の音を、届いた分だけ渡す。 */
   push(bytes) {
@@ -37,14 +70,17 @@ export class Player {
   }
 
   #play() {
-    for (const samples of this.#held.splice(0)) this.#schedule(samples);
+    for (const samples of this.#held.splice(0)) {
+      if (this.#blocked) this.#blocked.push(samples);
+      else this.#schedule(samples);
+    }
   }
 
   #schedule(samples) {
     if (!this.#context) {
       this.#context = new AudioContext({ sampleRate: PLAY_RATE });
       this.#gain = this.#context.createGain();
-      this.#gain.gain.value = this.#volume;
+      this.#gain.gain.value = this.#volume * (this.#ducked ? DUCKED : 1);
       this.#gain.connect(this.#context.destination);
     }
     const context = this.#context;
@@ -62,11 +98,17 @@ export class Player {
     node.start(at);
   }
 
-  /** 今の文が、最後まで届いた。残りを鳴らして、次の文との間をあける。 */
-  endSentence() {
+  /** 今の文が、最後まで届いた。残りを鳴らして、次の文との間をあける。clause は、文の途中の読点で区切ったものか。 */
+  endSentence({ clause = false } = {}) {
     this.#play();
     this.#pace = new Pace();
-    if (this.#next) this.#next += SENTENCE_GAP;
+    const gap = clause ? CLAUSE_GAP : SENTENCE_GAP;
+    if (this.#blocked) this.#blocked.push(gap);
+    else this.#leaveGap(gap);
+  }
+
+  #leaveGap(seconds) {
+    if (this.#next) this.#next += seconds;
   }
 
   #release() {
@@ -75,7 +117,7 @@ export class Player {
 
   /** 渡した音をすべて鳴らし終わるまで待つ。 */
   finished() {
-    return this.#nodes.size ? new Promise((resolve) => { this.#waiting.push(resolve); }) : Promise.resolve();
+    return this.#nodes.size || this.#blocked ? new Promise((resolve) => { this.#waiting.push(resolve); }) : Promise.resolve();
   }
 
   stop() {
@@ -85,6 +127,7 @@ export class Player {
     }
     this.#nodes.clear();
     this.#held = [];
+    this.#blocked = null;
     this.#pace = new Pace();
     this.#next = 0;
     this.#release();

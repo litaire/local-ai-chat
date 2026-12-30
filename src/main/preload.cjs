@@ -14,7 +14,7 @@ const methods = [
   "checkUpdate", "downloadUpdate", "cancelUpdate", "applyUpdate",
   "planImage", "mergeRequests", "readIntent", "makeTitle", "summarizeChat", "makeImage", "getImage", "listImages", "getThumbnail", "saveImage", "showImage", "listImageModels", "downloadImageModel", "cancelImageDownload", "deleteImageModel",
   "listVoiceModels", "downloadVoiceModel", "cancelVoiceDownload", "deleteVoiceModel", "describeVoice", "saveSample", "readSample", "makeVoice", "draftVoice", "dropVoice", "allowPlaybackCapture", "removeMusic", "cancelRemoveMusic", "removeUnusedVoices",
-  "speak", "stopSpeaking", "startListening", "hear", "stopListening",
+  "speak", "stopSpeaking", "startListening", "hear", "stopListening", "endTurn", "releaseRun",
 ];
 
 const api = Object.fromEntries(methods.map((name) => [name, async (arg) => {

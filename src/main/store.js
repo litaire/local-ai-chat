@@ -43,6 +43,8 @@ export const DEFAULT_SETTINGS = {
   voiceDevice: "auto",
   interrupt: true, // 読み上げの途中で話しかけたら、読み上げを止めて聞く
   talkPause: "medium", // 話し終わったとみなすまでの間。short、medium、long
+  talkOnStart: false, // 起動したら、すぐに声の会話を始める
+  talkCharacter: null, // 最後に声で話したキャラクター。起動してすぐ始めるときに使う
   microphone: "", // マイクのID。空ならWindowsの設定に従う
   sidebarHidden: false, // 左の一覧をたたんでいるか
   openProjects: [], // 左の一覧で開いておくプロジェクトのID
@@ -118,6 +120,7 @@ function cleanChat(chat) {
     if (typeof message.content !== "string") message.content = message.content == null ? "" : String(message.content);
     for (const key of ["tools", "attachments", "remembered"]) if (key in message && !(Array.isArray(message[key]) && message[key].every(isObject))) delete message[key];
     if ("voice" in message && !(isObject(message.voice) && typeof message.voice.request === "string")) delete message.voice;
+    if ("talkTimes" in message && !(isObject(message.talkTimes) && ["total", "hear", "write", "voice", "decide"].every((key) => Number.isFinite(message.talkTimes[key])))) delete message.talkTimes;
     if ("createdAt" in message && !Number.isFinite(message.createdAt)) delete message.createdAt;
   }
   return chat;

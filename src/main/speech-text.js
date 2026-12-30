@@ -50,8 +50,9 @@ function splitSentences(text) {
 /**
  * 書いている途中の返事（text）のうち、まだ読んでいない from 以降から、書き終わった文を取り出す。
  * next は、次に渡す from。final なら、最後まで取り出す。
+ * eager なら、早く声を出せるよう、最初の文を読点で区切り、書き終わるのを待たずに取り出す。区切ったら、clause を true にする。
  */
-export function takeSentences(text, from, { final = false } = {}) {
+export function takeSentences(text, from, { final = false, eager = false } = {}) {
   const rest = text.slice(from);
   let end = final ? rest.length : 0;
   if (!final) {
@@ -60,7 +61,21 @@ export function takeSentences(text, from, { final = false } = {}) {
     // 文の終わりの記号や閉じ括弧が続くことがあるので、次の文字が届くまで待つ
     for (const { index, 0: mark } of rest.slice(0, open).matchAll(END)) if (index + mark.length < rest.length && !insideFence(fences, index)) end = index + mark.length;
   }
-  return { sentences: end ? splitSentences(speakable(rest.slice(0, end))) : [], next: from + end };
+  const sentences = end ? splitSentences(speakable(rest.slice(0, end))) : [];
+  if (!eager) return { sentences, next: from + end };
+  if (sentences.length) {
+    const at = clauseEnd(sentences[0]);
+    return at ? { sentences: [sentences[0].slice(0, at), sentences[0].slice(at), ...sentences.slice(1)], next: from + end, clause: true } : { sentences, next: from + end };
+  }
+  const at = /[`|#[(（「『<*\n]/.test(rest) ? 0 : clauseEnd(rest); // 記号の組の途中では区切らない
+  return at ? { sentences: [speakable(rest.slice(0, at))], next: from + at, clause: true } : { sentences, next: from + end };
+}
+
+const MIN_CLAUSE = 5; // 短すぎると、続きを作る間に声が途切れる
+/** 最初に区切れる読点の、次の位置。続きが短いか、なければ 0。 */
+function clauseEnd(text) {
+  const at = text.indexOf("、", MIN_CLAUSE) + 1;
+  return at && text.length - at >= 1 ? at : 0;
 }
 
 const insideFence = (fences, index) => fences.filter((fence) => fence.index <= index).length % 2 === 1;

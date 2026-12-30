@@ -213,6 +213,7 @@
     <label>マイク<select id="set-microphone"></select></label>
     <label>話し終わったとみなすまでの間<select id="set-pause"><option value="short">短い（返事が速い）</option><option value="medium">標準</option><option value="long">長い（考えながら話す）</option></select></label>
     <label class="switch"><input type="checkbox" id="set-interrupt"> 読み上げの途中で話しかけたら、読み上げを止めて聞く（スピーカーの声で止まってしまうときは、オフにしてください）</label>
+    <label class="switch"><input type="checkbox" id="set-talk-start"> アプリを起動したら、すぐに声の会話を始める（最後に声で話したキャラクターが答えます。マイクは起動中ずっと聞き取ります）</label>
     <label>読み上げの計算に使う装置<select id="set-voice-device"><option value="auto">自動（VRAMに余裕があればGPU）</option><option value="cpu">CPUのみ</option></select></label>
   </div>
   <div id="set-panel-web" class="set-panel" role="tabpanel" aria-labelledby="set-tab-web">

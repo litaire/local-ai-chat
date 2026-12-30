@@ -34,6 +34,7 @@ import { Separator } from "./separator.js";
 import { Storage } from "./storage.js";
 import { Store } from "./store.js";
 import { TITLE_PROMPT, TITLE_SCHEMA, cleanTitle, titleQuestion } from "./title.js";
+import { TurnJudge } from "./turn-judge.js";
 import { Updater, isNewer } from "./update.js";
 import { ModelFiles } from "./model-files.js";
 import { SEPARATE_FILE, VOICE_MODELS } from "./voice-models.js";
@@ -64,6 +65,10 @@ const voiceModels = new ModelFiles({ fetch: (url, options) => net.fetch(url, opt
 const voice = new Voice({
   exe: path.join(process.env.LOCALCHAT_SPEECH_DIR ?? path.join(process.resourcesPath, "speech"), process.platform === "win32" ? "speech.exe" : "speech"),
   modelsDir: voiceModels.modelsDir, voicesDir: store.voicesDir, gpuDevice: () => engine.gpuDevice, chooseDevice: chooseVoiceDevice,
+  turnJudge: new TurnJudge({
+    fork: () => utilityProcess.fork(path.join(here, "turn-worker.js"), [], { serviceName: "turn-judge" }),
+    model: path.join(process.env.LOCALCHAT_TURN_DIR ?? path.join(process.resourcesPath, "turn"), "smart-turn.onnx"),
+  }),
 });
 const browser = new BrowserPane({ window: () => window, notify: (event) => notify(event) });
 const backup = new Backup(store, { version: app.getVersion(), checkFolder: async (folder, others) => folder === await fs.realpath(folder).catch(() => null) && (await fs.stat(folder)).isDirectory() && !folderProblem(folder, others) });
@@ -174,10 +179,29 @@ function browserRun(run, { chatId, sites, urls, checkText }) {
 
 const readDocument = (name, buffer) => documents.read(name, buffer);
 
+const holds = new Map(); // 依頼のID -> { held, release }。話し終わるのを待つ間は、held が解決しない
+
+function holdOf(id) {
+  if (!holds.has(id)) {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    holds.set(id, { held, release });
+  }
+  return holds.get(id);
+}
+
+/** 話し終わる前に作り始めた返事では、話し終わるまで、検索やファイルの操作を始めない。止められたら待つのをやめる。 */
+async function untilReleased(run) {
+  const { signal } = run.controller;
+  if (!run.held || signal.aborted) return;
+  await Promise.race([holdOf(run.id).held, once(signal, "abort")]);
+}
+
 async function handleToolCall({ id, toolId, name, params, readLimit }) {
   const run = activeRun;
   let result = { error: "停止されました" };
-  if (run?.id === id) {
+  if (run?.id === id) await untilReleased(run);
+  if (run?.id === id && activeRun === run) {
     notify({ type: "tool-start", id, name, params });
     const { confirm } = run;
     let remembered; // 新しく覚えたもの。画面で、直したり取り消したりできるようにする
@@ -284,10 +308,11 @@ async function speak({ speech, text, file, manner }) {
   const voiceFile = store.voicePath(file);
   await fs.access(voiceFile).catch(() => { throw new Error("声のファイルが見つかりません。キャラクターの編集で、声を作り直してください。"); });
   const { voiceSpeed } = await store.getSettings();
-  await voice.speak({ voiceFile, text: String(text).slice(0, 400), speed: Math.min(1.5, Math.max(0.7, voiceSpeed)), ...(manner && { instructions: String(manner).slice(0, 200) }) }, (pcm) => notify({ type: "voice-chunk", speech, pcm }));
+  const { speed = null } = await voice.speak({ voiceFile, text: String(text).slice(0, 400), speed: Math.min(1.5, Math.max(0.7, voiceSpeed)), ...(manner && { instructions: String(manner).slice(0, 200) }) }, (pcm) => notify({ type: "voice-chunk", speech, pcm }));
+  return { speed };
 }
 
-const LISTEN_SILENCE_MS = 500;
+const LISTEN_SILENCE_MS = 300; // 短く途切れたところで、先に返事を作り始める。話し終わったかは、画面の側（Talk）で決める
 voice.on("heard", (event) => notify({ type: "voice-heard", ...event }));
 voice.on("slow", () => notify({ type: "voice-slow" }));
 
@@ -386,7 +411,7 @@ async function createWindow() {
     ...place, ...MIN_WINDOW,
     title: "ローカルAIチャット",
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#1c1c1e" : "#ffffff",
-    webPreferences: { preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
+    webPreferences: { preload: path.join(here, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false, autoplayPolicy: "no-user-gesture-required" }, // 起動してすぐ声の会話を始めても、音が出るように
   });
   if (saved) window.setBounds(place); // 拡大率の違うモニターでは、作ったときの大きさがずれることがある
   if (saved?.maximized) window.maximize();
@@ -424,10 +449,10 @@ async function readAttachment(name, buffer) {
 
 /**
  * summary は、前の会話の要約。textOnly なら、ファイルやWeb検索を使わずに答える（「画像」での質問）。
- * spoken は、声で話しているか。
+ * spoken は、声で話しているか。held なら、releaseRun が呼ばれるまで、検索やファイルの操作を始めない。
  * trial は、保存する前に試しに話すキャラクターの内容。会話だけを試し、おすすめのモデルがあればそれを使う。
  */
-async function generate({ id, messages, chatId, projectId, characterId, summary, textOnly, trial, spoken }) {
+async function generate({ id, messages, chatId, projectId, characterId, summary, textOnly, trial, spoken, held }) {
   const saved = await store.getSettings();
   const character = trial ? cleanCharacter(trial) : characterId ? await store.getCharacter(characterId).catch(() => null) : null;
   if (trial) textOnly = true;
@@ -451,7 +476,7 @@ async function generate({ id, messages, chatId, projectId, characterId, summary,
   const memoryAsked = mentionsMemory(messages);
   const canEditMemory = settings.memory && memoryAsked && !textOnly;
   if (roots.length || web || projectFiles.length || canEditMemory || useBrowser) {
-    activeRun = { id, roots, web, projectFiles, memories, canEditMemory, memoryScope: requestedScope(messages.at(-1).content, { projectId, characterId: character?.id }), denied: 0, controller: new AbortController() };
+    activeRun = { id, held: held === true, roots, web, projectFiles, memories, canEditMemory, memoryScope: requestedScope(messages.at(-1).content, { projectId, characterId: character?.id }), denied: 0, controller: new AbortController() };
     activeRun.confirm = confirmer(activeRun);
     if (useBrowser) {
       activeRun.browser = browserRun(activeRun, {
@@ -990,10 +1015,17 @@ const api = {
   startListening: async ({ voiceFile }) => {
     await requireVoice();
     voice.startListening({ silenceMs: LISTEN_SILENCE_MS });
-    if (voiceFile) voice.warmUp(store.voicePath(voiceFile)).catch(() => {}); // 失敗は、読み上げるときに改めて表示する
+    window?.webContents.setBackgroundThrottling(false); // ほかのウィンドウの後ろにあっても、遅れずに答える
+    if (voiceFile) voice.warmUp(store.voicePath(voiceFile)).then((speed) => notify({ type: "voice-speed", speed }), () => {}); // 失敗は、読み上げるときに改めて表示する
   },
   hear: (pcm) => voice.hear(Buffer.from(pcm)),
-  stopListening: () => voice.stopListening(),
+  stopListening: () => {
+    voice.stopListening();
+    window?.webContents.setBackgroundThrottling(true);
+  },
+  endTurn: () => voice.endTurn(),
+  /** 話し終わったので、検索やファイルの操作も始めてよい。 */
+  releaseRun: (id) => { holdOf(id).release(); },
   listImageModels: () => imageMaker.list(),
   downloadImageModel: (id) => downloadFiles(imageMaker, id),
   cancelImageDownload: () => imageMaker.cancelDownload(),

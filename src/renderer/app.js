@@ -342,6 +342,7 @@ function setScreen(name) {
     if (renaming) document.activeElement.blur();
     views[screen] = { chat, projectId, characterId, draftId, source };
     screen = name;
+    if (name === "image") talk.end();
   }
   const drawing = name === "image";
   document.body.dataset.screen = name;
@@ -384,6 +385,7 @@ async function openChat(id) {
 
 /** 新しい会話の画面を出す。プロジェクトを指定すると、その設定画面を兼ねる。 */
 function newChat(inProject = null, id = crypto.randomUUID(), withCharacter = null) {
+  if (talk.active) withCharacter ??= currentCharacter()?.id ?? null; // 声の会話の間は、同じキャラクターと続ける
   leaveChat();
   keepDraft();
   chat = null;
@@ -601,15 +603,18 @@ function slowNote({ gpuLayers }) {
 }
 
 /** 回答にかかった時間の内訳。 */
-function describeStats(stats) {
-  if (!stats) return "";
+function describeStats(stats, talkTimes) {
+  if (!stats && !talkTimes) return "";
   const seconds = (ms) => `${(ms / 1000).toFixed(1)}秒`;
   return [
+    talkTimes && `話し終わってから声が出るまで: ${seconds(talkTimes.total)}\n　聞き取り ${seconds(talkTimes.hear)}、返事の書き始め ${seconds(talkTimes.write)}、声の用意 ${seconds(talkTimes.voice)}、話し終わりの確認 ${seconds(talkTimes.decide)}`,
+    ...(stats ? [
     stats.gpu ? `GPU: ${stats.gpuLayers}/${stats.totalLayers}層（${stats.gpu}）` : "GPU: 未使用",
     `モデルの準備: ${seconds(stats.waitMs)}`,
     stats.readMs !== null && `質問の読み取り: ${seconds(stats.readMs)}`,
     stats.toolMs > 0 && `検索などの待ち: ${seconds(stats.toolMs)}`,
     `コンテキスト長: ${stats.contextSize}`,
+    ] : []),
   ].filter(Boolean).join("\n");
 }
 
@@ -647,14 +652,14 @@ function updateAssistant(node, message, index) {
   if (message.error) node.append(el("p", { className: "error", textContent: message.error }));
   else if (message.content && !content) body.replaceChildren(el("p", { className: "note", textContent: "アプリの内部用の文章だけの返事だったため、表示していません" }));
   const copy = el("button", { textContent: "コピー", onclick: () => copyText(content, copy) });
-  const info = [shortModelName(message.model), message.tokensPerSecond && `${message.tokensPerSecond.toFixed(1)} トークン/秒`, partlyOnCpu(message.stats) && `GPU ${message.stats.gpuLayers}/${message.stats.totalLayers}層（${message.stats.gpuLayers ? "一部が" : ""}CPUで動作）`, message.cut ? "アプリが閉じたため、途中までです" : message.stopped && "停止しました"].filter(Boolean).join("・");
+  const info = [shortModelName(message.model), message.talkTimes && `声が出るまで${(message.talkTimes.total / 1000).toFixed(1)}秒`, message.tokensPerSecond && `${message.tokensPerSecond.toFixed(1)} トークン/秒`, partlyOnCpu(message.stats) && `GPU ${message.stats.gpuLayers}/${message.stats.totalLayers}層（${message.stats.gpuLayers ? "一部が" : ""}CPUで動作）`, message.cut ? "アプリが閉じたため、途中までです" : message.stopped && "停止しました"].filter(Boolean).join("・");
   node.append(el("div", { className: "actions" }, timeLabel(message),
     content ? copy : null,
     content && findCharacter(message.characterId)?.voice ? readButton(message) : null,
     index === chat.messages.length - 1 ? el("button", { textContent: "再生成", onclick: () => regenerate(index) }) : null,
     screen === "image" && index === chat.messages.length - 1 ? el("button", { className: "suggest", textContent: "この文で画像を作る", title: "文章で答えずに、画像の指示として使います", onclick: () => drawAnswered(index) }) : null,
     screen === "chat" && index === chat.messages.length - 1 && asksForImage(chat.messages[index - 1]) ? el("button", { className: "suggest", textContent: "この内容で画像を作る", onclick: () => askForImage(chat.messages[index - 1].content, chat.characterId) }) : null,
-    el("span", { textContent: info, title: describeStats(message.stats) })));
+    el("span", { textContent: info, title: describeStats(message.stats, message.talkTimes) })));
   node.querySelector(".slow-note")?.remove();
   if (slowed && index === chat.messages.length - 1 && lacksVram(message.stats)) node.append(slowNote(message.stats));
   if (screen !== "chat") return;
@@ -1286,20 +1291,23 @@ function showStop(button, stop) {
 
 /* ---------- 送信と生成 ---------- */
 /** said は、声で話した文章。省くと、入力欄の文章を送る。 */
-async function submit(said = null) {
+/** said は、声で話した文章。saidTurn は、その1回分（turn）。 */
+async function submit(said = null, saidTurn = null) {
   const content = said ?? $("input").value.trim();
   if (running || !content) return;
   if (said === null && reading.some(({ key }) => key === draftKey)) return setStatus("ファイルを読み終わってから、送信してください");
   if (screen === "image") return submitImage(content);
   if (!settings.modelFile) return openModels("chat");
   chat ??= { id: draftId, kind: "chat", title: toTitle(content), untitled: true, createdAt: Date.now(), messages: greetingMessages(currentCharacter()), ...(projectId && { projectId }), ...(currentCharacter() && { characterId }) };
+  if (!chat.title) chat.title = toTitle(content);
   chat.messages.push({ role: "user", content, createdAt: Date.now(), ...(attachments.length && { attachments }) });
+  if (saidTurn) Object.assign(saidTurn, { chat, user: chat.messages.at(-1) });
   if (draftKey !== chat.id) moveDraft();
   if (said === null) clearInput(); // 話している間に書いていた文章は残す
   attachments = [];
   renderAttachments();
   keepDraft();
-  await (asksToMerge() ? mergePrompt() : respond());
+  await (asksToMerge() ? mergePrompt() : respond(saidTurn));
 }
 
 /** 作った画像が残っているチャット（0.14.0まで）で、画像の条件をまとめるよう頼まれたか。 */
@@ -1543,8 +1551,8 @@ async function forgetEverything() {
   });
 }
 
-/** 最後のユーザーのメッセージに、文章で答える。 */
-async function respond() {
+/** 最後のユーザーのメッセージに、文章で答える。saidTurn は、声で話したときの1回分。 */
+async function respond(saidTurn = null) {
   if (chat.kind !== "image" && forgetsEverything(chat.messages.at(-1).content)) return forgetEverything();
   const asked = chat.kind !== "image" && requestedVoice();
   if (asked) return answerVoice(asked);
@@ -1554,7 +1562,9 @@ async function respond() {
   const { id: chatId } = chat;
   prepared = settings.modelFile;
   if (character?.voice && voiceReady() && (settings.readAloud || talk.active)) reader.begin(message, character.voice);
-  await fillAnswer(message, {}, (id, history) => generate(id, history, message, { chatId, projectId: project?.id, characterId: character?.id }));
+  if (saidTurn) saidTurn.reply = message;
+  if (saidTurn?.held) reader.hold();
+  await fillAnswer(message, { turn: saidTurn }, (id, history) => generate(id, history, message, { chatId, projectId: project?.id, characterId: character?.id }));
 }
 
 /**
@@ -1594,7 +1604,7 @@ function startKeeping(target) {
   };
 }
 
-/** 表示中の会話に message を加え、task で中身を作って保存する。progress は、画像の枚数。 */
+/** 表示中の会話に message を加え、task で中身を作って保存する。progress は、画像の枚数か、声で話したときの1回分（turn）。 */
 async function fillAnswer(message, progress, task) {
   const target = chat;
   const history = structuredClone(target.messages);
@@ -1623,10 +1633,11 @@ async function fillAnswer(message, progress, task) {
   setStatus("");
   renderTalk();
   if (last.tools?.some(({ name }) => name.startsWith("memory_"))) await refreshMemories();
-  if (!stopped) notifyDone(target, last, Date.now() - target.updatedAt);
+  if (!stopped && !progress.turn) notifyDone(target, last, Date.now() - target.updatedAt);
   if (chat === target) renderFinished();
   await api.saveChat(target).catch((error) => setStatus(`保存できませんでした: ${error.message}`));
   await refreshChats();
+  if (progress.turn && !await progress.turn.settled) return; // 続きを話し始めたので、この返事は使わない
   if (stopped || last.error || running) return;
   if (target.untitled) await autoTitle(target).catch(() => {});
   await suggestMemory(target).catch(() => {}); // 聞けなくても、会話には影響しない
@@ -1652,7 +1663,7 @@ async function generate(id, messages, message, place) {
   const { summary, kind } = running.chat;
   const textOnly = kind === "image";
   if (!textOnly && (await api.getFolders(place)).paths.length) message.usedFiles = true;
-  const result = await api.generate({ id, messages, summary, textOnly, ...(textOnly ? {} : { ...place, spoken: talk.active }) });
+  const result = await api.generate({ id, messages, summary, textOnly, ...(textOnly ? {} : { ...place, spoken: talk.active, held: Boolean(running.turn?.held) }) });
   recordResult(message, result);
   if (textOnly || message.stopped || message.error) return;
   reader.feed(message, spokenText(message), true); // 形を直すと、読み上げた位置がずれるため、先に渡し終える
@@ -1846,6 +1857,8 @@ api.onEngineEvent((event) => {
     reader.receive(event);
   } else if (event.type === "voice-heard") {
     talk.receive(event);
+  } else if (event.type === "voice-speed") {
+    reader.speed = event.speed;
   } else if (event.type === "voice-slow") {
     setStatus("GPUで読み上げられなかったため、CPUに切り替えました。声が出るまで少し時間がかかります");
   } else if (event.type === "open-chat") {
@@ -1886,6 +1899,7 @@ api.onEngineEvent((event) => {
     queueRender();
   } else if (event.type === "chunk") {
     running.message[event.kind === "thought" ? "thought" : "content"] += event.text;
+    if (event.kind !== "thought" && running.turn) running.turn.writtenAt ??= performance.now();
     if (event.kind !== "thought") reader.feed(running.message, spokenText(running.message));
     queueRender();
   }
@@ -2430,6 +2444,7 @@ function openSettings(tab = "basic") {
   $("set-speed").value = settings.voiceSpeed;
   $("set-interrupt").checked = settings.interrupt;
   $("set-pause").value = settings.talkPause;
+  $("set-talk-start").checked = settings.talkOnStart;
   $("set-voice-device").value = settings.voiceDevice;
   const saved = settings.microphone ? [el("option", { value: settings.microphone, textContent: "選んだマイク" })] : [];
   $("set-microphone").replaceChildren(el("option", { value: "", textContent: "Windowsの設定に従う" }), ...saved);
@@ -2460,7 +2475,7 @@ async function saveSettings() {
     ...(special?.temperature === undefined ? { temperature } : { modelTemperatures: { ...settings.modelTemperatures, [special.id]: temperature } }),
     contextSize: Number($("set-context").value), gpu: $("set-gpu").value, theme: $("set-theme").value, fontSize: $("set-font").value, notify: $("set-notify").checked,
     voiceVolume: Number($("set-volume").value), voiceSpeed: Number($("set-speed").value), interrupt: $("set-interrupt").checked,
-    talkPause: $("set-pause").value, voiceDevice: $("set-voice-device").value, microphone: $("set-microphone").value,
+    talkPause: $("set-pause").value, talkOnStart: $("set-talk-start").checked, voiceDevice: $("set-voice-device").value, microphone: $("set-microphone").value,
   }).catch((error) => { $("settings-error").textContent = `保存できませんでした: ${error.message}`; });
   if (!saved) return;
   settings = saved;
@@ -3318,6 +3333,7 @@ const reader = new Reader({
     setStatus(text);
     if ($("character-dialog").open) setVoiceNote(text, true);
   },
+  onSound: recordTalkTimes,
 });
 
 /** 返事を読み上げるボタン。 */
@@ -3333,33 +3349,104 @@ function readButton(message) {
   });
 }
 
+const isDrawing = () => Boolean(running && running.chat.kind === "image"); // 画像を作っている間は、話しかけられても止めない
+
 const talk = new Talk({
   api, settings: () => settings,
-  isBusy: () => Boolean(running || reader.owner),
+  isBusy: () => Boolean((running && !isDrawing()) || reader.owner),
+  onDuck: (ducked) => reader.duck(ducked),
   onInterrupt: () => {
+    if (reader.owner && !reader.sounding) unheard = reader.owner;
     reader.stop();
-    stopRunning();
+    if (!isDrawing()) stopRunning();
   },
-  onSaid: (text) => { sendSaid(text).catch((error) => setStatus(error.message)); },
+  onDraft: (text) => { beginTurn(text); },
+  onCommit: ({ endedAt }) => commitTurn(endedAt),
+  onDrop: () => dropTurn(),
   onChange: () => renderTalk(),
   onEnd: (reason) => { if (reason) setStatus(reason); },
 });
 
-/** 話した文章を送る。前の返事が書き出される前に話し足したときは、前の発言とつなげる。 */
-async function sendSaid(text) {
+/**
+ * 声で話した1回分。話し終わったとわかる前（held）から返事を作り始め、わかったら（settle(true)）声を出す。
+ * 続きを話し始めたら（settle(false)）、作りかけの返事は捨てて、続きまで含めて作り直す。
+ * waits は、話し終わるまで何も始めないもの。settled は、どちらかに決まると解決する。
+ */
+let turn = null; // { text, held, waits, settled, settle, chat, user, reply, heardAt }
+let unheard = null; // 声が出る前に話しかけられて、やめた返事
+let dropped = null; // 捨てる返事の turn
+
+/** 画面で確かめたり、別の処理に回したりするものは、話し終わるまで始めない。 */
+const mustWait = (text) => forgetsEverything(text) || Boolean(chat ? requestedVoice({ content: text }) : voiceRequest(text, { open: false, hasVoice: Boolean(currentCharacter()?.voice), aloud: true })) || /プロンプト|画像|条件/.test(text);
+
+function beginTurn(text) {
+  let settle;
+  const settled = new Promise((resolve) => { settle = resolve; });
+  turn = { text, held: true, waits: mustWait(text), settled, settle, heardAt: performance.now() };
+  if (!turn.waits) sendTurn(turn).catch((error) => setStatus(error.message));
+}
+
+function commitTurn(endedAt) {
+  const current = turn;
+  if (!current) return;
+  Object.assign(current, { held: false, endedAt });
+  current.settle(true);
+  if (current.waits) return void sendTurn(current).catch((error) => setStatus(error.message));
+  if (running && running.message === current.reply) api.releaseRun(running.id).catch(() => {});
+  if (reader.owner === current.reply) reader.release();
+}
+
+function dropTurn() {
+  const current = turn;
+  turn = null;
+  if (!current) return;
+  current.settle(false);
+  if (!current.user) return;
+  dropped = current;
+  if (reader.owner === current.reply) reader.stop();
+  if (running && running.message === current.reply) stopRunning();
+}
+
+/** 話した文章を送る。前の返事の声が出る前に話し足したときは、前の発言とつなげる。 */
+async function sendTurn(current) {
+  if (isDrawing()) return setStatus("画像を作り終わってから、話しかけてください");
   reader.stop();
   stopRunning();
-  while (running) await new Promise((resolve) => { setTimeout(resolve, 50); });
-  if (!talk.active) return;
+  while (running) await new Promise((resolve) => { setTimeout(resolve, 20); });
+  if (turn !== current) return;
+  if (dropped) takeBack(dropped);
+  dropped = null;
+  let { text } = current;
   const last = chat?.messages.at(-1);
-  if (last?.role === "assistant" && last.stopped && !last.content && !last.tools?.length) {
+  if (last?.role === "assistant" && (last === unheard || (last.stopped && !last.content)) && !last.tools?.length) {
     const before = chat.messages.at(-2);
     if (before?.role === "user" && !before.attachments?.length) {
       text = `${before.content}\n${text}`;
       chat.messages.length -= 2;
     }
   }
-  await submit(text);
+  unheard = null;
+  await submit(text, current);
+}
+
+/** 続きを話し始める前の発言と、作りかけの返事を、会話から除く。 */
+function takeBack({ chat: from, user, reply }) {
+  if (chat !== from) return;
+  const at = from.messages.indexOf(user);
+  if (at < 0 || from.messages.slice(at + 1).some((message) => message !== reply)) return;
+  from.messages.length = at;
+  if (user.attachments) attachments = user.attachments;
+  if (from.untitled && !from.messages.some(({ role }) => role === "user")) from.title = "";
+}
+
+/** 返事の声が出た。話し終わってからの時間の内訳を残す。 */
+function recordTalkTimes(message, { readyAt, startedAt }) {
+  if (turn?.reply !== message || !turn.endedAt) return;
+  const { endedAt, heardAt, writtenAt = heardAt } = turn;
+  message.talkTimes = { total: startedAt - endedAt, hear: heardAt - endedAt, write: writtenAt - heardAt, voice: readyAt - writtenAt, decide: Math.max(0, startedAt - readyAt) };
+  if (running || !chat?.messages.includes(message)) return; // 書いている途中なら、書き終わったときに残る
+  if (chat.messages.at(-1) === message) renderFinished();
+  api.saveChat(chat).catch(() => {}); // 残せなくても、会話には影響しない
 }
 
 function renderTalk() {
@@ -3383,14 +3470,23 @@ async function toggleTalk() {
   if (!settings.modelFile) return openModels("chat");
   if (!voiceReady()) return openModels("voice");
   prepareModel();
-  await talk.start(currentCharacter()?.voice?.file);
+  const { id = null, voice } = currentCharacter() ?? {};
+  if (voice && settings.talkCharacter !== id) api.saveSettings({ talkCharacter: id }).then((saved) => { settings = saved; }, () => {});
+  await talk.start(voice?.file);
 }
 
-/** 別の会話に移るとき、読み上げと声の会話を終える。 */
+/** 起動したら、最後に声で話したキャラクターと、すぐに声の会話を始める。 */
+async function talkOnStart() {
+  if (!settings.talkOnStart || !settings.modelFile || !voiceReady() || document.querySelector("dialog[open]")) return;
+  if (findCharacter(settings.talkCharacter)?.voice) newChat(null, undefined, settings.talkCharacter);
+  await toggleTalk();
+}
+
+/** 別の会話に移るとき、読み上げを終える。声の会話は、移った先で続ける。 */
 function leaveChat() {
   finder.close();
+  talk.flush();
   reader.stop();
-  talk.end();
 }
 
 function renderVoiceNumbers() {
@@ -3748,10 +3844,9 @@ function openVoice() {
 }
 
 /** 最後の発言が、キャラクターの声についての頼みか。 */
-function requestedVoice() {
+function requestedVoice({ content, attachments: files } = chat.messages.at(-1)) {
   const character = findCharacter(chat.characterId);
   if (!character) return null;
-  const { content, attachments: files } = chat.messages.at(-1);
   return files?.length ? null : voiceRequest(content, { open: Boolean(openVoice()), hasVoice: Boolean(character.voice), aloud: settings.readAloud || talk.active });
 }
 
@@ -4422,6 +4517,7 @@ async function start() {
   if (restored) openBackup(describeRestored(restored));
   else if (!models.length) openModels();
   checkUpdate();
+  await talkOnStart();
 }
 
 start();

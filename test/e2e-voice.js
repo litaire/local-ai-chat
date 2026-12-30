@@ -1,5 +1,5 @@
 // 声の登録、読み上げ、声での会話の画面テスト。声は本物の speech とモデルで動かし、マイクには音声ファイルを流す。会話用のモデルの答えは模擬。
-// 使い方: LOCALCHAT_SPEECH_DIR=speechのあるフォルダ xvfb-run -a node test/e2e-voice.js 声のモデルのフォルダ 話し声.wav（48kHz、16ビット、1チャンネル、5〜15秒）
+// 使い方: LOCALCHAT_SPEECH_DIR=speechのあるフォルダ LOCALCHAT_TURN_DIR=smart-turn.onnxのあるフォルダ xvfb-run -a node test/e2e-voice.js 声のモデルのフォルダ 話し声.wav（48kHz、16ビット、1チャンネル、5〜15秒）
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -39,8 +39,9 @@ const mock = () => app.evaluate(({ ipcMain, BrowserWindow }) => {
     ipcMain.handle(`api:${name}`, async (_event, arg) => ({ value: await handler(arg) }));
   };
   replace("prepare", () => {});
-  replace("generate", async ({ id, messages, spoken }) => {
-    globalThis.asked.push({ text: messages.findLast(({ role }) => role === "user").content, spoken });
+  replace("releaseRun", (id) => { globalThis.asked.find((run) => run.id === id).released = true; });
+  replace("generate", async ({ id, messages, spoken, held }) => {
+    globalThis.asked.push({ id, text: messages.findLast(({ role }) => role === "user").content, spoken, held, users: messages.filter(({ role }) => role === "user").length });
     for (const text of ["うん、いいね！", "それじゃあ、駅前で待ち合わせしようか。", "お昼ごはんは、新しくできたパン屋さんで食べるのはどうかな？", "そのあとは、川沿いの道をのんびり散歩して、夕方には図書館にも寄りたいな。"]) {
       BrowserWindow.getAllWindows()[0].webContents.send("engine-event", { id, type: "chunk", kind: "text", text });
       await new Promise((resolve) => { setTimeout(resolve, 100); });
@@ -191,6 +192,11 @@ await shot("talk-answer");
 const said = (await asked()).at(-1);
 console.log("聞き取った文章:", said.text);
 assert.ok(said.spoken && said.text.length > 5);
+console.log("話し終わる前に作り始めた:", said.held);
+assert.ok(!said.held || said.released, "話し終わったら、検索などを始めてよいと伝える");
+await page.locator(".msg.assistant:last-child .actions", { hasText: "声が出るまで" }).waitFor();
+console.log(await page.locator(".msg.assistant:last-child .actions span").last().getAttribute("title"));
+await shot("talk-times");
 assert.equal(await page.inputValue("#input"), "書きかけ");
 // 返事の途中で次に話しかけると、読み上げを止めて聞く
 const count3 = (await asked()).length;
@@ -203,11 +209,18 @@ const chatCount = (await asked()).length;
 await page.waitForTimeout(8000);
 assert.equal((await asked()).length, chatCount); // 終えた後は、聞いていない
 
-// 会話を移ると、終わる
+// 会話を移っても、同じキャラクターと続ける。「画像」に移ると、終わる
 await page.click("#talk");
 await text("#talk-state", "聞いています");
 await page.click("#new-chat");
+await page.waitForFunction((n) => document.querySelectorAll(".msg.user").length === 1 && document.querySelector(".msg.assistant:last-child .read-aloud"), chatCount);
+assert.ok(!await page.isHidden("#talk-bar"));
+const moved = (await asked()).at(-1);
+assert.deepEqual([moved.spoken, moved.users], [true, 1]);
+step("新しい会話でも続けて話せた");
+await page.click("#screen-image");
 await page.waitForFunction(() => document.getElementById("talk-bar").hidden);
+await page.click("#screen-chat");
 
 // 設定
 await page.click("#open-settings");
@@ -215,10 +228,18 @@ await page.click("#set-tab-voice");
 await page.locator("#set-microphone option").nth(1).waitFor({ state: "attached" });
 await page.fill("#set-volume", "50");
 await page.selectOption("#set-pause", "long");
+await page.check("#set-talk-start");
 await shot("settings-voice");
 await page.click("#save-settings");
 const after = await page.evaluate(async () => (await window.api.getState()).settings);
 assert.deepEqual([after.voiceVolume, after.talkPause, after.readAloud, after.microphone], [50, "long", false, ""]);
+assert.deepEqual([after.talkOnStart, after.talkCharacter], [true, "c1"]);
+// 起動すると、すぐに始まる
+await page.reload();
+await text("#talk-state", "聞いています");
+await page.locator("#character", { hasText: "ミナ" }).waitFor();
+step("起動してすぐに声の会話が始まった");
+await page.click("#talk-end");
 assert.deepEqual(errors, []);
 await app.close();
 await fs.rm(dataDir, { recursive: true });
